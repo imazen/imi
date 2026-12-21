@@ -750,17 +750,14 @@ pub(super) fn decode_row_neon_dispatch(
     cross: Option<&[[u8; NL]]>,
     out: &mut OutRow<'_>,
 ) {
-    match (&md.dec, md.depth > 8) {
-        (DecTableV2::M8(dec), false) => decode_row_neon::<8, TBL_LEN_M8, false>(
-            t, md, dec, words, st, widths, lw, row, prev, cross, out,
-        ),
-        (DecTableV2::M9(dec), false) => decode_row_neon::<9, TBL_LEN_M9, false>(
-            t, md, dec, words, st, widths, lw, row, prev, cross, out,
-        ),
-        (DecTableV2::M9(dec), true) => decode_row_neon::<9, TBL_LEN_M9, true>(
-            t, md, dec, words, st, widths, lw, row, prev, cross, out,
-        ),
-        _ => unreachable!("P_CRES_L8 is U8-only"),
+    if md.depth > 8 {
+        decode_row_neon::<9, TBL_LEN_M9, true>(
+            t, md, &md.dec, words, st, widths, lw, row, prev, cross, out,
+        );
+    } else {
+        decode_row_neon::<9, TBL_LEN_M9, false>(
+            t, md, &md.dec, words, st, widths, lw, row, prev, cross, out,
+        );
     }
 }
 
@@ -777,12 +774,12 @@ pub(super) fn decode_row2_neon_dispatch(
     out: [&mut OutRow<'_>; 2],
 ) {
     macro_rules! go2 {
-        ($lm:expr, $len:expr, $u16:expr, $d0:expr, $d1:expr) => {{
+        ($u16:expr) => {{
             if cross.is_some() {
-                decode_row2_neon::<$lm, $len, true, $u16>(
+                decode_row2_neon::<9, TBL_LEN_M9, true, $u16>(
                     t,
                     md,
-                    [$d0, $d1],
+                    [&md[0].dec, &md[1].dec],
                     words,
                     st,
                     widths,
@@ -793,10 +790,10 @@ pub(super) fn decode_row2_neon_dispatch(
                     out,
                 );
             } else {
-                decode_row2_neon::<$lm, $len, false, $u16>(
+                decode_row2_neon::<9, TBL_LEN_M9, false, $u16>(
                     t,
                     md,
-                    [$d0, $d1],
+                    [&md[0].dec, &md[1].dec],
                     words,
                     st,
                     widths,
@@ -809,11 +806,10 @@ pub(super) fn decode_row2_neon_dispatch(
             }
         }};
     }
-    match (&md[0].dec, md[0].depth > 8) {
-        (DecTableV2::M8(d0), false) => go2!(8, TBL_LEN_M8, false, d0, md[1].dec.as_m8()),
-        (DecTableV2::M9(d0), false) => go2!(9, TBL_LEN_M9, false, d0, md[1].dec.as_m9()),
-        (DecTableV2::M9(d0), true) => go2!(9, TBL_LEN_M9, true, d0, md[1].dec.as_m9()),
-        _ => unreachable!("P_CRES_L8 is U8-only"),
+    if md[0].depth > 8 {
+        go2!(true);
+    } else {
+        go2!(false);
     }
 }
 
@@ -829,46 +825,14 @@ pub(super) fn decode_row3_neon_dispatch(
     cross: [Option<&[[u8; NL]]>; 3],
     out: [&mut OutRow<'_>; 3],
 ) {
-    match (&md[0].dec, md[0].depth > 8) {
-        (DecTableV2::M8(d0), false) => decode_row3_neon::<8, TBL_LEN_M8, false>(
-            t,
-            md,
-            [d0, md[1].dec.as_m8(), md[2].dec.as_m8()],
-            words,
-            st,
-            widths,
-            lw,
-            rows,
-            prev,
-            cross,
-            out,
-        ),
-        (DecTableV2::M9(d0), false) => decode_row3_neon::<9, TBL_LEN_M9, false>(
-            t,
-            md,
-            [d0, md[1].dec.as_m9(), md[2].dec.as_m9()],
-            words,
-            st,
-            widths,
-            lw,
-            rows,
-            prev,
-            cross,
-            out,
-        ),
-        (DecTableV2::M9(d0), true) => decode_row3_neon::<9, TBL_LEN_M9, true>(
-            t,
-            md,
-            [d0, md[1].dec.as_m9(), md[2].dec.as_m9()],
-            words,
-            st,
-            widths,
-            lw,
-            rows,
-            prev,
-            cross,
-            out,
-        ),
-        _ => unreachable!("P_CRES_L8 is U8-only"),
+    let dec = [&*md[0].dec, &*md[1].dec, &*md[2].dec];
+    if md[0].depth > 8 {
+        decode_row3_neon::<9, TBL_LEN_M9, true>(
+            t, md, dec, words, st, widths, lw, rows, prev, cross, out,
+        );
+    } else {
+        decode_row3_neon::<9, TBL_LEN_M9, false>(
+            t, md, dec, words, st, widths, lw, rows, prev, cross, out,
+        );
     }
 }

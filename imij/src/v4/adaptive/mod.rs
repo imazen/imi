@@ -397,11 +397,7 @@ pub(crate) enum AdmittedProfile {
     /// `allow_runs=1`, `direct_u8=0`, `per_slot_predictors=0`, V1 token params,
     /// all coded depths `1..=32` (including split 64-bit).
     NeighbourSumStd,
-    /// `P_CRES_L8`: `ClusteredRes`, `log_m=8`, `nctx=8`, `Mod10`, `SetupImmutable`,
-    /// `allow_runs=1`, `direct_u8=0`, `per_slot_predictors=1`, exact identity U8
-    /// Gray/RGB/RGBA, `k in 3..=5, m=2, rk=k, rm=2`.
-    ClusteredResL8,
-    /// `P_CRES_L9`: `ClusteredRes`, `log_m=9`, `nctx in {8, 16}`, `Mod10`,
+    /// `P_CRES_L9`: `ClusteredRes`, `log_m=9`, `nctx=16`, `Mod10`,
     /// `SetupImmutable`, `allow_runs=1`, `direct_u8=0`, `per_slot_predictors=1`,
     /// exact identity U8/U16/F16 Gray/RGB/RGBA (optional Const alpha),
     /// `k in 3..=5, m=2, rk=k, rm=2`, `ctx_shift == 0` (U8) or `0..=15` (U16/F16).
@@ -488,19 +484,12 @@ impl AdmittedProfile {
             && cres_maps_ok
             && hdr.cross_channel == (layout.color_slots >= 3)
         {
-            if info.sample == SampleType::U8
-                && hdr.ctx_shift == 0
-                && hdr.log_m == 8
-                && hdr.nctx == 8
-            {
-                return Some(Self::ClusteredResL8);
-            }
             let shift_ok = if info.sample == SampleType::U8 {
                 hdr.ctx_shift == 0
             } else {
                 hdr.ctx_shift <= 15
             };
-            if shift_ok && hdr.log_m == 9 && matches!(hdr.nctx, 8 | 16) {
+            if shift_ok && hdr.log_m == 9 && hdr.nctx == 16 {
                 return Some(Self::ClusteredResL9);
             }
         }
@@ -555,13 +544,7 @@ impl AdaptiveModel {
     pub(crate) fn profile(&self) -> AdmittedProfile {
         match self {
             Self::NeighbourSumStd(_) => AdmittedProfile::NeighbourSumStd,
-            Self::ClusteredRes(md) => {
-                if md.slots[0].dec.is_m8() {
-                    AdmittedProfile::ClusteredResL8
-                } else {
-                    AdmittedProfile::ClusteredResL9
-                }
-            }
+            Self::ClusteredRes(_) => AdmittedProfile::ClusteredResL9,
             Self::NorthOnlyU8 => AdmittedProfile::NorthOnlyU8,
             Self::NorthOnlyU16 => AdmittedProfile::NorthOnlyU16,
         }
@@ -648,11 +631,11 @@ impl AdaptiveModelTable {
                         .checked_add(nsum::retained_bytes(ns))
                         .ok_or(Error::TooLarge)?;
                 }
-                Some(AdmittedProfile::ClusteredResL8 | AdmittedProfile::ClusteredResL9) => {
+                Some(AdmittedProfile::ClusteredResL9) => {
                     all_north_only = false;
-                    cres::validate_slot_tables(&mut r, layout, hdr.log_m, hdr.nctx, hdr.k)?;
+                    cres::validate_slot_tables(&mut r, layout, hdr.k)?;
                     retained_bytes = retained_bytes
-                        .checked_add(cres::retained_bytes(ns, hdr.log_m))
+                        .checked_add(cres::retained_bytes(ns))
                         .ok_or(Error::TooLarge)?;
                 }
                 Some(AdmittedProfile::NorthOnlyU8 | AdmittedProfile::NorthOnlyU16) => {
@@ -732,15 +715,8 @@ impl AdaptiveModelTable {
                     )?;
                     models.push(AdaptiveModel::NeighbourSumStd(md));
                 }
-                AdmittedProfile::ClusteredResL8 | AdmittedProfile::ClusteredResL9 => {
-                    let md = cres::parse_slot_tables(
-                        &mut r,
-                        layout,
-                        hdr.log_m,
-                        hdr.nctx,
-                        hdr.k,
-                        hdr.ctx_shift,
-                    )?;
+                AdmittedProfile::ClusteredResL9 => {
+                    let md = cres::parse_slot_tables(&mut r, layout, hdr.k, hdr.ctx_shift)?;
                     models.push(AdaptiveModel::ClusteredRes(md));
                 }
                 AdmittedProfile::NorthOnlyU8 => {

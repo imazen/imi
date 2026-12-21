@@ -54,16 +54,15 @@ pub(crate) const MAX_BUCKETS: usize = 4;
 pub(crate) const RUN_MIN: u32 = 4;
 pub(crate) const RUN_CAP: u32 = 1 << 15;
 
-pub(crate) const TBL_LEN_M8: usize = 16 << 8;
 pub(crate) const TBL_LEN_M9: usize = 16 << 9;
 
-/// Configuration for the V4 `ClusteredRes` (`P_CRES_L8` / `P_CRES_L9`) encoder.
+/// Configuration for the V4 `ClusteredRes` (`P_CRES_L9`) encoder.
 #[cfg(feature = "encode")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CresConfig {
-    /// Probability table log2 scale: `8` (`M=256`, `P_CRES_L8`) or `9` (`M=512`, `P_CRES_L9`).
+    /// Probability table log2 scale (`9`, `M=512`, `P_CRES_L9`).
     pub log_m: u8,
-    /// Maximum contexts per slot model: `8` (`P_CRES_L8`), or `8` / `16` (`P_CRES_L9`).
+    /// Maximum contexts per slot model (`16`, `P_CRES_L9`).
     pub nctx: u8,
     /// Hybrid-uint direct token bits (`3`, `4`, or `5`; `m = 2`).
     pub k_low: u8,
@@ -79,47 +78,12 @@ pub struct CresConfig {
 
 #[cfg(feature = "encode")]
 impl CresConfig {
-    /// Half-L1 preset (`P_CRES_L8`: `log_m = 8`, `nctx = 8`, `8 KiB/slot`).
-    pub const fn l1_compact() -> Self {
-        Self {
-            log_m: 8,
-            nctx: 8,
-            k_low: 3,
-            buckets: 4,
-            stripe_rows: 64,
-            rans_gain_permille: 0,
-        }
-    }
-
-    /// Balanced preset (`P_CRES_L9`: `log_m = 9`, `nctx = 8`, `16 KiB/slot`, `8‰` margin)
-    /// across all supported U8 channel layouts (Gray, RGB, RGBA).
-    pub const fn balanced_for(_channels: Channels) -> Self {
-        Self {
-            log_m: 9,
-            nctx: 8,
-            k_low: 4,
-            buckets: 4,
-            stripe_rows: 64,
-            rans_gain_permille: 8,
-        }
-    }
-
     /// Maximum-ratio preset (`P_CRES_L9`: `log_m = 9`, `nctx = 16`, `32 KiB/slot`, `0‰` margin)
     /// across all supported U8/U16/F16 channel layouts (Gray, RGB, RGBA).
-    pub const fn max_ratio_for(channels: Channels) -> Self {
+    pub const fn max_ratio_for(_channels: Channels) -> Self {
         Self {
             log_m: 9,
             nctx: 16,
-            rans_gain_permille: 0,
-            ..Self::balanced_for(channels)
-        }
-    }
-
-    /// Balanced 16-bit preset (`P_CRES_L9`: `log_m = 9`, `nctx = 8`, `16 KiB/slot`, `k = 4`, `4` buckets).
-    pub const fn balanced_u16() -> Self {
-        Self {
-            log_m: 9,
-            nctx: 8,
             k_low: 4,
             buckets: 4,
             stripe_rows: 64,
@@ -129,15 +93,11 @@ impl CresConfig {
 
     /// Compact / max-ratio 16-bit preset (`P_CRES_L9`: `log_m = 9`, `nctx = 16`, `32 KiB/slot`, `k = 4`, `4` buckets).
     pub const fn compact_u16() -> Self {
-        Self {
-            nctx: 16,
-            ..Self::balanced_u16()
-        }
+        Self::max_ratio_for(Channels::Rgb)
     }
 
     pub(crate) fn validate(self) -> Result<(), Error> {
-        let admitted_profile =
-            (self.log_m == 8 && self.nctx == 8) || (self.log_m == 9 && matches!(self.nctx, 8 | 16));
+        let admitted_profile = self.log_m == 9 && self.nctx == 16;
         if !admitted_profile
             || !matches!(self.k_low, 3..=5)
             || !(1..=MAX_BUCKETS as u8).contains(&self.buckets)
@@ -152,7 +112,7 @@ impl CresConfig {
 #[cfg(feature = "encode")]
 impl Default for CresConfig {
     fn default() -> Self {
-        Self::balanced_for(Channels::Rgb)
+        Self::max_ratio_for(Channels::Rgb)
     }
 }
 
@@ -213,65 +173,12 @@ fn grid3res_raw_ctx(
     (act8 << 3) | (cr_bit << 2) | (sw << 1) | sn
 }
 
-/// Fixed-capacity flat `ClusteredRes` decode table (`16 << log_m` entries).
-///
-/// One compile-time table length per `log_m` (`4096` for `LOG_M = 8`, `8192`
-/// for `LOG_M = 9`) lets SIMD gathers index without bounds checks and without
-/// stamping out duplicate kernels for `nctx ∈ {8, 16}`. Trailing slots beyond
-/// `nctx << log_m` are never indexed by validated `ctx_map` entries, so the
-/// active L1d cache working set remains `nctx << log_m` entries.
-pub(crate) enum DecTableV2 {
-    M8(Box<[u32; TBL_LEN_M8]>),
-    M9(Box<[u32; TBL_LEN_M9]>),
-}
-
-impl DecTableV2 {
-    #[inline]
-    pub(crate) fn is_m8(&self) -> bool {
-        matches!(self, Self::M8(_))
-    }
-
-    #[inline]
-    pub(crate) fn as_slice(&self) -> &[u32] {
-        match self {
-            Self::M8(t) => t.as_slice(),
-            Self::M9(t) => t.as_slice(),
-        }
-    }
-
-    #[inline]
-    fn as_mut_slice(&mut self) -> &mut [u32] {
-        match self {
-            Self::M8(t) => t.as_mut_slice(),
-            Self::M9(t) => t.as_mut_slice(),
-        }
-    }
-
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    #[inline]
-    pub(crate) fn as_m8(&self) -> &[u32; TBL_LEN_M8] {
-        match self {
-            Self::M8(t) => t,
-            Self::M9(_) => unreachable!("caller verified homogeneous log_m == 8"),
-        }
-    }
-
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    #[inline]
-    pub(crate) fn as_m9(&self) -> &[u32; TBL_LEN_M9] {
-        match self {
-            Self::M9(t) => t,
-            Self::M8(_) => unreachable!("caller verified homogeneous log_m == 9"),
-        }
-    }
-}
-
-/// Decoded single-model `ClusteredRes` table for one slot.
+/// Decoded single-model `ClusteredRes` (`P_CRES_L9`) table for one slot.
 pub(crate) struct DecModelV2 {
     pub(crate) ctx_map: [u8; RAW_CLASSES],
-    /// Flat decode table of length `16 << log_m` (power of two).
+    /// Flat decode table of length `16 << 9 = 8192` (power of two).
     /// Entry: `(freq - 1) | (bias << 10) | (sym << 20) | (nb << 28)`.
-    pub(crate) dec: DecTableV2,
+    pub(crate) dec: Box<[u32; TBL_LEN_M9]>,
     pub(crate) tok: Vec<(u32, u32, bool)>,
     pub(crate) ctx_shift: u8,
     pub(crate) depth: u8,
@@ -292,25 +199,20 @@ pub(crate) struct DecModelV2 {
 impl DecModelV2 {
     fn from_freqs(
         ctx_map: [u8; RAW_CLASSES],
-        freqs: &[[u32; 256]],
-        log_m: u8,
+        freqs: &[[u32; 256]; 16],
         k_low: u8,
         depth: u8,
         ctx_shift: u8,
     ) -> Result<Self, Error> {
-        let nctx = freqs.len();
         let admitted = match depth {
-            8 => {
-                ctx_shift == 0
-                    && ((log_m == 8 && nctx == 8) || (log_m == 9 && matches!(nctx, 8 | 16)))
-            }
-            16 => ctx_shift <= 15 && log_m == 9 && matches!(nctx, 8 | 16),
+            8 => ctx_shift == 0,
+            16 => ctx_shift <= 15,
             _ => false,
         };
         if !admitted || !matches!(k_low, 3..=5) {
             return Err(BAD_ADAPTIVE);
         }
-        let m_total = 1u32 << log_m;
+        const M_TOTAL: u32 = 1u32 << 9;
         let tc = token_cfg_for_depth(k_low, depth);
         let vt = tc.value_tokens() as usize;
         let active_asz = active_alphabet(tc);
@@ -326,37 +228,27 @@ impl DecModelV2 {
                 tok.push((base, nb, true));
             }
         }
-        let mut dec = match log_m {
-            8 => {
-                let raw = bytemuck::allocation::try_zeroed_slice_box::<u32>(TBL_LEN_M8)
-                    .map_err(|_| Error::TooLarge)?;
-                DecTableV2::M8(raw.try_into().ok().ok_or(BAD_ADAPTIVE)?)
-            }
-            _ => {
-                let raw = bytemuck::allocation::try_zeroed_slice_box::<u32>(TBL_LEN_M9)
-                    .map_err(|_| Error::TooLarge)?;
-                DecTableV2::M9(raw.try_into().ok().ok_or(BAD_ADAPTIVE)?)
-            }
-        };
-        let dec_slice = dec.as_mut_slice();
+        let raw = bytemuck::allocation::try_zeroed_slice_box::<u32>(TBL_LEN_M9)
+            .map_err(|_| Error::TooLarge)?;
+        let mut dec: Box<[u32; TBL_LEN_M9]> = raw.try_into().ok().ok_or(BAD_ADAPTIVE)?;
         for (c, f_row) in freqs.iter().enumerate() {
             let active_row = &f_row[..active_asz];
             let sum = active_row
                 .iter()
                 .try_fold(0u32, |acc, &f| acc.checked_add(f))
                 .ok_or(BAD_ADAPTIVE)?;
-            if sum != m_total {
+            if sum != M_TOTAL {
                 return Err(BAD_ADAPTIVE);
             }
-            let start = c << log_m;
+            let start = c << 9;
             crate::rans::fill_context_lut(
-                &mut dec_slice[start..start + m_total as usize],
+                &mut dec[start..start + M_TOTAL as usize],
                 active_row,
                 |s| tok[s].1,
             );
         }
         for &m in &ctx_map {
-            if usize::from(m) >= nctx {
+            if m >= 16 {
                 return Err(BAD_ADAPTIVE);
             }
         }
@@ -382,74 +274,61 @@ impl DecModelV2 {
     }
 }
 
-/// Decoded `P_CRES_L8` or `P_CRES_L9` model: one `DecModelV2` per coded slot.
+/// Decoded `P_CRES_L9` model: one `DecModelV2` per coded slot.
 pub(crate) struct CresModel {
     pub(crate) slots: Vec<DecModelV2>,
 }
 
-/// Retained memory charge for one `P_CRES_*` model across `num_slots` slots.
-///
-/// Accounts for the actual fixed-capacity `DecTableV2` allocation (`16 << log_m`
-/// u32 entries per slot) plus per-slot token metadata so admission always bounds
-/// heap usage strictly.
+/// Retained memory charge for one `P_CRES_L9` model across `num_slots` slots.
 #[inline]
-pub(crate) fn retained_bytes(num_slots: usize, log_m: u8) -> u128 {
-    let table = (16u128 << log_m) * 4;
+pub(crate) fn retained_bytes(num_slots: usize) -> u128 {
+    let table = (TBL_LEN_M9 as u128) * 4;
     (num_slots as u128) * (table + 2048)
 }
 
 /// Conservative decoder model bytes for planner budget checks across `buckets` models.
 #[cfg(feature = "encode")]
 #[inline]
-pub(crate) fn model_bytes(log_m: u8, contexts: u128, buckets: u128, slots: u128) -> u128 {
-    let table = (16u128 << log_m) * 4;
+pub(crate) fn model_bytes(contexts: u128, buckets: u128, slots: u128) -> u128 {
+    let table = (TBL_LEN_M9 as u128) * 4;
     slots * buckets * (table + 2048) + contexts * 1024 + 4096
 }
 
 /// Read and validate a 32-byte 4-bit packed `ClusteredRes` context map (64 classes).
-fn read_ctx_map_64(r: &mut ByteReader<'_>, nctx: u8) -> Result<[u8; RAW_CLASSES], Error> {
+fn read_ctx_map_64(r: &mut ByteReader<'_>) -> Result<[u8; RAW_CLASSES], Error> {
     let raw = r.bytes(RAW_CLASSES / 2)?;
     let mut ctx_map = [0u8; RAW_CLASSES];
     for (i, &b) in raw.iter().enumerate() {
-        let lo = b & 0x0f;
-        let hi = b >> 4;
-        if lo >= nctx || hi >= nctx {
-            return Err(BAD_ADAPTIVE);
-        }
-        ctx_map[2 * i] = lo;
-        ctx_map[2 * i + 1] = hi;
+        ctx_map[2 * i] = b & 0x0f;
+        ctx_map[2 * i + 1] = b >> 4;
     }
     Ok(ctx_map)
 }
 
-/// Pass-1 validation of `P_CRES_L8` / `P_CRES_L9` `slot_tables` without allocating LUTs.
+/// Pass-1 validation of `P_CRES_L9` `slot_tables` without allocating LUTs.
 pub(crate) fn validate_slot_tables(
     r: &mut ByteReader<'_>,
     layout: &Layout,
-    log_m: u8,
-    nctx: u8,
     k_low: u8,
 ) -> Result<(), Error> {
     let depth = layout.slot_bits.first().copied().unwrap_or(8) as u8;
     let tc = token_cfg_for_depth(k_low, depth);
     let full_asz = tc.alphabet() as usize;
     let run_cap_end = crate::rans::run_cap_end(&tc);
-    let m_total = 1u32 << log_m;
+    const M_TOTAL: u32 = 1u32 << 9;
     for _ in 0..layout.slot_bits.len() {
-        let _ = read_ctx_map_64(r, nctx)?;
-        for _ in 0..nctx {
-            freq::validate_freq_table(r, full_asz, m_total, false, Some(run_cap_end))?;
+        let _ = read_ctx_map_64(r)?;
+        for _ in 0..16 {
+            freq::validate_freq_table(r, full_asz, M_TOTAL, false, Some(run_cap_end))?;
         }
     }
     Ok(())
 }
 
-/// Pass-2 fallible allocation and parsing of `P_CRES_L8` / `P_CRES_L9` `slot_tables`.
+/// Pass-2 fallible allocation and parsing of `P_CRES_L9` `slot_tables`.
 pub(crate) fn parse_slot_tables(
     r: &mut ByteReader<'_>,
     layout: &Layout,
-    log_m: u8,
-    nctx: u8,
     k_low: u8,
     ctx_shift: u8,
 ) -> Result<CresModel, Error> {
@@ -458,30 +337,24 @@ pub(crate) fn parse_slot_tables(
     let tc = token_cfg_for_depth(k_low, depth);
     let full_asz = tc.alphabet() as usize;
     let run_cap_end = crate::rans::run_cap_end(&tc);
-    let m_total = 1u32 << log_m;
-    let nctx_usize = usize::from(nctx);
+    const M_TOTAL: u32 = 1u32 << 9;
 
     let mut slots = Vec::new();
     slots.try_reserve_exact(ns).map_err(|_| Error::TooLarge)?;
     let mut freqs = [[0u32; 256]; 16];
     for _ in 0..ns {
-        let ctx_map = read_ctx_map_64(r, nctx)?;
-        for f_row in freqs.iter_mut().take(nctx_usize) {
-            freq::read_freq_table(r, full_asz, m_total, false, Some(run_cap_end), f_row)?;
+        let ctx_map = read_ctx_map_64(r)?;
+        for f_row in &mut freqs {
+            freq::read_freq_table(r, full_asz, M_TOTAL, false, Some(run_cap_end), f_row)?;
         }
         slots.push(DecModelV2::from_freqs(
-            ctx_map,
-            &freqs[..nctx_usize],
-            log_m,
-            k_low,
-            depth,
-            ctx_shift,
+            ctx_map, &freqs, k_low, depth, ctx_shift,
         )?);
     }
     Ok(CresModel { slots })
 }
 
-/// Serialize one `P_CRES_L8` or `P_CRES_L9` `AdaptiveModelDef` for `nch` U8/U16/F16 slots.
+/// Serialize one `P_CRES_L9` `AdaptiveModelDef` for `nch` U8/U16/F16 slots.
 #[cfg(feature = "encode")]
 pub(crate) fn write_cres_model_def(
     cfg: CresConfig,
@@ -496,20 +369,12 @@ pub(crate) fn write_cres_model_def(
         || !matches!(nch, 1 | 3 | 4)
         || !matches!(depth, 8 | 16)
         || (depth == 8 && ctx_shift != 0)
-        || (depth == 16 && (cfg.log_m != 9 || ctx_shift > 15))
+        || (depth == 16 && ctx_shift > 15)
     {
         return Err(Error::InvalidInput("P_CRES model def shape mismatch"));
     }
-    let scale_code = match cfg.log_m {
-        8 => 0u8,
-        9 => 1u8,
-        _ => return Err(Error::InvalidInput("bad P_CRES log_m")),
-    };
-    let nctx_code = match cfg.nctx {
-        8 => 1u8,
-        16 => 2u8,
-        _ => return Err(Error::InvalidInput("bad P_CRES nctx")),
-    };
+    let scale_code = 1u8; // log_m = 9
+    let nctx_code = 2u8; // nctx = 16
     let cross_channel = nch >= 3;
     // header_0: ctx_model=1 (ClusteredRes), scale_code, pred_set=1 (Mod10), table_scope=0 (SetupImmutable)
     let header_0 = (CtxModel::ClusteredRes as u8)

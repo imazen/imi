@@ -113,9 +113,9 @@ fn section8_pos_mixed_all_three_adaptive_families_and_shared_group_selectors() {
         crate::v1::encode_v4_parts_for_hybrid(&rgb, w * 3, &info, &lowered, &NoPulse).unwrap();
     let bu8 = extract_baseline_u8_head(&info, &raw_head).expect("identity U8 baseline head");
 
-    // 2. Build P_CRES_L9 (1 bucket, 8 ctx) on all 5 rects.
+    // 2. Build P_CRES_L9 (1 bucket, 16 ctx) on all 5 rects.
     let rects: Vec<(usize, usize, usize, usize)> = (0..5).map(|i| (0, i * 32, w, 32)).collect();
-    let mut cfg_cres = cres::CresConfig::balanced_for(Channels::Rgb);
+    let mut cfg_cres = cres::CresConfig::max_ratio_for(Channels::Rgb);
     cfg_cres.buckets = 1;
     cfg_cres.stripe_rows = 32;
     let cres_enc = cres::encode_parts_rects(img, cfg_cres, &rects, None, 2, &NoPulse).unwrap();
@@ -1002,12 +1002,12 @@ fn section8_pos_u16_f16_cres_and_mixed_all_three_u16_adaptive_families() {
         nsum_models.push(crate::rans::Model::read(&mut br, 16, None).unwrap());
     }
 
-    // 2. Build P_CRES_L9 U16 (1 bucket, nctx=8).
+    // 2. Build P_CRES_L9 U16 (1 bucket, nctx=16).
     let rects: Vec<(usize, usize, usize, usize)> = (0..5).map(|i| (0, i * 32, w, 32)).collect();
     let cfg_cres = cres::CresConfig {
         buckets: 1,
         stripe_rows: 32,
-        ..cres::CresConfig::balanced_u16()
+        ..cres::CresConfig::compact_u16()
     };
     let cres_enc = cres::encode_parts_rects(img, cfg_cres, &rects, None, 2, &NoPulse).unwrap();
     assert_eq!(cres_enc.depth, 16);

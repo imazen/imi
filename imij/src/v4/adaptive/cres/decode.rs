@@ -181,17 +181,10 @@ fn decode_row_dispatch(
             return;
         }
     }
-    match (&md.dec, md.depth > 8) {
-        (DecTableV2::M8(_), false) => {
-            decode_row_scalar::<8, false>(md, words, st, widths, lw, row, prev, cross, out)
-        }
-        (DecTableV2::M9(_), false) => {
-            decode_row_scalar::<9, false>(md, words, st, widths, lw, row, prev, cross, out)
-        }
-        (DecTableV2::M9(_), true) => {
-            decode_row_scalar::<9, true>(md, words, st, widths, lw, row, prev, cross, out)
-        }
-        _ => unreachable!("P_CRES_L8 is U8-only"),
+    if md.depth > 8 {
+        decode_row_scalar::<9, true>(md, words, st, widths, lw, row, prev, cross, out);
+    } else {
+        decode_row_scalar::<9, false>(md, words, st, widths, lw, row, prev, cross, out);
     }
 }
 
@@ -207,7 +200,7 @@ fn decode_row2_dispatch(
     cross: Option<&[[u8; NL]]>,
     out: [&mut OutRow<'_>; 2],
 ) {
-    if md[0].dec.is_m8() == md[1].dec.is_m8() && md[0].depth == md[1].depth {
+    if md[0].depth == md[1].depth {
         #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
         {
             use archmage::SimdToken;
@@ -613,26 +606,15 @@ pub(crate) fn decode_group_after_select(
         Words::from_body(word_slices[3])?,
     ];
 
-    // Homogeneous log_m across all slots in this group (true for all normal files)
-    // enables overlapped 3-way / 4-way SIMD gather pipelines without runtime checks
-    // inside row kernels. Heterogeneous L8+L9 mixes fall back cleanly per slot.
-    #[cfg(any(
-        all(target_arch = "x86_64", feature = "avx512"),
-        target_arch = "aarch64"
-    ))]
-    let same_log_m = slot_models[1..ns]
-        .iter()
-        .all(|m| m.dec.is_m8() == slot_models[0].dec.is_m8());
-
     #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
-    let avx512_tok = if same_log_m && ns >= 3 {
+    let avx512_tok = if ns >= 3 {
         use archmage::SimdToken;
         archmage::X64V4xToken::summon()
     } else {
         None
     };
     #[cfg(target_arch = "aarch64")]
-    let neon_row3_tok = if same_log_m && ns == 3 {
+    let neon_row3_tok = if ns == 3 {
         use archmage::SimdToken;
         archmage::NeonToken::summon()
     } else {
