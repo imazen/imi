@@ -129,12 +129,12 @@ const fn same(a: &str, b: &str) -> bool {
 const _: () = {
     let mut i = 0;
     while i < FEATURES.len() {
-        assert!(FEATURES[i].1 == i as u8, "feature bits must be dense 0..N");
         let mut j = i + 1;
         while j < FEATURES.len() {
             assert!(FEATURES[i].1 != FEATURES[j].1, "duplicate feature bit");
             j += 1;
         }
+        assert!(FEATURES[i].1 == i as u8, "feature bits must be dense 0..N");
         i += 1;
     }
     i = 0;

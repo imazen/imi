@@ -13,7 +13,6 @@ use super::{PlaneBuffer, PlaneSlice, encode_planar_data, encode_subplane};
 use crate::decode_resources::{DecodePolicy, DecodeSession};
 #[cfg(feature = "encode")]
 use crate::parse::chunks::ANIM;
-#[cfg(feature = "encode")]
 use crate::parse::header::Features;
 use crate::{Coding, Digest, Error, FrameDuration, FrameKind, Limits};
 #[cfg(feature = "encode")]

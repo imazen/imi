@@ -7,13 +7,14 @@
 A standalone lossless/Quick setup contains, in order:
 
 ```
-tile_cols, tile_rows, tile_order, object_integrity    uvarints
+tile_cols, tile_rows, tile_order                   uvarints
 numeric_head                                       see shared DATA grammar
-scoped_checks                                      optional suffix, section 6.2
+scoped_checks                                      optional suffix, section 6.1
 ```
 
-The four spatial/integrity fields have the same meanings as below. Derive the
-coding-group grid from the numeric head's stripe rows/column width and image
+The three spatial fields have the same meanings as below; per-object and
+per-tile integrity use the unified `scoped_checks` suffix (section 6.1). Derive
+the coding-group grid from the numeric head's stripe rows/column width and image
 geometry. Its fixed root models, maps, sample arithmetic, Quick controls and
 remaining numeric head records follow the [shared DATA rules](lossless.md#2-data-chunk). Standalone research bank
 bit 2 is not allocated here. No record-63 model switching is introduced for
@@ -44,24 +45,24 @@ rather than inflating the semantic header budget. Explicit numeric outer-file,
 forward-directory, ordinary entry points and indexed-tile adapters are
 implemented; their qualification is tracked in the implementation coverage.
 
-#### 2.1.1 Unified Adaptive rANS Models (Feature 33: `adaptive_models`)
+#### 2.1.1 Unified Adaptive rANS Models (Feature 19: `adaptive_models`)
 
 In V4 standalone numeric setup (header version 4), the numeric head's presence
 bitfield selects the available coders and shared dictionary.
 
 | Presence bit | Mask | Feature bit | Meaning |
 |---|---|---|---|
-| 5 (`H_ZSTD_GROUPS`) | `0x20` | 34 (`zstd_groups`) | Enables Zstd filter groups (method 2). |
-| 6 (`H_ZSTD_DICT`) | `0x40` | 35 (`zstd_dict`) | Shared Zstd dictionary setup record. |
-| 7 (`H_ADAPTIVE_MODELS`) | `0x80` | 33 (`adaptive_models`) | Replaces root slot models with the V4 `AdaptiveModelTable` below. |
-| 8 (`H_FAST_LZ`) | `0x100` | 36 (`fast_lz`) | Enables MinLZ and misa77 (methods 3 and 4). |
+| 5 (`H_ZSTD_GROUPS`) | `0x20` | 20 (`zstd_groups`) | Enables Zstd filter groups (method 2). |
+| 6 (`H_ZSTD_DICT`) | `0x40` | 21 (`zstd_dict`) | Shared Zstd dictionary setup record. |
+| 7 (`H_ADAPTIVE_MODELS`) | `0x80` | 19 (`adaptive_models`) | Replaces root slot models with the V4 `AdaptiveModelTable` below. |
+| 8 (`H_FAST_LZ`) | `0x100` | 22 (`fast_lz`) | Enables MinLZ and misa77 (methods 3 and 4). |
 
-Presence bit 7 (`H_ADAPTIVE_MODELS`) is invalid in header versions 2 and 3 and
-in nested numeric heads. Setting bit 7 requires declaring feature 33
-(`adaptive_models`), clearing bits 2 (`H_LAB_BANK`), 3 (`H_QUICK`), and 4
-(`H_QUICK_BITS`), and setting `lanes = 16` whenever any declared model uses
-`ClusteredRes` or `NorthOnly`. Presence bit 9 (`0x200`) and higher, and
-feature bit 39 and higher, are unallocated (`Unsupported`).
+Presence bit 7 (`H_ADAPTIVE_MODELS`) is invalid in nested numeric heads.
+Setting bit 7 requires declaring feature 19 (`adaptive_models`), clearing bits
+2 (`H_LAB_BANK`), 3 (`H_QUICK`), and 4 (`H_QUICK_BITS`), and setting
+`lanes = 16` whenever any declared model uses `ClusteredRes` or `NorthOnly`.
+Presence bit 9 (`0x200`) and higher, and feature bit 25 and higher, are
+unallocated (`Unsupported`).
 
 ##### Kind-59 group selector
 
@@ -237,7 +238,7 @@ slots (`Corrupt` otherwise) and follow their stripe grammar starting at
 
 Otherwise, the group continues with `decor: u8` (`0` = None; `1..=3` on
 `P_NSUM_STD`; `1` = SubGreen (`[G, R - G, B - G, (A)]`) on `P_CRES_*` and
-`P_NCTX_*`; `4` = `DECOR_ADAPT_PIX`, strictly requiring feature 32
+`P_NCTX_*`; `4` = `DECOR_ADAPT_PIX`, strictly requiring feature 18
 `adaptive_color`, **8-bit** 3+-channel color slots, and `!inter` — `Corrupt`
 on U16/F16 — followed by `AdaptWeights` for `active` lanes) and the profile
 payload:

@@ -8,12 +8,11 @@ consuming the rest of the record.
 | Method | Bytes before decoded length | Payload |
 |---|---|---|
 | 0 | `00` | Exactly that many raw bytes |
-| 1 | `01 01` | One seeded LZ4 block |
 | 2 | `02` | One bounded Zstandard frame |
 | 3 | `03` | One independent MinLZ block |
 
 The enclosing record defines which methods it accepts and bounds both the
-stored and decoded lengths. Reject methods outside that list, unknown seeds,
+stored and decoded lengths. Reject methods outside that list,
 overlong or overflowing integers, length mismatches, invalid streams, and
 trailing bytes. Validate the decoded length against caller limits before
 allocating output. A pack has no intrinsic checksum or recursive framing.
@@ -22,7 +21,7 @@ stored bytes before expansion.
 
 | Enclosing record | Admitted methods |
 |---|---|
-| `mCMP`, `sMDT`, catalog values, packed table metadata, plane directory packing | 0, 1, 2 |
+| `mCMP`, `sMDT`, `cATG`, catalog values, packed table metadata, plane directory packing | 0, 2 |
 | [IMIJ-set page kind 8](../imij-set/FORMAT.md#packed-index-pages) | 3 |
 
 [V4 pixel groups](spec/filters.md) use the same method numbers 2 and 3
@@ -30,18 +29,6 @@ and add method 4 for [misa77](#misa77-stream). Only groups use the upper
 five bits for a [filter](spec/byte-filters.md). They derive bounds from
 geometry and consume the stream directly. In a byte pack, the upper bits
 must be zero and the decoded length is explicit.
-
-## LZ4 block with seed 1
-
-The block follows the [LZ4 block format](https://github.com/lz4/lz4/blob/dev/doc/lz4_Block_format.md).
-The immutable 1,163-byte seed is `SEED` in
-[metadata_pack.rs](../imij/src/metadata_pack.rs), with historical SHA-256
-`3136211e1ae05153d1b854e5bed190c95d0cadf7a2d56504e35b889a3a4c3dde`.
-Its bytes precede decoded output as external history. Offsets are 1..65,535.
-Matches can overlap and cross from seed to already produced output.
-The final sequence contains only literals and has a zero match nibble. It has
-at least five literals except for a sole short sequence. The last match starts
-at least twelve decoded bytes before EOF.
 
 ## Zstandard frame
 

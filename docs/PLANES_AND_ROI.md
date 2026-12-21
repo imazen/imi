@@ -5,9 +5,8 @@ record list (introduced in format version 2, 2026-10-10) whose records keep the 
 directory version 2 (bound precision, `PLANE_PRECISION.md`); the locator
 framing is version 1.
 
-`PlaneSetBuilder` retains the supplied primary image's header version and
-writes directory ids for that version: 1/3/5/7 for version 2, 91/93/95/97 for
-versions 3 and 4. Independently encoded tiles carry their own header versions.
+`PlaneSetBuilder` writes V4 directory record IDs (`91`, `95`, `97`, `99`, `101`, `103`)
+with paged `pREC`/`pIPG` records. Independently encoded tiles carry their own V4 headers.
 
 V4 primary images use a front directory or no directory when plane records are
 appended. `PlaneSetBuilder` relocates a supplied tail directory to the front
@@ -34,11 +33,11 @@ flowchart LR
     B --> LB[Independent lossy tiles]
     D[Depth / RAW / masks] --> X[Independent typed tiles]
     P --> F[Native IMIJ primary]
-    LA --> R[pDAT records]
+    LA --> R[pREC records + pIPG pages]
     LB --> R
     X --> R
     M[Calibration / ICC / video / audio] --> R
-    F --> R --> I[Seeded compressed pIDX directory]
+    F --> R --> I[Compressed pIDX directory]
     I --> L[37-byte sLOC footer]
     Q[ROI request] --> L
     L --> I
@@ -138,34 +137,33 @@ allocates its complete target level. This is not a streaming encoder sink API.
 
 ## Wire format
 
-The existing primary is followed by framed `pDAT` records, one `pIDX` and a final
-`sLOC`. All three are reserved ancillary tags and use the ordinary container
-chunk framing. `pDAT` is either one complete native tile file or opaque attachment
-bytes. Ordinary primary decoding skips these extensions; it does not validate
-the directory or all their contents.
+The existing primary is followed by framed `pREC` records, `pIPG` length pages,
+one `pIDX` directory, and a final `sLOC` footer. All four are reserved ancillary
+tags using the ordinary container chunk framing. `pREC` carries a canonical
+`record_id` varint followed by either one complete native tile file or opaque
+attachment bytes. Ordinary primary decoding skips these extensions; it does not
+validate the directory or all their contents.
 
-`pIDX` uses [byte pack methods 0, 1 and 2](BYTE_PACK.md). Its expanded directory is
+`pIDX` uses [byte pack methods 0 and 2](BYTE_PACK.md). Its expanded directory is
 a record list (SPEC.md section 1: `id varint, len varint, payload` each, ids
 increasing; an unknown even id is skipped, an unknown odd id is
-`Unsupported`, a missing record 91, 93 or 95 is `Corrupt`; files with header
-version 2 number them 1, 3, 5 and 7, SPEC Appendix V3). Inside each record
-the fields are fixed little-endian integers that fill it exactly; strings are
-`u16` byte length plus UTF-8 bytes:
+`Unsupported`, a missing record 91, 95 or 99 is `Corrupt`). Inside each record
+the fields are fixed little-endian integers (or canonical uvarints in records
+99/101) that fill it exactly; strings are `u16` byte length plus UTF-8 bytes:
 
 1. Record 91: the primary file's length, a varint.
-2. Record 93: `u32 record_count`; each tile record has `u64 offset, u64 payload_length`.
-   The offset points to the `pDAT` tag; payload length excludes its tag and
-   canonical chunk-length varint. The complete record occupies
-   `4 + ULEB128_length(payload_length + 1) + payload_length` bytes.
-3. Record 95: `u32 plane_count`; each plane has name, sample/precision/role bytes,
+2. Record 95: `u32 plane_count`; each plane has name, sample/precision/role bytes,
    custom-role text only for role 255, signed `i64 x,y`, `u32 group`,
    `u32 calibration_id`, optional-units flag/text, four CICP bytes,
    `u32 ICC_id`, then a `u32` level count. Missing attachment IDs are `u32::MAX`.
-4. Each level (inside its plane, in record 95) has four `u32` geometry values, coding/source/channels/component
+3. Each level (inside its plane, in record 95) has four `u32` geometry values, coding/source/channels/component
    bytes, and `u32 record_start`. Tile count follows from geometry; raster order
    determines the record indices. No redundant per-level vector of record IDs.
-5. Record 97, absent when there are none: `u32 attachment_count`; name, MIME text, group/record `u32`, optional-timing
+4. Record 97, absent when there are none: `u32 attachment_count`; name, MIME text, group/record `u32`, optional-timing
    flag, then `i64 start_num,u32 start_den,u64 duration_num,u32 duration_den`.
+5. Record 99: paged `pREC`/`pIPG` record authority ([V4 §1.3](spec/planes.md#13-paged-native-records-and-forward-publication)).
+6. Record 101 (optional): native image views ([V4 §1.2](spec/planes.md#12-native-image-views)).
+7. Record 103 (optional, gated by `parametric_cicp`): per-plane parametric CICP overrides.
 
 Sample, channel and coding values follow the existing native enums. Roles 0–13
 are auxiliary, luma, red, green, blue, alpha, depth, disparity, confidence,

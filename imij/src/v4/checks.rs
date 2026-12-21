@@ -434,6 +434,7 @@ impl OwnedChecks {
         }))
     }
 
+    #[cfg(any(test, feature = "encode"))]
     pub(crate) fn merge(
         base: Option<&Arc<Self>>,
         extra: Checks<'_>,
@@ -477,6 +478,7 @@ impl OwnedChecks {
         })))
     }
 
+    #[cfg(any(test, feature = "encode"))]
     pub(crate) fn merge_integrity(
         checks: Option<Arc<Self>>,
         mode: super::ObjectIntegrity,
@@ -490,6 +492,7 @@ impl OwnedChecks {
         Self::merge(Some(&base), extra.get())
     }
 
+    #[cfg(any(test, feature = "encode"))]
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.encoded
     }

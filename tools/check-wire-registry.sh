@@ -20,7 +20,7 @@ source = source_path.read_text()
     'record_ids! {\n    HEAD_ACCIDENTAL = 25, "lossy head", "new record", "critical", "none";', 1))
 (output / 'parity.rs').write_text(source.replace('HEAD_EXACT = 5,', 'HEAD_EXACT = 14,', 1))
 (output / 'feature.rs').write_text(source.replace(
-    'FEATURE_SMALL_TRANSFORMS = 17,', 'FEATURE_SMALL_TRANSFORMS = 16,', 1))
+    'FEATURE_SMALL_TRANSFORMS = 11,', 'FEATURE_SMALL_TRANSFORMS = 10,', 1))
 for retired in (1, 3):
     (output / f'retired-{retired}.rs').write_text(source.replace(
         'HEAD_EXACT = 5,', f'HEAD_EXACT = {retired},', 1))

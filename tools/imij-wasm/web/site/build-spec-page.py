@@ -121,7 +121,7 @@ DIAGRAM_HEADER = r"""
     <span class="ft-name"><code>features</code></span>
     <span class="ft-type">LEB128</span>
     <span class="ft-default">none</span>
-    <span class="ft-desc">Capability mask, bits 0..38: <a href="#imi-0-1-features">signed/wide samples, lossy, quick, adaptive_models (33), zstd_groups (34), zstd_dict (35), fast_lz (36), parametric_cicp (37), planar (38), ...</a></span>
+    <span class="ft-desc">Capability mask, bits 0..24: <a href="#imi-0-1-features">signed/wide samples, lossy, quick, adaptive_models (19), zstd_groups (20), zstd_dict (21), fast_lz (22), parametric_cicp (23), planar (24), ...</a></span>
   </div>
   <div class="ft-row b-cod-row">
     <span class="ft-bit">0</span>
@@ -274,8 +274,8 @@ DIAGRAM_CHUNKS = r"""
     <div class="cc-item cc-crit"><code>fRAM</code> <span>Further frame / page</span></div>
     <div class="cc-item cc-anc"><code>cSUM</code> <span><a href="#imi-1-4-file-checksum-csum">File checksum</a> (XXH3-128)</span></div>
     <div class="cc-item cc-anc"><code>pSUM</code> <span><a href="#imi-1-4-1-decoded-bitmap-checksum-psum">Decoded bitmap</a> XXH3-128 digest &mdash; verifies exact pixel decode</span></div>
-    <div class="cc-item cc-anc"><code>cALB</code> <span><a href="#imi-calb-calibration-units-and-missing-data">Calibration</a> &amp; units (v3)</span></div>
-    <div class="cc-item cc-anc"><code>cATG</code> <span>Category / label lookup tables (v2)</span></div>
+    <div class="cc-item cc-anc"><code>cALB</code> <span><a href="#imi-calb-calibration-units-and-missing-data">Calibration</a> &amp; units (v1)</span></div>
+    <div class="cc-item cc-anc"><code>cATG</code> <span>Category / label lookup tables (v1)</span></div>
     <div class="cc-item cc-anc"><code>aXES</code> <span>Physical axis scales &amp; units</span></div>
     <div class="cc-item cc-anc"><code>cORD</code> <span>Spatial / spectral coordinates</span></div>
     <div class="cc-item cc-anc"><code>sMDT</code> <span>Structured CBOR/JSON metadata</span></div>
@@ -488,14 +488,10 @@ def wire(label, *rows):
 
 PACK_DIAGRAMS = {
     "pack-bounded-byte-packing": wire("Independent byte pack",
-        (("feat", "Method", "u8"), ("meta", "Seed ID", "u8 · method 1 only"),
+        (("feat", "Method", "u8"),
          ("len", "Decoded length", "canonical ULEB128"), ("data", "Byte payload", "rest of record")),
-        (("meta", "0 · Stored", "raw bytes"), ("feat", "1 · LZ4", "seed 1 + block"),
+        (("meta", "0 · Stored", "raw bytes"),
          ("feat", "2 · Zstd", "one frame"), ("feat", "3 · MinLZ", "one block"))),
-    "pack-lz4-block-with-seed-1": wire("LZ4 sequences",
-        (("meta", "Seed 1", "byte pack method 1"), ("feat", "Token", "literal + match lengths"),
-         ("data", "Literals", "new history"), ("len", "Offset + match extension", "repeat history"),
-         ("data", "Final literals", "zero match nibble"))),
     "pack-zstandard-frame": wire("Zstandard frame",
         (("sig", "Magic", "28 b5 2f fd"), ("feat", "Descriptor", "flags"),
          ("len", "Window / dictionary / size", "see H_ZSTD_DICT for group use"),
@@ -513,7 +509,7 @@ V4_HEADING_DIAGRAMS = {
         (("sig", "IMI signature", "container"), ("meta", "Version 4 header", "samples + required features"),
          ("geom", "V4 DATA", "settings + ordered objects"))),
     "v4-1-1-plane-set-composition": wire("Plane composition",
-        (("data", "Primary IMI", "native image"), ("data", "pDAT", "independent plane extents"),
+        (("data", "Primary IMI", "native image"), ("data", "pREC + pIPG", "paged plane records"),
          ("meta", "pIDX", "plane directory"), ("len", "sLOC", "footer locates pIDX"))),
     "v4-1-2-native-image-views": wire("Native view request",
         (("meta", "Descriptor", "storage + interpretation"), ("geom", "Requested rectangle + planes", "sample-space geometry"),
@@ -555,11 +551,8 @@ V4_HEADING_DIAGRAMS = {
     "v4-6-one-index-schema-including-model-definitions": wire("V4 directory",
         (("feat", "Placement", "none / front / tail"), ("meta", "Image directory", "object + tile identities"),
          ("len", "Offset + extent", "points to physical records"), ("data", "Fetch", "reconcile object framing"))),
-    "v4-6-1-object-and-spatial-tile-integrity": wire("Encoded integrity",
-        (("meta", "Integrity mode", "none / objects / objects and tiles"), ("geom", "Object identity and bytes", "check individual records"),
-         ("data", "Tile extent", "verify tile digest at End when declared"))),
-    "v4-6-2-counted-scoped-checks": wire("Counted scoped checks",
-        (("meta", "Check declarations", "scope + digest algorithm"), ("len", "Counted results", "bounded envelope"),
+    "v4-6-1-counted-scoped-checks": wire("Counted scoped checks",
+        (("meta", "Check declarations", "scope (group/tile/object/encoded-tile) + HashAlgorithm"), ("len", "Counted results", "bounded envelope"),
          ("data", "Verified content", "encoded bytes or reconstructed sample scope"))),
     "v4-7-decoder-structure-and-resource-contract": wire("Decoder admission",
         (("meta", "Parsed setup", "version and DATA feature checks"), ("len", "Bounded object", "admit work + storage"),
@@ -605,7 +598,7 @@ HEADING_DIAGRAMS = {
         (("data", "Base raster", "DATA samples"), ("meta", "gMAP parameters", "mapping and display range"),
          ("data", "Gain-map raster", "associated samples"))),
     "imi-1-3-frames-and-pages-anim-fram": wire("Frames and pages",
-        (("data", "Primary image", "canvas and first item"), ("meta", "aNIM", "collection kind, including sequence_items"),
+        (("data", "Primary image", "canvas and first item"), ("meta", "aNIM", "v1 unified animation/pages header"),
          ("geom", "fRAM", "item controls and earlier reference"), ("data", "Nested image", "next selected item"))),
     "imi-1-4-file-checksum-csum": wire("Encoded-byte verification",
         (("meta", "cSUM policy", "algorithm + piece layout"), ("data", "Covered file bytes", "declared spans"),
@@ -871,22 +864,22 @@ fields = {
     "MODEL_DEFINITION": "v4-4-one", "TILE_BEGIN TILE_END": "v4-5-1-spatial",
     "UNIT_DC UNIT_ALPHA UNIT_AC UNIT_EXACT UNIT_STRIPE": "imi-2-7-unit",
     "BlobMetadata": "imi-metadata-and-attachments", "SSIMULACRA2": "imi-named-archive",
-    "CBOR": "imi-smdt", "kVAL kVMD": "imi-image-attributes",
-    "DATA": "imi-2-data", "uIDX": "v4-6-one", "pDAT pIDX sLOC": "imi-named-planes",
+    "CBOR": "imi-smdt", "kVAL": "imi-image-attributes",
+    "DATA": "imi-2-data", "uIDX": "v4-6-one", "pIDX sLOC": "imi-named-planes",
     "pIPG pREC": "v4-1-3-paged", "gMAP": "imi-1-2-gain", "cORg": "imi-1-1-1-historical",
     "aNIM fRAM": "imi-1-3-frames", "sDEF": "imi-sequence-defaults",
     "cSUM": "imi-1-4-file", "pSUM": "imi-1-4-1-decoded", "cALB": "imi-calb",
     "aXES": "imi-axes", "cORD": "imi-cord", "sMDT": "imi-smdt", "cATG": "imi-catg",
     "IMIJSEQ": "set-optional-sequence", "IMIJSET": "set-commit-footer",
-    "mCMP": "v4-metadata-limits", "LZ4": "pack-lz4", "MinLZ": "pack-minlz",
+    "mCMP": "v4-metadata-limits", "MinLZ": "pack-minlz",
     "misa77": "pack-misa77", "Zstd Zstandard": "pack-zstandard",
     "fast_lz Fast-LZ": "v4-12-3-shared", "zstd_groups": "v4-12-2-zstd",
     "Palette": "v4-palette-rows", "SubGreen": "v4-row-prediction", "M2": "v4-row-prediction",
     "adaptive_models AdaptiveModelTable": "v4-2-1-1-unified",
     "near_lossless": "imi-2-6-near", "H_ZSTD_DICT zstd_dict": "v4-12-2-1-shared",
-    "Quick-pixel": "imi-2-13-quick", "sequence_items": "imi-unified-sequence",
+    "Quick-pixel": "imi-2-13-quick",
     "exact_blocks": "imi-exact-blocks", "small_transforms": "imi-2-11-small",
-    "scoped_checks": "v4-6-2-counted", "object_integrity": "v4-6-1-object",
+    "scoped_checks": "v4-6-1-counted",
     "block_control dc_storage": "v4-2-2-lossy", "position_gap": "v4-3-one",
     "HEADER_PLANAR": "v4-planar-images", "metadata_pack": "pack-bounded",
 }
@@ -1042,7 +1035,7 @@ WIRE_EXAMPLES_HTML = r"""
             <div class="wire-field b-sig"><span class="f-label">sig</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
             <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
-            <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">fast_lz (36)</span></div>
+            <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">fast_lz (22)</span></div>
             <div class="wire-field b-geom"><span class="f-label">W H</span></div>
             <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: filter + misa77/MinLZ</span></div>
           </div>

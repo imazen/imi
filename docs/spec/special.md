@@ -89,7 +89,7 @@ Each main stripe record (id 59) contains a one-byte mode followed by its body:
 - **1, packets:** the packet stream below, with exactly that many pixels and
   no trailing bytes. No inner signature, dimensions or end marker occurs.
 - **2, bit-smart planes:** the exact byte-plane body in 2.13.1. It requires
-  lossless head bit 4 and feature 23.
+  lossless head bit 4 and feature 15.
 - Other modes are `Unsupported`; missing mode/body bytes are `Corrupt`.
 
 Each unit starts independently. Let `D` be the sample storage width (8, 16,
@@ -145,8 +145,8 @@ are linked from [the quick-pixel study](../../tools/codec-speed/quick-pixels/REA
 
 ### 2.13.1 Exact bit-smart quick units
 
-Feature 23 `quick_bit_smarts` and lossless head bit 4 allow unit mode 2;
-head bit 4 without bit 3 or without feature 23 is `Corrupt`. A mode-2 unit
+Feature 15 `quick_bit_smarts` and lossless head bit 4 allow unit mode 2;
+head bit 4 without bit 3 or without feature 15 is `Corrupt`. A mode-2 unit
 without head bit 4 is `Corrupt`. Maps/models remain absent. Encoding is opt-in;
 ordinary quick encoding keeps its existing wire bytes. Over-declaring the
 feature is allowed, and raw/ordinary packet units may coexist with mode 2.

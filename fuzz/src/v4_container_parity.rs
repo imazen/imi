@@ -86,6 +86,7 @@ pub fn check(input: &[u8]) {
                 if scopes & 1 == 0 { &[] } else { &groups },
                 if scopes & 2 == 0 { &[] } else { &wide },
                 if scopes & 4 == 0 { &[] } else { &wide },
+                if scopes & 8 == 0 { &[] } else { &wide },
             ],
             CheckLimits::default(),
         )

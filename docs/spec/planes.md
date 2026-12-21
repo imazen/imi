@@ -4,7 +4,7 @@
 
 #### Planar images
 
-A planar image describes each plane separately. Declare feature 38
+A planar image describes each plane separately. Declare feature 24
 (`Planar`) and critical header record 33 (`HEADER_PLANAR`).
 
 | Outer field | Required value |
@@ -100,8 +100,8 @@ writer through a write-only destination with caller-owned index scratch.
 [Sparse and metadata access measurements](../../imij/examples/metadata-range-study.md)
 record the observed read costs and the browser controls.
 
-A plane set retains its existing outer `pDAT` / `pIDX` / `sLOC` structure and
-versioned directory IDs. Its primary V4 image uses **front** or **no** unit
+A plane set uses the paged `pREC` / `pIPG` / `pIDX` / `sLOC` structure and
+directory IDs (`91`, `95`, `97`, `99`, `101`, `103`). Its primary V4 image uses **front** or **no** unit
 directory: a tail unit directory must be the final image chunk, which would
 conflict with the appended plane records. An encoded-domain writer can relocate
 the directory from tail to front without changing setup, object bytes, relative
@@ -120,9 +120,8 @@ records, and rebuilds offsets under the caller's byte/depth/plane limits.
 
 Optional critical pIDX record **101** supplies native original/reduced/preview
 view discovery. It reuses existing primary and plane-level storage; it creates
-no additional pixel payload or second tile table. It is legal only beneath a
-V4 primary. The directory selects either the existing flat record table or the paged
-record authority in section 1.3. Both retain fixed sLOC discovery.
+no additional pixel payload or second tile table. The directory uses the paged
+record authority in section 1.3 and retains fixed sLOC discovery.
 
 All fields in record 101 are canonical uvarints except explicit UTF-8 bytes:
 
@@ -183,9 +182,8 @@ records and leaves the file's offsets and integrity scopes intact.
 
 ### 1.3 Paged native records and forward publication
 
-A V4 plane directory contains exactly one record authority: flat record **93**
-(the retained pDAT form), or critical record **99** below. Both use the same
-plane/level, attachment and optional image-view descriptors. Mixing the two authorities is Corrupt.
+A V4 plane directory uses critical record **99** as its sole record authority
+(flat `pDAT` / record 93 was removed pre-freeze).
 
 The paged physical order is:
 
@@ -204,13 +202,12 @@ tile and attachment descriptors select these ordinals. Native tile payloads
 remain complete independently decodable images. A V4 native tile can retain
 its `cSUM` and `pSUM` before `DATA` and an optional `uIDX` after `DATA`. Readers verify
 supported encoded checksums before reconstructing the tile and supported pixel
-checksums before supplying its pixels to a view. The distinct pREC tag exposes
-its identity framing before finalization; pDAT never changes meaning.
+checksums before supplying its pixels to a view.
 
 Record 99 contains canonical uvarints and fixed 16-byte digests:
 
 ```
-schema = 1 or 2
+schema = 1
 record_count                  positive u32
 records_per_page              power of two, 16 through 4096
 records_end                   absolute end of the last pREC
@@ -240,17 +237,17 @@ bounded independently of encoded file size. Readers may fetch independent
 selected leaves in one positional source batch. Each leaf still validates
 against its own root descriptor before its records are used.
 
-A pIPG body uses [byte pack methods 0, 1 or 2](../BYTE_PACK.md). Its expanded bytes
-begin with `first_record_id, page_record_count`. Schema 1 then contains
-positive varint lengths. Schema 2 allows those same lengths or the packed
-form identified by a zero in the first length position.
+A pIPG body uses [byte pack methods 0 or 2](../BYTE_PACK.md). Its expanded bytes
+begin with `first_record_id, page_record_count`, followed by either plain
+positive varint lengths or the compact residual form identified by a zero in
+the first length position:
 
 ```
 first_record_id, page_record_count
 plain:
   repeat page_record_count:
     pREC_body_bytes            includes the canonical record_id prefix
-packed (schema 2):
+packed:
   0, base                      positive uvarint base length
   width                        u8, 0..32
   residuals                    page_record_count values, width bits each, LSB-first
@@ -261,8 +258,7 @@ sets every residual to zero. The packed byte length is exactly
 `ceil(page_record_count * width / 8)`, with zero high padding bits in the
 last byte. Both forms cover the same record ordinals and carry the same
 lengths including record ID prefixes. Writers compare the completed
-metadata-packed leaves and emit schema 2 only when at least one leaf uses
-the compact form. Readers that lack schema 2 reject it at the root.
+metadata-packed leaves and emit whichever form is smaller.
 
 Expansion is limited to 65536 bytes. Complete record offsets are inferred by
 summing their ordinary chunk lengths. The lengths must cover the root's data

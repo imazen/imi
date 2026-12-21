@@ -116,6 +116,7 @@ impl TileWriter {
         }
     }
 
+    #[cfg(any(test, feature = "encode"))]
     pub(crate) fn with_checks(
         mut self,
         checks: Option<Arc<super::OwnedChecks>>,

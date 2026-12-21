@@ -317,9 +317,9 @@ fn strict_checks_known_records_and_rejects_unknown_checksum_algorithms() {
         validate(&common::join(&head, &changed, false)),
         Err(Error::Unsupported(_))
     ));
-    for tag in [*b"kVAL"] {
+    {
         let mut changed = chunks.clone();
-        changed.push((tag, vec![255]));
+        changed.push((*b"kVAL", vec![255]));
         assert!(matches!(
             validate(&common::join(&head, &changed, false)),
             Err(Error::Unsupported(_))

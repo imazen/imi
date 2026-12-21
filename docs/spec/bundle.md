@@ -19,7 +19,6 @@ normative; their decoding behavior is.
 | artifact | xxh3-128 | what it fixes |
 |---|---|---|
 | `imij/src/seeds/bank1.bin` | 705599fa656da80b0ff01dc1caa1ce2e | seed bank 1 ("Seed tables") |
-| `metadata_pack::SEED` (`imij/src/metadata_pack.rs`, 1,163 bytes) | eda1afab24fe358f0e9e04fd3d83ea76 | the method 1 seed ([Bounded byte packing](../BYTE_PACK.md)) |
 | `Transfer::Pq.table()` (`imij/src/lossy/transfer.rs`, 5,633 f32) | 534bf144ab0c745a7aca9719dd578b35 | 16-bit PQ code values to and from linear light (LOSSY.md "Input/output") |
 | `Transfer::Hlg.table()` (5,633 f32) | 35bb30e22e0435e224fc5cf9405ac5d3 | the same for HLG |
 | `QParams::base`, matrices 0-1 (`imij/src/lossy/qparams.rs`; 2 x 3 x 64 f32, matrix then channel, raster order) | 9f58a9944fd414cc03d9dde829769b78 | the base tables of matrix ids 0-1 (2.8; matrix 1 is 2.8.1) |
