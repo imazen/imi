@@ -1053,6 +1053,32 @@ fn row_u16_wasm128(
     }
 }
 
+#[cold]
+#[inline(never)]
+fn row_u8_scalar_cold(
+    p0: &[f32],
+    p1: &[f32],
+    p2: &[f32],
+    inv: [f32; 3],
+    dst: &mut [u8],
+    width: usize,
+) {
+    row_u8_impl_scalar(ScalarToken, p0, p1, p2, inv, dst, width);
+}
+
+#[cold]
+#[inline(never)]
+fn row_u16_scalar_cold(
+    p0: &[f32],
+    p1: &[f32],
+    p2: &[f32],
+    inv: [f32; 3],
+    dst: &mut [u8],
+    width: usize,
+) {
+    row_u16_impl_scalar(ScalarToken, p0, p1, p2, inv, dst, width);
+}
+
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn row_u8(
@@ -1065,7 +1091,7 @@ pub(super) fn row_u8(
     width: usize,
 ) {
     if !simd || crate::v1::force_scalar() {
-        row_u8_impl_scalar(ScalarToken, p0, p1, p2, inv, dst, width);
+        row_u8_scalar_cold(p0, p1, p2, inv, dst, width);
         return;
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -1073,33 +1099,36 @@ pub(super) fn row_u8(
         row_u8_wasm128::<false>(t, p0, p1, p2, inv, dst, width);
         return;
     }
-    #[cfg(target_arch = "aarch64")]
-    if let Some(t) = NeonToken::summon() {
-        row_u8_neon_x16(t, p0, p1, p2, inv, dst, width);
-        return;
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
-    let done = if !crate::v1::force_avx2()
-        && let Some(t) = X64V4xToken::summon()
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     {
-        super::color_v4x::xyb_row(t, p0, p1, p2, inv, dst, width)
-    } else {
-        0
-    };
-    #[cfg(not(all(target_arch = "x86_64", feature = "avx512")))]
-    let done = 0;
-    if done < width {
-        incant!(
-            row_u8_impl(
-                &p0[done..],
-                &p1[done..],
-                &p2[done..],
-                inv,
-                &mut dst[3 * done..],
-                width - done
-            ),
-            [v3, neon, scalar]
-        );
+        #[cfg(target_arch = "aarch64")]
+        if let Some(t) = NeonToken::summon() {
+            row_u8_neon_x16(t, p0, p1, p2, inv, dst, width);
+            return;
+        }
+        #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+        let done = if !crate::v1::force_avx2()
+            && let Some(t) = X64V4xToken::summon()
+        {
+            super::color_v4x::xyb_row(t, p0, p1, p2, inv, dst, width)
+        } else {
+            0
+        };
+        #[cfg(not(all(target_arch = "x86_64", feature = "avx512")))]
+        let done = 0;
+        if done < width {
+            incant!(
+                row_u8_impl(
+                    &p0[done..],
+                    &p1[done..],
+                    &p2[done..],
+                    inv,
+                    &mut dst[3 * done..],
+                    width - done
+                ),
+                [v3, neon, scalar]
+            );
+        }
     }
 }
 
@@ -1138,7 +1167,7 @@ pub(super) fn row_u16(
     width: usize,
 ) {
     if !simd || crate::v1::force_scalar() {
-        row_u16_impl_scalar(ScalarToken, p0, p1, p2, inv, dst, width);
+        row_u16_scalar_cold(p0, p1, p2, inv, dst, width);
         return;
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -1146,28 +1175,31 @@ pub(super) fn row_u16(
         row_u16_wasm128(t, p0, p1, p2, inv, dst, width);
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
-    let done = if !crate::v1::force_avx2()
-        && let Some(t) = X64V4xToken::summon()
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     {
-        super::color_v4x::xyb_row_u16(t, p0, p1, p2, inv, dst, width)
-    } else {
-        0
-    };
-    #[cfg(not(all(target_arch = "x86_64", feature = "avx512")))]
-    let done = 0;
-    if done < width {
-        incant!(
-            row_u16_impl(
-                &p0[done..],
-                &p1[done..],
-                &p2[done..],
-                inv,
-                &mut dst[6 * done..],
-                width - done
-            ),
-            [v3, neon, scalar]
-        );
+        #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+        let done = if !crate::v1::force_avx2()
+            && let Some(t) = X64V4xToken::summon()
+        {
+            super::color_v4x::xyb_row_u16(t, p0, p1, p2, inv, dst, width)
+        } else {
+            0
+        };
+        #[cfg(not(all(target_arch = "x86_64", feature = "avx512")))]
+        let done = 0;
+        if done < width {
+            incant!(
+                row_u16_impl(
+                    &p0[done..],
+                    &p1[done..],
+                    &p2[done..],
+                    inv,
+                    &mut dst[6 * done..],
+                    width - done
+                ),
+                [v3, neon, scalar]
+            );
+        }
     }
 }
 

@@ -509,11 +509,9 @@ pub(in crate::lossy) fn recon_stripe_split_fused(
             t.add(2);
 
             let t = prof::start();
-            for y in 0..rows {
-                let row = &mut out[r0 + y][x0 * bpp..][..rb];
-                let pl = |c: usize| &planes[(c * 8 + y) * ps..][..pw];
-                color_chunk_row(p, kind, wide, xyb16, simd, pl(0), pl(1), pl(2), lin, row, n);
-            }
+            color_chunk_block_rows(
+                p, kind, wide, xyb16, simd, planes, ps, 0, pw, lin, out, r0, x0, rows, n,
+            );
             t.add(3);
         }
     }
@@ -871,8 +869,6 @@ pub(in crate::lossy) fn recon_stripe_mode<const BOUNDED: bool>(
     let kind = InputKind::of(p.info).unwrap();
     let wide = kind == InputKind::U16;
     let xyb16 = p.xfer16.as_ref();
-    let bps = p.info.sample.bytes();
-    let bpp = if p.rgba8 { 4 } else { 3 * bps };
     for r in 0..by1 - by0 {
         // Per-block AQ step multipliers of this block row (empty: none).
         let aqr = if aq.is_empty() {
@@ -897,7 +893,6 @@ pub(in crate::lossy) fn recon_stripe_mode<const BOUNDED: bool>(
             // Pixel columns x0..x0 + n of this chunk.
             let x0 = bx0 * 8;
             let n = (bx1 * 8).min(g.w) - x0;
-            let rb = n * bpp;
             let Err(t) = flat_run(
                 p,
                 g,
@@ -978,11 +973,23 @@ pub(in crate::lossy) fn recon_stripe_mode<const BOUNDED: bool>(
             }
             t.add(2);
             let t = prof::start();
-            for y in 0..rows {
-                let row = &mut out[y0 - by0 * 8 + y][x0 * bpp..][..rb];
-                let pl = |c: usize| &planes[(c * 8 + y) * ps..][..pw];
-                color_chunk_row(p, kind, wide, xyb16, simd, pl(0), pl(1), pl(2), lin, row, n);
-            }
+            color_chunk_block_rows(
+                p,
+                kind,
+                wide,
+                xyb16,
+                simd,
+                planes,
+                ps,
+                0,
+                pw,
+                lin,
+                out,
+                y0 - by0 * 8,
+                x0,
+                rows,
+                n,
+            );
             t.add(3);
         }
     }
@@ -1226,6 +1233,78 @@ pub(in crate::lossy) fn expand_rgb8_to_rgba8_in_place(dst: &mut [u8], width: usi
         dst[i * 4 + 1] = g;
         dst[i * 4 + 2] = b;
         dst[i * 4 + 3] = 255;
+    }
+}
+
+/// Color-converts `rows` (1..=8) rows of one plane chunk (`planes` with row
+/// stride `ps` and column offset `xb`) into `out[r0..r0 + rows]` starting at
+/// pixel column `x0`. On `wasm32 + simd128`, QYbr U8 hoists `ScaledParams`
+/// division and SIMD constants once across all rows in the block row.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+pub(in crate::lossy) fn color_chunk_block_rows(
+    p: &Reconstruction<'_>,
+    kind: InputKind,
+    wide: bool,
+    xyb16: Option<&(alloc::vec::Vec<f32>, f32)>,
+    simd: bool,
+    planes: &[f32],
+    ps: usize,
+    xb: usize,
+    pw: usize,
+    lin: &mut [f32],
+    out: &mut [&mut [u8]],
+    r0: usize,
+    x0: usize,
+    rows: usize,
+    n: usize,
+) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if simd
+        && !crate::v1::force_scalar()
+        && kind == InputKind::U8
+        && p.color == LossyColor::QYbr
+        && !precision::custom_color(p.info)
+        && let Some(t) = <archmage::Wasm128Token as archmage::SimdToken>::summon()
+    {
+        if p.rgba8 {
+            qybr::block_rows_u8_wasm128::<true>(
+                t,
+                p.qybr,
+                planes,
+                ps,
+                xb,
+                p.inv_scale,
+                out,
+                r0,
+                x0,
+                rows,
+                n,
+            );
+        } else {
+            qybr::block_rows_u8_wasm128::<false>(
+                t,
+                p.qybr,
+                planes,
+                ps,
+                xb,
+                p.inv_scale,
+                out,
+                r0,
+                x0,
+                rows,
+                n,
+            );
+        }
+        return;
+    }
+    let bps = p.info.sample.bytes();
+    let bpp = if p.rgba8 { 4 } else { 3 * bps };
+    let rb = n * bpp;
+    for y in 0..rows {
+        let row = &mut out[r0 + y][x0 * bpp..][..rb];
+        let pl = |c: usize| &planes[(c * 8 + y) * ps + xb..][..pw - xb];
+        color_chunk_row(p, kind, wide, xyb16, simd, pl(0), pl(1), pl(2), lin, row, n);
     }
 }
 

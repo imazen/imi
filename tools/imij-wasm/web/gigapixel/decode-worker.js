@@ -69,7 +69,7 @@ async function run({id,job}){
   if(!wasm)throw Error('decoder initialization failed');
   if(nativeOnly&&!useGeneral&&job.kind!=='native'&&job.kind!=='pixels')throw Error('Explorer requires V4 native IMI images');
   if(job.kind==='index'){const result=captureBootstrap(new Uint8Array(job.encoded),job.sha256,RangeImage,job.regions||[]);postMessage({type:'result',id,...result,encoded:job.encoded,contextKeys:[],worker:location.href,wasmBytes:wasm.memory.buffer.byteLength},[result.bootstrap,job.encoded]);return;}
-  let rgb,rgba,missing=[],ms=0;const decodeSpans=[];
+  let rgb,rgba,rgbaView,rgbaReader,missing=[],ms=0;const decodeSpans=[];
   if(job.kind==='pixels'){if(job.rgba)rgba=new Uint8ClampedArray(job.rgba);else rgb=new Uint8Array(job.rgb);}
   else if(job.kind==='tiles'){
     const single=job.tiles.length===1&&job.tiles[0].x===0&&job.tiles[0].y===0&&
@@ -114,7 +114,14 @@ async function run({id,job}){
       }
       if(job.kind==='native'){
         if(job.displayWidth&&!job.expectedHash&&!job.verify&&typeof ctx.reader.decodeRegionRgba==='function'){
-          rgba=ctx.reader.decodeRegionRgba(BigInt(job.viewId),job.x,job.y,job.width,job.height);
+          const canZeroCopy=job.keepPixels===false&&typeof ctx.reader.decodeRegionRgbaPtr==='function'&&!(typeof SharedArrayBuffer!=='undefined'&&wasm.memory.buffer instanceof SharedArrayBuffer);
+          if(canZeroCopy){
+            const ptr=ctx.reader.decodeRegionRgbaPtr(BigInt(job.viewId),job.x,job.y,job.width,job.height);
+            rgbaView=new Uint8ClampedArray(wasm.memory.buffer,ptr,job.width*job.height*4);
+            rgbaReader=ctx.reader;
+          }else{
+            rgba=ctx.reader.decodeRegionRgba(BigInt(job.viewId),job.x,job.y,job.width,job.height);
+          }
         }else{
           rgb=ctx.reader.decodeRegion(BigInt(job.viewId),job.x,job.y,job.width,job.height);
         }
@@ -148,13 +155,20 @@ async function run({id,job}){
       bitmap=await toBitmap(expanded);
       resizeMs=performance.now()-started;
     }
+  }else if(rgbaView&&job.displayWidth){
+    const started=performance.now();
+    try{bitmap=await toBitmap(rgbaView);}finally{rgbaReader?.releaseRgbaScratch?.();}
+    resizeMs=performance.now()-started;
   }else if(rgba&&job.displayWidth){
     const started=performance.now();
     bitmap=await toBitmap(rgba);
     resizeMs=performance.now()-started;
   }
-  const result={type:'result' ,id,missing,ms,decodeSpans,bitmap,pixelHash,resizeMs,expandMs,decodedPixels:(rgb||rgba)&&job.kind!=='pixels'?job.width*job.height:0,worker:location.href,wasmBytes:wasm.memory.buffer.byteLength,contextKeys:[...contexts.keys()],metadataBytes:[...contexts.values()].reduce((n,c)=>n+c.source.retained,0)};
-  if(rgba&&job.displayWidth){
+  const result={type:'result' ,id,missing,ms,decodeSpans,bitmap,pixelHash,resizeMs,expandMs,decodedPixels:(rgb||rgba||rgbaView)&&job.kind!=='pixels'?job.width*job.height:0,worker:location.href,wasmBytes:wasm.memory.buffer.byteLength,contextKeys:[...contexts.keys()],metadataBytes:[...contexts.values()].reduce((n,c)=>n+c.source.retained,0)};
+  if(rgbaView&&job.displayWidth){
+    const transfer=bitmap?[bitmap]:[];
+    postMessage(result,transfer);
+  }else if(rgba&&job.displayWidth){
     const transfer=bitmap?[bitmap]:[];
     if(job.kind!=='pixels'&&job.keepPixels!==false){result.rgba=rgba;transfer.push(rgba.buffer);}
     postMessage(result,transfer);

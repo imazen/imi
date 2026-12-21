@@ -392,7 +392,7 @@ fn recon_block_row_wasm128<const FMA: bool>(
         let aqv = f32x4_splat(a);
         let aqv0 = f32x4_replace_lane::<0>(aqv, 1.0);
         for ch in 0..3 {
-            let qb = &mut q[(b * 3 + ch) * 64..][..64];
+            let qb: &mut [i32; 64] = (&mut q[(b * 3 + ch) * 64..][..64]).try_into().unwrap();
             let base = ch * 8 * pw + (bx - bx0) * 8;
             let dqc = &dq[ch];
             let eob = eobs[b * 3 + ch];
@@ -403,27 +403,29 @@ fn recon_block_row_wasm128<const FMA: bool>(
                 }
                 let vv = f32x4::splat_t(token, v);
                 for y in 0..8 {
-                    let dst = &mut planes[base + y * pw..][..8];
-                    vv.store((&mut dst[0..4]).try_into().unwrap());
-                    vv.store((&mut dst[4..8]).try_into().unwrap());
+                    let dst: &mut [f32; 8] =
+                        (&mut planes[base + y * pw..][..8]).try_into().unwrap();
+                    let (lo, hi) = dst.split_at_mut(4);
+                    vv.store(lo.try_into().unwrap());
+                    vv.store(hi.try_into().unwrap());
                 }
                 continue;
             }
+            let q4 = qb.as_chunks::<4>().0;
+            let d4 = dqc.as_chunks::<4>().0;
             // Sparse top-left 4x4 fast path: all nonzero AC coefficients lie in
             // rows 0..4 and cols 0..4 (`ZIGZAG[0..=9]`), so right 4 columns and
             // bottom 4 rows are identically zero.
             if eob <= eob_4x4_max {
                 let load_l = |y: usize| {
-                    let qi: &[i32; 4] = qb[y * 8..y * 8 + 4].try_into().unwrap();
-                    let dd: &[f32; 4] = dqc[y * 8..y * 8 + 4].try_into().unwrap();
-                    let d = f32x4::load_t(token, dd).into_repr();
+                    let d = f32x4::load_t(token, &d4[y * 2]).into_repr();
                     let dv = if has_aq {
                         f32x4_mul(d, if y == 0 { aqv0 } else { aqv })
                     } else {
                         d
                     };
                     f32x4_mul(
-                        f32x4_convert_i32x4(i32x4::load_t(token, qi).into_repr()),
+                        f32x4_convert_i32x4(i32x4::load_t(token, &q4[y * 2]).into_repr()),
                         dv,
                     )
                 };
@@ -444,41 +446,42 @@ fn recon_block_row_wasm128<const FMA: bool>(
                 let out_tl = transpose4([top[0], top[1], top[2], top[3]]);
                 let out_tr = transpose4([top[4], top[5], top[6], top[7]]);
                 for y in 0..4 {
-                    let dst = &mut planes[base + y * pw..][..8];
-                    f32x4::from_repr_t(token, out_tl[y])
-                        .store((&mut dst[0..4]).try_into().unwrap());
-                    f32x4::from_repr_t(token, out_tr[y])
-                        .store((&mut dst[4..8]).try_into().unwrap());
+                    let dst: &mut [f32; 8] =
+                        (&mut planes[base + y * pw..][..8]).try_into().unwrap();
+                    let (lo, hi) = dst.split_at_mut(4);
+                    f32x4::from_repr_t(token, out_tl[y]).store(lo.try_into().unwrap());
+                    f32x4::from_repr_t(token, out_tr[y]).store(hi.try_into().unwrap());
                 }
                 let bot = pass4_4::<FMA>(bl[0], bl[1], bl[2], bl[3], zero_f, r2, c1, c2, c3);
                 let out_bl = transpose4([bot[0], bot[1], bot[2], bot[3]]);
                 let out_br = transpose4([bot[4], bot[5], bot[6], bot[7]]);
                 for y in 0..4 {
-                    let dst = &mut planes[base + (4 + y) * pw..][..8];
-                    f32x4::from_repr_t(token, out_bl[y])
-                        .store((&mut dst[0..4]).try_into().unwrap());
-                    f32x4::from_repr_t(token, out_br[y])
-                        .store((&mut dst[4..8]).try_into().unwrap());
+                    let dst: &mut [f32; 8] = (&mut planes[base + (4 + y) * pw..][..8])
+                        .try_into()
+                        .unwrap();
+                    let (lo, hi) = dst.split_at_mut(4);
+                    f32x4::from_repr_t(token, out_bl[y]).store(lo.try_into().unwrap());
+                    f32x4::from_repr_t(token, out_br[y]).store(hi.try_into().unwrap());
                 }
                 if clear_q {
-                    for y in 0..4 {
-                        zero_q.store((&mut qb[y * 8..y * 8 + 4]).try_into().unwrap());
-                    }
+                    let q4m = qb.as_chunks_mut::<4>().0;
+                    zero_q.store(&mut q4m[0]);
+                    zero_q.store(&mut q4m[2]);
+                    zero_q.store(&mut q4m[4]);
+                    zero_q.store(&mut q4m[6]);
                 }
                 continue;
             }
             // Left 4 columns (u = 0..4)
             let mut col_l: [v128; 8] = core::array::from_fn(|y| {
-                let qi: &[i32; 4] = qb[y * 8..y * 8 + 4].try_into().unwrap();
-                let dd: &[f32; 4] = dqc[y * 8..y * 8 + 4].try_into().unwrap();
-                let d = f32x4::load_t(token, dd).into_repr();
+                let d = f32x4::load_t(token, &d4[y * 2]).into_repr();
                 let dv = if has_aq {
                     f32x4_mul(d, if y == 0 { aqv0 } else { aqv })
                 } else {
                     d
                 };
                 f32x4_mul(
-                    f32x4_convert_i32x4(i32x4::load_t(token, qi).into_repr()),
+                    f32x4_convert_i32x4(i32x4::load_t(token, &q4[y * 2]).into_repr()),
                     dv,
                 )
             });
@@ -488,12 +491,10 @@ fn recon_block_row_wasm128<const FMA: bool>(
 
             // Right 4 columns (u = 4..8)
             let mut col_r: [v128; 8] = core::array::from_fn(|y| {
-                let qi: &[i32; 4] = qb[y * 8 + 4..y * 8 + 8].try_into().unwrap();
-                let dd: &[f32; 4] = dqc[y * 8 + 4..y * 8 + 8].try_into().unwrap();
-                let d = f32x4::load_t(token, dd).into_repr();
+                let d = f32x4::load_t(token, &d4[y * 2 + 1]).into_repr();
                 let dv = if has_aq { f32x4_mul(d, aqv) } else { d };
                 f32x4_mul(
-                    f32x4_convert_i32x4(i32x4::load_t(token, qi).into_repr()),
+                    f32x4_convert_i32x4(i32x4::load_t(token, &q4[y * 2 + 1]).into_repr()),
                     dv,
                 )
             });
@@ -507,9 +508,10 @@ fn recon_block_row_wasm128<const FMA: bool>(
             let out_tl = transpose4([top[0], top[1], top[2], top[3]]);
             let out_tr = transpose4([top[4], top[5], top[6], top[7]]);
             for y in 0..4 {
-                let dst = &mut planes[base + y * pw..][..8];
-                f32x4::from_repr_t(token, out_tl[y]).store((&mut dst[0..4]).try_into().unwrap());
-                f32x4::from_repr_t(token, out_tr[y]).store((&mut dst[4..8]).try_into().unwrap());
+                let dst: &mut [f32; 8] = (&mut planes[base + y * pw..][..8]).try_into().unwrap();
+                let (lo, hi) = dst.split_at_mut(4);
+                f32x4::from_repr_t(token, out_tl[y]).store(lo.try_into().unwrap());
+                f32x4::from_repr_t(token, out_tr[y]).store(hi.try_into().unwrap());
             }
 
             // Bottom 4 rows (y = 4..8)
@@ -518,9 +520,12 @@ fn recon_block_row_wasm128<const FMA: bool>(
             let out_bl = transpose4([bot[0], bot[1], bot[2], bot[3]]);
             let out_br = transpose4([bot[4], bot[5], bot[6], bot[7]]);
             for y in 0..4 {
-                let dst = &mut planes[base + (4 + y) * pw..][..8];
-                f32x4::from_repr_t(token, out_bl[y]).store((&mut dst[0..4]).try_into().unwrap());
-                f32x4::from_repr_t(token, out_br[y]).store((&mut dst[4..8]).try_into().unwrap());
+                let dst: &mut [f32; 8] = (&mut planes[base + (4 + y) * pw..][..8])
+                    .try_into()
+                    .unwrap();
+                let (lo, hi) = dst.split_at_mut(4);
+                f32x4::from_repr_t(token, out_bl[y]).store(lo.try_into().unwrap());
+                f32x4::from_repr_t(token, out_br[y]).store(hi.try_into().unwrap());
             }
 
             if clear_q {

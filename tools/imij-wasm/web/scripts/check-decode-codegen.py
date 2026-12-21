@@ -11,14 +11,15 @@ import sys
 
 KERNELS = (
     "dct::idct8x8",
-    "simd::recon_block_row",
+    "simd::recon_block_row_inner",
     "recon_stripe_mode::<false>",
     "recon_stripe_mode::<true>",
     "recon_unit::<false>",
     "simd::xyb_row_linear",
+    "qybr::block_rows_u8_wasm128::<true>",
     "color_chunk_row",
     "recon_portable::go16::<3usize, false>",
-    "v4::decode::parsed_into::<fn() -> bool>",
+    "v4::decode::decode_file_into::<fn() -> bool>",
 )
 LEGACY_TILE_KERNELS = ("recon_stripe_mode::<false>", "recon_unit::<false>")
 WIDE_ROWS = (

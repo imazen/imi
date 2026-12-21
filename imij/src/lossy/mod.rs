@@ -1030,9 +1030,9 @@ pub(crate) use decode::force_gather;
 pub(crate) use decode::kernel_choice_str;
 use decode::parse::RansTables;
 use decode::recon::{
-    AcModelView, RECON_CHUNK, color_chunk_row, dc_values, decode_coefficient_unit,
-    decode_split_side, fill_dc, flat_run, pack_rows, recon_chunk_blocks, recon_stripe_mode,
-    recon_stripe_split_fused, split_unpack,
+    AcModelView, RECON_CHUNK, color_chunk_block_rows, color_chunk_row, dc_values,
+    decode_coefficient_unit, decode_split_side, fill_dc, flat_run, pack_rows, recon_chunk_blocks,
+    recon_stripe_mode, recon_stripe_split_fused, split_unpack,
 };
 #[cfg(all(test, feature = "encode", feature = "lab", feature = "std"))]
 pub(crate) use decode::scoped_recon_chunk_override;

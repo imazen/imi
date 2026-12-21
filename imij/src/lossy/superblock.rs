@@ -667,25 +667,24 @@ pub(super) fn recon_stripe<const BOUNDED: bool>(
                 if run_mask == 0 {
                     let x0 = bx0 * 8;
                     let n = (bx1 * 8).min(g.w) - x0;
-                    let rb = n * bpp;
                     let xb = (bx0 - px0) * 8;
-                    for y in 0..rows {
-                        let row = &mut out[y0 - by0 * 8 + y][x0 * bpp..][..rb];
-                        let pl = |c: usize| &cur[(c * 8 + y) * ps + xb..];
-                        color_chunk_row(
-                            p,
-                            kind,
-                            wide,
-                            xyb16,
-                            simd,
-                            pl(0),
-                            pl(1),
-                            pl(2),
-                            lin,
-                            row,
-                            n,
-                        );
-                    }
+                    color_chunk_block_rows(
+                        p,
+                        kind,
+                        wide,
+                        xyb16,
+                        simd,
+                        cur,
+                        ps,
+                        xb,
+                        ps,
+                        lin,
+                        out,
+                        y0 - by0 * 8,
+                        x0,
+                        rows,
+                        n,
+                    );
                 } else {
                     let r0 = y0 - by0 * 8;
                     let mut x = bx0;
@@ -765,23 +764,10 @@ pub(super) fn recon_stripe<const BOUNDED: bool>(
                             }
                         } else {
                             let rxb = (run_start - px0) * 8;
-                            for y in 0..rows {
-                                let row = &mut out[r0 + y][rx0 * bpp..][..rrb];
-                                let pl = |c: usize| &cur[(c * 8 + y) * ps + rxb..];
-                                color_chunk_row(
-                                    p,
-                                    kind,
-                                    wide,
-                                    xyb16,
-                                    simd,
-                                    pl(0),
-                                    pl(1),
-                                    pl(2),
-                                    lin,
-                                    row,
-                                    rn,
-                                );
-                            }
+                            color_chunk_block_rows(
+                                p, kind, wide, xyb16, simd, cur, ps, rxb, ps, lin, out, r0, rx0,
+                                rows, rn,
+                            );
                         }
                     }
                 }
