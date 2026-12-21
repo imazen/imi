@@ -137,9 +137,6 @@ pub(crate) fn head_features(info: &ImageInfo, head: &[u8]) -> crate::parse::head
                 if id == H_NEAR {
                     f = f.with(Feature::NearLossless);
                 }
-                if id == crate::bilevel::RECORD {
-                    f = f.with(Feature::Bilevel);
-                }
                 if id == crate::template::RECORD {
                     f = f.with(Feature::TemplatePalettes);
                 }
@@ -824,67 +821,44 @@ pub(crate) fn encode_v4_with_previews(
     crate::checksum::finish_file(out, cfg.checksum.then_some(cfg.hash))
 }
 
-/// Bilevel and template palette stripes (SPEC 2.10, 2.14): which tables to
-/// write and which units take them. The tables (none, bilevel, template,
-/// both) giving the fewest bytes win, each unit taking its smallest allowed
-/// coding and each table counted with 8 bytes of framing. Ties keep fewer
-/// tables, and a table no unit would use is left out. `units` holds the
+/// Template palette stripes (SPEC 2.14): whether to write the template table
+/// and which units take template coding. Keeping the table (counted with 8 bytes
+/// of framing) must strictly save bytes; ties omit it. `units` holds the
 /// ordinary stripes and receives the chosen ones.
 #[allow(clippy::type_complexity)]
 #[cfg(feature = "encode")]
 fn choose_tables(
     units: &mut [Vec<u8>],
-    bilevel: Option<&(Vec<u8>, Vec<Vec<u8>>)>,
     template: Option<&(Vec<u8>, Vec<Option<Vec<u8>>>)>,
-) -> (bool, bool) {
-    let pick = |use_bl: bool, use_tp: bool, u: usize| -> (usize, u8) {
-        let mut best = (units[u].len(), 0);
-        if let Some((_, b)) = bilevel.filter(|_| use_bl)
-            && b[u].len() < best.0
-        {
-            best = (b[u].len(), 1);
-        }
-        if let Some((_, t)) = template.filter(|_| use_tp)
-            && let Some(t) = &t[u]
-            && t.len() < best.0
-        {
-            best = (t.len(), 2);
-        }
-        best
+) -> bool {
+    let Some((rec, t_units)) = template else {
+        return false;
     };
-    let mut best = (usize::MAX, false, false);
-    for (use_bl, use_tp) in [(false, false), (true, false), (false, true), (true, true)] {
-        if (use_bl && bilevel.is_none()) || (use_tp && template.is_none()) {
-            continue;
-        }
-        let mut total = 0;
-        let mut used = [0usize; 3];
-        for u in 0..units.len() {
-            let (len, kind) = pick(use_bl, use_tp, u);
-            total += len;
-            used[kind as usize] += 1;
-        }
-        if (use_bl && used[1] == 0) || (use_tp && used[2] == 0) {
-            continue;
-        }
-        total += bilevel.filter(|_| use_bl).map_or(0, |b| b.0.len() + 8);
-        total += template.filter(|_| use_tp).map_or(0, |t| t.0.len() + 8);
-        if total < best.0 {
-            best = (total, use_bl, use_tp);
+    let mut base_total = 0usize;
+    let mut tp_total = rec.len() + 8;
+    let mut used = 0usize;
+    for (u, base) in units.iter().enumerate() {
+        base_total += base.len();
+        if let Some(t) = &t_units[u]
+            && t.len() < base.len()
+        {
+            tp_total += t.len();
+            used += 1;
+        } else {
+            tp_total += base.len();
         }
     }
-    let (_, use_bl, use_tp) = best;
-    let kinds: Vec<u8> = (0..units.len())
-        .map(|u| pick(use_bl, use_tp, u).1)
-        .collect();
-    for (u, kind) in kinds.into_iter().enumerate() {
-        match (kind, bilevel, template) {
-            (1, Some((_, b)), _) => units[u].clone_from(&b[u]),
-            (2, _, Some((_, t))) => units[u].clone_from(t[u].as_ref().unwrap()),
-            _ => {}
+    if used == 0 || tp_total >= base_total {
+        return false;
+    }
+    for (u, base) in units.iter_mut().enumerate() {
+        if let Some(t) = &t_units[u]
+            && t.len() < base.len()
+        {
+            base.clone_from(t);
         }
     }
-    (use_bl, use_tp)
+    true
 }
 
 /// A lossless payload in parts: the head (coding parameters and models,
@@ -1864,65 +1838,20 @@ fn encode_parts_ref_with_progress(
                 // lossless (version 1, no Scientific profile).
                 let near_used = layout.is_near() && pass1.iter().any(|p| p.2.is_none());
 
-                // Stripes and payload head coded with `all` (slot models, then the
-                // palette model when present), tables behind selectors with `bank`.
-                // Bilevel stripes (SPEC 2.10) for a lone 1-bit slot, and bilevel palette
-                // stripes for two colors: `code` keeps each unit that is smaller when the
-                // units' gain pays for the table.
-                let key = |i: usize| slot_planes.iter().fold(0u64, |k, p| k << 16 | p[i] as u64);
-                let two = || {
-                    let (mut c, mut n) = ([key(0), 0], [0usize; 2]);
-                    for i in 0..w * h {
-                        let k = key(i);
-                        let j = (k != c[0]) as usize;
-                        if j == 1 && n[1] > 0 && k != c[1] {
-                            return None;
-                        }
-                        (c[j], n[j]) = (k, n[j] + 1);
-                    }
-                    if n[1] > n[0] {
-                        c.swap(0, 1);
-                    }
-                    // Stripe head: layout byte, two entries (SPEC 2.5), then the stream.
-                    let mut head = vec![crate::bilevel::PAL, 1];
-                    for (e, s) in c.iter().flat_map(|&e| (0..ns).map(move |s| (e, s))) {
-                        let v = e >> (16 * (ns - 1 - s)) & 0xFFFF;
-                        match layout.slot_bits[s] <= 8 {
-                            true => head.push(v as u8),
-                            false => head.extend_from_slice(&(v as u16).to_le_bytes()),
-                        }
-                    }
-                    let plane = (0..w * h).map(|i| (key(i) != c[0]) as u32).collect();
-                    (n[1] > 0).then_some((alloc::borrow::Cow::Owned(plane), head))
-                };
-                pulse.check().map_err(|_| Error::Cancelled)?;
                 let unit = |u: usize| {
                     let (y0, y1, gi) = bounds(u);
                     let (x0, gw, lw) = geo(gi);
                     (y0, y1 - y0, x0, gw, lw)
                 };
-                let bilevel = standalone
-                    .then(|| match layout.slot_bits[..] == [1] {
-                        true => Some((alloc::borrow::Cow::Borrowed(slot_planes[0]), Vec::new())),
-                        false => pal_ok.then(two).flatten(),
-                    })
-                    .flatten()
-                    .map(|(plane, head)| {
-                        let units = (0..units).map(unit).collect();
-                        let (rec, mut st) = crate::bilevel::encode(&plane, w, units, cfg.threads);
-                        for s in st.iter_mut().filter(|_| !head.is_empty()) {
-                            s.splice(..1, head.iter().copied());
-                        }
-                        (rec, st)
-                    });
                 pulse.check().map_err(|_| Error::Cancelled)?;
-                // Template palette stripes (SPEC 2.14) for units of at most 256
-                // slot tuples, with tables shared by those units: `code` keeps
-                // each that is smaller when the units' gain pays for the tables.
+                // Template palette stripes (SPEC 2.14) for 1-bit slots (always)
+                // and for units of at most 256 slot tuples when palettes are
+                // enabled: `code` keeps each that is smaller when the units'
+                // gain pays for the tables.
                 type TemplateIndices = (Option<Vec<u64>>, Vec<u8>, usize);
                 let template_prep: Option<(Vec<Option<TemplateIndices>>, Option<Vec<u64>>)> =
                     (standalone
-                        && cfg.palette
+                        && (cfg.palette || layout.slot_bits[..] == [1])
                         && !layout.is_near()
                         && ns <= 4
                         && layout.slot_bits.iter().all(|&b| b <= 16))
@@ -1996,6 +1925,7 @@ fn encode_parts_ref_with_progress(
                                 unit: unit(u),
                                 idx,
                                 n: *n,
+                                shared: own.is_none(),
                             });
                         }
                     }
@@ -2004,9 +1934,13 @@ fn encode_parts_ref_with_progress(
                         .map(|e| (e, layout.slot_bits.as_slice()));
                     let (rec, streams) = crate::template::encode(&inputs, shared, cfg.threads);
                     let mut out: Vec<Option<Vec<u8>>> = vec![None; pals.len()];
-                    for (u, st) in active_indices.into_iter().zip(streams) {
+                    for (u, (has_bitmap, st)) in active_indices.into_iter().zip(streams) {
                         let (own, _, _) = pals[u].as_ref().unwrap();
-                        let mut sb = vec![crate::template::SHARED];
+                        let mut sb = vec![if has_bitmap {
+                            crate::template::SHARED
+                        } else {
+                            crate::template::SHARED_DENSE
+                        }];
                         if let Some(entries) = own {
                             sb = vec![crate::template::STRIPE, (entries.len() - 1) as u8];
                             for &k in entries {
@@ -2041,10 +1975,9 @@ fn encode_parts_ref_with_progress(
                     && !near_used
                     && matches!(info.sample, SampleType::U16 | SampleType::F16)
                     && (1..=4).contains(&ns);
-                let can_refit = bilevel.is_some()
-                    || template
-                        .as_ref()
-                        .is_some_and(|(_, units)| units.iter().any(Option::is_some));
+                let can_refit = template
+                    .as_ref()
+                    .is_some_and(|(_, units)| units.iter().any(Option::is_some));
                 let keep_pass1_hists = can_refit || try_nsum_buckets;
                 let mut pass1_hists = Vec::new();
                 let planes: Vec<_> = pass1
@@ -2191,9 +2124,7 @@ fn encode_parts_ref_with_progress(
                     .into_iter()
                     .collect::<Result<_, _>>()?;
 
-                    let (use_bl, use_tp) =
-                        choose_tables(&mut stripe_bytes, bilevel.as_ref(), template.as_ref());
-                    let bl = bilevel.as_ref().filter(|_| use_bl);
+                    let use_tp = choose_tables(&mut stripe_bytes, template.as_ref());
                     let mut tp_rec_owned: Option<Vec<u8>> = None;
                     if use_tp
                         && let Some((pals, sh)) = &template_prep
@@ -2204,7 +2135,11 @@ fn encode_parts_ref_with_progress(
                             .map(|sb| {
                                 matches!(
                                     sb.first().copied(),
-                                    Some(crate::template::STRIPE | crate::template::SHARED)
+                                    Some(
+                                        crate::template::SHARED_DENSE
+                                            | crate::template::STRIPE
+                                            | crate::template::SHARED
+                                    )
                                 )
                             })
                             .collect();
@@ -2405,9 +2340,6 @@ fn encode_parts_ref_with_progress(
                             put_varint(&mut bounds, d as u64);
                         }
                         put_record(&mut records, H_NEAR, &bounds);
-                    }
-                    if let Some((rec, _)) = bl {
-                        put_record(&mut records, crate::bilevel::RECORD, rec);
                     }
                     if let Some(rec) = tp_rec {
                         put_record(&mut records, crate::template::RECORD, rec);
@@ -2906,8 +2838,6 @@ pub(crate) struct Parsed<'a> {
     pub models: Vec<DecModel>,
     /// Palette stripes' index channel (when the file has any).
     pub pal: Option<Pal>,
-    /// Bilevel stripes' table (head record 25, SPEC 2.10).
-    pub bilevel: Option<alloc::boxed::Box<crate::bilevel::Table>>,
     /// Template palette stripes' tables (head record 35, SPEC 2.14).
     pub template: Option<alloc::boxed::Box<crate::template::Table>>,
     /// LAB: display names of the slots, resolved while the head is parsed
@@ -3409,7 +3339,6 @@ macro_rules! parse_head_body {
         // near-lossless bounds.
         #[cfg(feature = "near-lossless")]
         let mut near = None;
-        let mut bilevel = None;
         let mut template = None;
         if present & H_RECORDS != 0 {
             let n = tf!("head record bytes", r, head_io!($mode, r.var_usize()));
@@ -3437,16 +3366,6 @@ macro_rules! parse_head_body {
                     #[cfg(not(feature = "near-lossless"))]
                     Err(Error::Unsupported("feature near_lossless"))
                 }
-                crate::bilevel::RECORD => {
-                    if !declared.allows(Feature::Bilevel) {
-                        return Err(Error::Corrupt("bilevel table without the feature bilevel"));
-                    }
-                    if nested {
-                        return Err(Error::Corrupt("bilevel table in a nested image head"));
-                    }
-                    bilevel = Some(alloc::boxed::Box::new(crate::bilevel::Table::read(rec)?));
-                    Ok(())
-                }
                 crate::template::RECORD => {
                     if !declared.allows(Feature::TemplatePalettes) {
                         return Err(Error::Corrupt(
@@ -3468,11 +3387,6 @@ macro_rules! parse_head_body {
                 _ if id & 1 == 0 => Ok(()),
                 _ => Err(Error::Unsupported("unknown lossless head record")),
             })?;
-        }
-        if quick && bilevel.is_some() {
-            return Err(Error::Corrupt(
-                "quick pixels with transformed sample coding",
-            ));
         }
         #[cfg(feature = "near-lossless")]
         if let Some(near) = near {
@@ -3571,7 +3485,6 @@ macro_rules! parse_head_body {
             #[cfg(all(feature = "lab", feature = "std"))]
             slot_names,
             pal,
-            bilevel,
             template,
             _lifetime: core::marker::PhantomData,
         })
@@ -5360,7 +5273,6 @@ pub(crate) struct NumericShape {
     pub(crate) narrow: bool,
     pub(crate) palette: bool,
     pub(crate) template: bool,
-    pub(crate) bilevel: bool,
     pub(crate) inter: bool,
     pub(crate) zstd_groups: bool,
     pub(crate) adaptive_nsum: bool,
@@ -5531,8 +5443,6 @@ pub(crate) struct StripeCore<S: crate::px::Px> {
     pal: Option<PalState<S>>,
     /// Inter frames: reference rows (coded values) for predictors 7..=9.
     refs: Option<RefRows<S>>,
-    /// Bilevel stripe (SPEC 2.10): its decoded rows.
-    bl: Option<crate::bilevel::Rows>,
     /// Template palette stripe (SPEC 2.14): its decoded index rows.
     tp: Option<crate::template::Rows>,
     /// Cached output-pixel LUT for `template::SHARED` stripes so repeated
@@ -5547,7 +5457,7 @@ pub(crate) struct StripeCore<S: crate::px::Px> {
 
 impl<S: crate::px::Px> StripeCore<S> {
     fn retained_bytes(&self) -> usize {
-        if self.pal.is_some() || self.refs.is_some() || self.bl.is_some() || self.tp.is_some() {
+        if self.pal.is_some() || self.refs.is_some() || self.tp.is_some() {
             return usize::MAX;
         }
         let s = core::mem::size_of::<S>();
@@ -5891,7 +5801,6 @@ impl<S: crate::px::Px> StripeCore<S> {
             ahead0: false,
             pal: None,
             refs: None,
-            bl: None,
             tp: None,
             shared_tbl: Vec::new(),
             shared_tbl_sig: (0, 0, 0),
@@ -5920,22 +5829,18 @@ impl<S: crate::px::Px> StripeCore<S> {
         });
         let prev_pal = self.pal.take();
         let prev_refs = self.refs.take();
-        let prev_bl = self.bl.take();
         let prev_tp = self.tp.take();
         self.adapt_pix = None;
         let mut pal = None;
         let mut adapt_pix = None;
-        let bl_pal = decor == crate::bilevel::PAL;
-        let tp = decor == crate::template::STRIPE || decor == crate::template::SHARED;
+        let tp_shared = decor == crate::template::SHARED || decor == crate::template::SHARED_DENSE;
+        let tp = decor == crate::template::STRIPE || tp_shared;
         let mut tp_shared_hit = false;
-        if decor == PAL_STRIPE || bl_pal || decor == crate::template::STRIPE {
+        if decor == PAL_STRIPE || decor == crate::template::STRIPE {
             if decor == PAL_STRIPE && p.pal.is_none() {
                 return Err(Error::Corrupt("palette stripe without a palette model"));
             }
             let n = crate::trace::tf!("palette entries - 1", r, r.u8()?) as usize + 1;
-            if bl_pal && n > 2 {
-                return Err(Error::Corrupt("bilevel palette with more than two entries"));
-            }
             #[cfg(all(feature = "lab", feature = "std"))]
             let pal_at = r.mark();
             let mut ps = prev_pal.unwrap_or(PalState {
@@ -5978,7 +5883,7 @@ impl<S: crate::px::Px> StripeCore<S> {
                 ps.scratch.resize(w, 0);
             }
             pal = Some(ps);
-        } else if decor == crate::template::SHARED {
+        } else if tp_shared {
             let t = p.template.as_ref().ok_or(Error::Corrupt(
                 "template palette stripe without template tables",
             ))?;
@@ -6036,21 +5941,26 @@ impl<S: crate::px::Px> StripeCore<S> {
                 );
             }
             adapt_pix = Some(aw);
-        } else if decor != crate::bilevel::STRIPE
-            && (decor >= crate::coding_layout::NUM_DECOR || (decor != 0 && !p.layout.decor_ok))
-        {
+        } else if decor >= crate::coding_layout::NUM_DECOR || (decor != 0 && !p.layout.decor_ok) {
             return Err(Error::Corrupt("bad decorrelation mode"));
         }
         let mut words = [Words::EMPTY; MAX_SLOTS];
         if tp {
-            if p.template.is_none() {
+            let t = p.template.as_ref().ok_or(Error::Corrupt(
+                "template palette stripe without template tables",
+            ))?;
+            let n = pal.as_ref().map_or(1, |ps: &PalState<S>| ps.n);
+            if t.binary_only && n > 2 {
                 return Err(Error::Corrupt(
-                    "template palette stripe without template tables",
+                    "binary-only template table with more than two entries",
                 ));
             }
-            let n = pal.as_ref().map_or(1, |ps: &PalState<S>| ps.n);
             let body = r.bytes(r.remaining())?;
-            let (typical, rest) = crate::template::split_rows(body, rows)?;
+            let (typical, rest) = if decor == crate::template::SHARED_DENSE {
+                (vec![false; rows], body)
+            } else {
+                crate::template::split_rows(body, rows)?
+            };
             #[cfg(all(feature = "lab", feature = "std"))]
             if crate::trace::on() {
                 let a = body.as_ptr() as usize;
@@ -6061,20 +5971,33 @@ impl<S: crate::px::Px> StripeCore<S> {
                     alloc::format!("template palette body ({n} entries)"),
                     crate::trace::Mark::Addr(a),
                 );
-                crate::trace::field_addr(
-                    "typical rows (bit r: row r repeats the row above)",
-                    alloc::format!("{repeated} of {rows} rows repeat"),
-                    crate::trace::Mark::Addr(a),
-                    crate::trace::Mark::Addr(a + rows.div_ceil(8)),
-                );
-                crate::trace::lane_stream(
-                    &alloc::format!("palette index plane ({n} entries, template contexts)"),
-                    rest,
-                    active_lanes(&widths),
-                );
+                if decor != crate::template::SHARED_DENSE {
+                    crate::trace::field_addr(
+                        "typical rows (bit r: row r repeats the row above)",
+                        alloc::format!("{repeated} of {rows} rows repeat"),
+                        crate::trace::Mark::Addr(a),
+                        crate::trace::Mark::Addr(a + rows.div_ceil(8)),
+                    );
+                }
+                if !rest.is_empty() {
+                    crate::trace::lane_stream(
+                        &alloc::format!("palette index plane ({n} entries, template contexts)"),
+                        rest,
+                        active_lanes(&widths),
+                    );
+                }
                 crate::trace::exit_addr(crate::trace::Mark::Addr(a + body.len()));
             }
-            let (wd, x) = Words::from_bytes(rest, active_lanes(&widths))?;
+            let (wd, x) = if typical.iter().all(|&t| t) {
+                if !rest.is_empty() {
+                    return Err(Error::Corrupt(
+                        "trailing bytes on all-typical template stripe",
+                    ));
+                }
+                (Words::EMPTY, [rans::RANS_L; NL])
+            } else {
+                Words::from_bytes(rest, active_lanes(&widths))?
+            };
             words[0] = wd;
             self.rows = rows;
             self.row = 0;
@@ -6091,7 +6014,6 @@ impl<S: crate::px::Px> StripeCore<S> {
             self.ahead0 = false;
             self.pal = pal;
             self.refs = None;
-            self.bl = None;
             self.tp = Some(match prev_tp {
                 Some(mut rows_buf) => {
                     rows_buf.reinit(lw, w, n, typical, false);
@@ -6108,57 +6030,6 @@ impl<S: crate::px::Px> StripeCore<S> {
                     rows_buf
                 }
             });
-            self.adapt_pix = None;
-            return Ok((words, 1));
-        }
-        if decor == crate::bilevel::STRIPE || bl_pal {
-            if p.bilevel.is_none() || (!bl_pal && p.layout.slot_bits[..] != [1]) {
-                return Err(Error::Corrupt(
-                    "bilevel stripe without a bilevel table or 1-bit slot",
-                ));
-            }
-            let body = r.bytes(r.remaining())?;
-            #[cfg(all(feature = "lab", feature = "std"))]
-            if crate::trace::on() {
-                let a = body.as_ptr() as usize;
-                crate::trace::enter_addr(
-                    "payload",
-                    "2.10",
-                    alloc::string::String::from("bilevel body"),
-                    crate::trace::Mark::Addr(a),
-                );
-                crate::trace::lane_stream(
-                    "bilevel values (template contexts)",
-                    body,
-                    active_lanes(&widths),
-                );
-                crate::trace::exit_addr(crate::trace::Mark::Addr(a + body.len()));
-            }
-            let (wd, x) = Words::from_bytes(body, active_lanes(&widths))?;
-            words[0] = wd;
-            self.rows = rows;
-            self.row = 0;
-            self.lw = lw;
-            self.decor = decor;
-            self.preds.clear();
-            self.widths = widths;
-            self.states.clear();
-            self.states.push(LaneState {
-                x,
-                run: [0; NL],
-                wp: 0,
-            });
-            self.ahead0 = false;
-            self.pal = pal;
-            self.refs = None;
-            self.bl = Some(match prev_bl {
-                Some(mut rows_buf) => {
-                    rows_buf.reinit(lw, w);
-                    rows_buf
-                }
-                None => crate::bilevel::Rows::new(lw, w),
-            });
-            self.tp = None;
             self.adapt_pix = None;
             return Ok((words, 1));
         }
@@ -6263,7 +6134,6 @@ impl<S: crate::px::Px> StripeCore<S> {
         self.ahead0 = false;
         self.pal = pal;
         self.refs = refs;
-        self.bl = None;
         self.tp = None;
         self.adapt_pix = adapt_pix;
         Ok((words, ns))
@@ -6279,46 +6149,12 @@ impl<S: crate::px::Px> StripeCore<S> {
         om: &OutMap,
         out_row: &mut [u8],
     ) -> Result<(), Error> {
-        if let (Some(bl), Some(t)) = (&mut self.bl, &p.bilevel) {
-            if bl.tbl.is_empty() {
-                // Output pixels of values 0 and 1: the stripe's palette
-                // entries or the coded values; `inv` swaps them.
-                match &self.pal {
-                    Some(ps) => lut_into(om, &ps.entries, ps.n, ps.bpp, &mut bl.tbl),
-                    None => {
-                        let mut v = vec![S::default(); 2 * NL];
-                        v[NL] = S::put(1);
-                        lut_into(om, &[v], 2, p.bpp(), &mut bl.tbl);
-                    }
-                }
-                if t.inv {
-                    let b = p.bpp();
-                    let (e0, e1) = bl.tbl.split_at_mut(b);
-                    e0.swap_with_slice(&mut e1[..b]);
-                }
-            }
-            bl.decode(
-                t,
-                &words[0],
-                &mut self.states[0],
-                &self.widths,
-                self.lw,
-                out_row,
-            );
-            self.row += 1;
-            if self.row == self.rows {
-                if self.states[0].wp > words[0].len {
-                    return Err(Error::Corrupt("lane stream overrun"));
-                }
-                check_runs_ended(&self.states[0])?;
-            }
-            return Ok(());
-        }
         if let (Some(tp), Some(t)) = (&mut self.tp, &p.template) {
             if tp.tbl.is_empty() {
                 let ps = self.pal.as_ref().unwrap();
                 lut_into(om, &ps.entries, ps.n, ps.bpp, &mut tp.tbl);
-                if self.decor == crate::template::SHARED
+                if (self.decor == crate::template::SHARED
+                    || self.decor == crate::template::SHARED_DENSE)
                     && !p.layout.has_tables()
                     && let Some(sh) = t.shared.as_ref()
                 {
@@ -6410,7 +6246,6 @@ impl<S: crate::px::Px> StripeCore<S> {
 
         let prev_refs = self.refs.take();
         self.pal = None;
-        self.bl = None;
         self.tp = None;
         self.preds.clear();
         self.preds

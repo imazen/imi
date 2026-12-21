@@ -792,8 +792,7 @@ impl AdaptiveModelTable {
         if matches!(
             decor,
             crate::v1::PAL_STRIPE
-                | crate::bilevel::STRIPE
-                | crate::bilevel::PAL
+                | crate::template::SHARED_DENSE
                 | crate::template::STRIPE
                 | crate::template::SHARED
         ) {

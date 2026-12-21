@@ -34,8 +34,10 @@ use crate::bits::BitWriter;
 use crate::rans::LOG_M;
 use crate::rans::{self, LaneState, M, NL, RANS_L, Words};
 
-/// Stripe layout bytes of a template palette stripe with its own entries
-/// and with the payload's shared entries (SPEC 2.4).
+/// Stripe layout bytes of a template palette stripe with its own entries,
+/// with the payload's shared entries + typical-row bitmap, and with the
+/// payload's shared entries without a typical-row bitmap (SPEC 2.4).
+pub(crate) const SHARED_DENSE: u8 = 0x81;
 pub(crate) const STRIPE: u8 = 0x83;
 pub(crate) const SHARED: u8 = 0x84;
 /// Lossless head record id of the template tables (SPEC 2).
@@ -78,6 +80,9 @@ pub(crate) struct Table {
     b: [u32; 64],
     /// The direct-index table: slot -> sym | freq << 8 | bias << 19.
     dec: [u32; M as usize],
+    /// When true, every stripe using this table has at most two entries;
+    /// candidate (`b`) and escape (`dec`) tables are omitted from the wire.
+    pub(crate) binary_only: bool,
     /// Shared entries: per slot, the coded value of each entry.
     pub(crate) shared: Option<Vec<Vec<u32>>>,
 }
@@ -88,6 +93,7 @@ impl Table {
     pub(crate) fn read(rec: &[u8], slot_bits: &[u32]) -> Result<Box<Table>, Error> {
         let mut r = BitReader::new(rec);
         let b = 4 + r.read_refill(3);
+        let binary_only = r.read_refill(1) == 1;
         let mut get = |out: &mut [u32]| -> Result<(), Error> {
             for p in out {
                 *p = M / 2;
@@ -106,25 +112,34 @@ impl Table {
             a: [0; 1024],
             b: [M / 2; 64],
             dec: [0; M as usize],
+            binary_only,
             shared: None,
         });
         get(&mut t.a)?;
-        get(&mut t.b[..NBCTX])?;
-        if r.read_refill(1) == 1 {
-            let (wt, _) = rans::read_weights(&mut r, 256)?;
-            let freq = rans::weights_to_freq(&wt).ok_or(Error::Corrupt("empty template table"))?;
-            t.dec = escape_dec(&freq);
-        } else {
-            // All of M on symbol 0: decodes 0 and leaves the state as is.
-            let mut freq = [0u32; 256];
-            freq[0] = M;
-            t.dec = escape_dec(&freq);
+        if !binary_only {
+            get(&mut t.b[..NBCTX])?;
+            if r.read_refill(1) == 1 {
+                let (wt, _) = rans::read_weights(&mut r, 256)?;
+                let freq =
+                    rans::weights_to_freq(&wt).ok_or(Error::Corrupt("empty template table"))?;
+                t.dec = escape_dec(&freq);
+            } else {
+                // All of M on symbol 0: decodes 0 and leaves the state as is.
+                let mut freq = [0u32; 256];
+                freq[0] = M;
+                t.dec = escape_dec(&freq);
+            }
         }
         if r.read_refill(1) == 1 {
             if slot_bits.iter().any(|&d| d > 16) {
                 return Err(Error::Corrupt("shared template entries on a deep slot"));
             }
             let n = r.read_refill(8) as usize + 1;
+            if binary_only && n > 2 {
+                return Err(Error::Corrupt(
+                    "binary-only template table with more than two entries",
+                ));
+            }
             let mut e = vec![Vec::with_capacity(n); slot_bits.len()];
             for _ in 0..n {
                 for (v, &d) in e.iter_mut().zip(slot_bits) {
@@ -790,12 +805,13 @@ pub(crate) fn reorder_by_escapes(
 }
 
 /// An encoder unit's input: its index plane (`gw` per row, most frequent
-/// entry 0) and its entry count.
+/// entry 0), its entry count, and whether it references the shared palette.
 #[cfg(feature = "encode")]
 pub(crate) struct UnitIndices<'a> {
     pub(crate) unit: Unit,
     pub(crate) idx: &'a [u8],
     pub(crate) n: usize,
+    pub(crate) shared: bool,
 }
 
 /// Shared entries for record 35: tuples (16 bits per slot, slot 0 highest)
@@ -804,14 +820,15 @@ pub(crate) struct UnitIndices<'a> {
 pub(crate) type Shared<'a> = (&'a [u64], &'a [u32]);
 
 /// The template coding of `units`: head record 35 (with `shared` entries)
-/// and, per unit, the bytes after the stripe's entries (the typical-row
-/// bitmap and the stream).
+/// and, per unit, `(has_typical_bitmap, bytes)` after the stripe's entries.
+/// Shared units with zero typical rows omit the bitmap (`has_typical_bitmap == false`,
+/// coded with [`SHARED_DENSE`]); all-typical units omit the unused lane states.
 #[cfg(feature = "encode")]
 pub(crate) fn encode(
     units: &[UnitIndices<'_>],
     shared: Option<Shared<'_>>,
     threads: usize,
-) -> (Vec<u8>, Vec<Vec<u8>>) {
+) -> (Vec<u8>, Vec<(bool, Vec<u8>)>) {
     let typical: Vec<Vec<bool>> = units
         .iter()
         .map(|u| typical_rows(u.idx, u.unit.3, u.unit.1))
@@ -855,14 +872,20 @@ pub(crate) fn encode(
             *x += y;
         }
     }
+    let binary_only =
+        units.iter().all(|u| u.n <= 2) && shared.is_none_or(|(entries, _)| entries.len() <= 2);
     // The precision with the fewest record and symbol bits.
     let prec = (4..=11u32)
-        .map(|p| (table_cost(&a, p) + table_cost(&b, p), p))
+        .map(|p| {
+            let cost = table_cost(&a, p) + if binary_only { 0.0 } else { table_cost(&b, p) };
+            (cost, p)
+        })
         .min_by(|x, y| x.0.total_cmp(&y.0))
         .unwrap()
         .1;
     let mut bw = BitWriter::new();
     bw.put(prec - 4, 3);
+    bw.put(binary_only as u32, 1);
     let mut put = |c: &[[u64; 2]]| -> Vec<u32> {
         c.iter()
             .map(|&[c0, c1]| {
@@ -876,17 +899,24 @@ pub(crate) fn encode(
             .collect()
     };
     let qa = put(&a);
-    let qb = put(&b);
-    let esc = e.iter().any(|&c| c > 0);
-    bw.put(esc as u32, 1);
-    let freq = if esc {
-        let (wt, f, prec) = rans::choose_table(&e);
-        rans::write_weights(&mut bw, &wt, prec);
-        f
-    } else {
+    let (qb, freq) = if binary_only {
         let mut f = vec![0u32; 256];
         f[0] = M;
-        f
+        (vec![M / 2; NBCTX], f)
+    } else {
+        let qb = put(&b);
+        let esc = e.iter().any(|&c| c > 0);
+        bw.put(esc as u32, 1);
+        let freq = if esc {
+            let (wt, f, prec) = rans::choose_table(&e);
+            rans::write_weights(&mut bw, &wt, prec);
+            f
+        } else {
+            let mut f = vec![0u32; 256];
+            f[0] = M;
+            f
+        };
+        (qb, freq)
     };
     bw.put(shared.is_some() as u32, 1);
     if let Some((entries, bits)) = shared {
@@ -908,10 +938,11 @@ pub(crate) fn encode(
     (bw.finish(), streams)
 }
 
-/// One unit: the typical-row bitmap, then the stream. Lanes are coded one
-/// at a time; symbols and words pack into u64s (symbol: step, phase,
-/// frequency, cumulative frequency; word: step, phase, lane, word), so the
-/// words sort into the decoder's order (step, phase, lane).
+/// One unit: optional typical-row bitmap, then the stream (omitted when every
+/// row is typical). Lanes are coded one at a time; symbols and words pack into
+/// u64s (symbol: step, phase, frequency, cumulative frequency; word: step,
+/// phase, lane, word), so the words sort into the decoder's order (step,
+/// phase, lane).
 #[cfg(feature = "encode")]
 fn encode_unit(
     u: &UnitIndices<'_>,
@@ -920,8 +951,18 @@ fn encode_unit(
     b: &[u32],
     freq: &[u32],
     cum: &[u32],
-) -> Vec<u8> {
+) -> (bool, Vec<u8>) {
     let (_, rows, _, gw, lw) = u.unit;
+    let any_typical = typical.iter().any(|&t| t);
+    let all_typical = typical.iter().all(|&t| t);
+    let emit_bitmap = !u.shared || any_typical;
+    if all_typical {
+        let mut bits = vec![0u8; rows.div_ceil(8)];
+        for r in 0..rows {
+            bits[r / 8] |= 1u8 << (r % 8);
+        }
+        return (true, bits);
+    }
     let active = crate::v1::active_lanes(&crate::v1::lane_widths(gw, lw));
     let mut states = [RANS_L; NL];
     let mut syms: Vec<u64> = Vec::new();
@@ -951,12 +992,15 @@ fn encode_unit(
         }
         *state = x;
     }
-    let mut out = Vec::with_capacity(rows.div_ceil(8) + 4 * active + 2 * words.len());
-    let mut bits = vec![0u8; rows.div_ceil(8)];
-    for (r, &on) in typical.iter().enumerate() {
-        bits[r / 8] |= (on as u8) << (r % 8);
+    let bitmap_len = if emit_bitmap { rows.div_ceil(8) } else { 0 };
+    let mut out = Vec::with_capacity(bitmap_len + 4 * active + 2 * words.len());
+    if emit_bitmap {
+        let mut bits = vec![0u8; rows.div_ceil(8)];
+        for (r, &on) in typical.iter().enumerate() {
+            bits[r / 8] |= (on as u8) << (r % 8);
+        }
+        out.extend_from_slice(&bits);
     }
-    out.extend_from_slice(&bits);
     for &x in &states[..active] {
         out.extend_from_slice(&x.to_le_bytes());
     }
@@ -964,7 +1008,7 @@ fn encode_unit(
     for w in words {
         out.extend_from_slice(&(w as u16).to_le_bytes());
     }
-    out
+    (emit_bitmap, out)
 }
 
 // ---- decoder ------------------------------------------------------------------

@@ -48,23 +48,22 @@ feature_ids! {
     FEATURE_FLOAT_SHIFT = 5, "float_shift";
     FEATURE_OFFSET_MAP = 6, "offset_map";
     FEATURE_SUPERBLOCKS = 7, "superblocks";
-    FEATURE_BILEVEL = 8, "bilevel";
-    FEATURE_SAMPLES_32 = 9, "samples_32";
-    FEATURE_LOSSY = 10, "lossy";
-    FEATURE_SMALL_TRANSFORMS = 11, "small_transforms";
-    FEATURE_ALPHA_INTERPRETATION = 12, "alpha_interpretation";
-    FEATURE_PIXEL_MODELS = 13, "pixel_models";
-    FEATURE_QUICK_PIXELS = 14, "quick_pixels";
-    FEATURE_QUICK_BIT_SMARTS = 15, "quick_bit_smarts";
-    FEATURE_TEMPLATE_PALETTES = 16, "template_palettes";
-    FEATURE_VALUE_TABLES = 17, "value_tables";
-    FEATURE_ADAPTIVE_COLOR = 18, "adaptive_color";
-    FEATURE_ADAPTIVE_MODELS = 19, "adaptive_models";
-    FEATURE_ZSTD_GROUPS = 20, "zstd_groups";
-    FEATURE_ZSTD_DICT = 21, "zstd_dict";
-    FEATURE_FAST_LZ = 22, "fast_lz";
-    FEATURE_PARAMETRIC_CICP = 23, "parametric_cicp";
-    FEATURE_PLANAR = 24, "planar";
+    FEATURE_SAMPLES_32 = 8, "samples_32";
+    FEATURE_LOSSY = 9, "lossy";
+    FEATURE_SMALL_TRANSFORMS = 10, "small_transforms";
+    FEATURE_ALPHA_INTERPRETATION = 11, "alpha_interpretation";
+    FEATURE_PIXEL_MODELS = 12, "pixel_models";
+    FEATURE_QUICK_PIXELS = 13, "quick_pixels";
+    FEATURE_QUICK_BIT_SMARTS = 14, "quick_bit_smarts";
+    FEATURE_TEMPLATE_PALETTES = 15, "template_palettes";
+    FEATURE_VALUE_TABLES = 16, "value_tables";
+    FEATURE_ADAPTIVE_COLOR = 17, "adaptive_color";
+    FEATURE_ADAPTIVE_MODELS = 18, "adaptive_models";
+    FEATURE_ZSTD_GROUPS = 19, "zstd_groups";
+    FEATURE_ZSTD_DICT = 20, "zstd_dict";
+    FEATURE_FAST_LZ = 21, "fast_lz";
+    FEATURE_PARAMETRIC_CICP = 22, "parametric_cicp";
+    FEATURE_PLANAR = 23, "planar";
 }
 
 record_ids! {
@@ -81,7 +80,6 @@ record_ids! {
     HEAD_NEAR = 19, "lossless head", "near-lossless bounds", "critical", "near_lossless";
     HEAD_SUPERBLOCKS = 21, "lossy head", "superblocks declaration", "critical", "superblocks";
     HEAD_SMALL_TRANSFORMS = 23, "lossy head", "joint superblock and small-transform map", "critical", "small_transforms";
-    HEAD_BILEVEL = 25, "lossless head", "bilevel probability table", "critical", "bilevel";
     HEAD_TEMPLATE = 35, "lossless head", "template palette tables", "critical", "template_palettes";
     FRAME_REFERENCE = 111, "frame records", "earlier image ordinal and decoded raster hash", "critical", "none";
     UNIT_DC = 51, "unit records", "DC image stripe", "critical", "lossy";

@@ -142,8 +142,6 @@ pub enum Feature {
     /// Lossy superblocks (Compact tier): 16x16, 16x8 and 8x16 DCTs merged
     /// from 8x8 blocks, with a partition map per unit (SPEC 2.9).
     Superblocks = crate::registry::FEATURE_SUPERBLOCKS as isize,
-    /// Bilevel stripes: template-context coding of a 1-bit slot.
-    Bilevel = crate::registry::FEATURE_BILEVEL as isize,
     /// 32-bit sample coding (u32, i32, f32: the Extended profile's maps,
     /// context shift and 32-bit arithmetic, including F32 and I32 DC).
     /// Implied by a header's 32- or
@@ -189,7 +187,7 @@ pub enum Feature {
 
 /// Number of implemented feature ids; higher reservations are unsupported until
 /// their syntax is implemented.
-const FEATURE_COUNT: usize = 25;
+const FEATURE_COUNT: usize = 24;
 /// Every assigned feature's bit.
 const FEATURES_ALL: u64 = {
     let mut bits = 0u64;
@@ -212,7 +210,6 @@ impl Feature {
         Feature::FloatShift,
         Feature::OffsetMap,
         Feature::Superblocks,
-        Feature::Bilevel,
         Feature::Samples32,
         Feature::Lossy,
         Feature::SmallTransforms,
@@ -247,7 +244,6 @@ impl Feature {
             Feature::FloatShift => "float_shift",
             Feature::OffsetMap => "offset_map",
             Feature::Superblocks => "superblocks",
-            Feature::Bilevel => "bilevel",
             Feature::Samples32 => "samples_32",
             Feature::Lossy => "lossy",
             Feature::SmallTransforms => "small_transforms",
@@ -278,7 +274,6 @@ impl Feature {
             Feature::FloatShift => "feature float_shift",
             Feature::OffsetMap => "feature offset_map",
             Feature::Superblocks => "feature superblocks (Compact)",
-            Feature::Bilevel => "feature bilevel (Bilevel)",
             Feature::Samples32 => "feature samples_32 (32-bit coding)",
             Feature::Lossy => "feature lossy (lossy coding)",
             Feature::SmallTransforms => "feature small_transforms (Compact)",

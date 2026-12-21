@@ -122,7 +122,6 @@ pub use zenpixels::AlphaMode;
 
 mod adapt_color;
 mod api;
-mod bilevel;
 #[cfg_attr(not(feature = "encode"), allow(dead_code))]
 mod bits;
 mod checksum;

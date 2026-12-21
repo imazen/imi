@@ -271,7 +271,6 @@ impl NumericModel {
             && !tbl.has_nsum()
             && p.pal.is_none()
             && p.template.is_none()
-            && p.bilevel.is_none()
         {
             match (tbl.has_cres(), tbl.has_nctx()) {
                 (false, true) => {
@@ -331,9 +330,6 @@ impl NumericModel {
                     + (physical + 5 * 16) * 12
                     + slots * 256 * 8
                     + 256 * bpp;
-        }
-        if p.bilevel.is_some() {
-            state += (physical + 3 * 16) * 12 + 2 * bpp;
         }
         let mut total_bytes = state + row;
         let mut total_work = physical * rows * (slots + 1) + rows;
@@ -572,7 +568,6 @@ impl NumericModel {
             narrow: p.narrow(),
             palette: p.pal.is_some(),
             template: p.template.is_some(),
-            bilevel: p.bilevel.is_some(),
             inter,
             zstd_groups: zstd,
             adaptive_nsum,
@@ -596,8 +591,7 @@ impl NumericModel {
         let result = match method {
             super::GROUP_TAG_BASELINE if has_base => {
                 if let Some(tbl) = adaptive_tbl {
-                    let has_special =
-                        p.pal.is_some() || p.bilevel.is_some() || p.template.is_some();
+                    let has_special = p.pal.is_some() || p.template.is_some();
                     let special = if has_special {
                         tbl.split_special_stripe(p.layout.slot_channel.len(), body)
                     } else {

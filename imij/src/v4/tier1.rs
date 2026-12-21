@@ -611,8 +611,7 @@ pub(crate) fn select_from_baseline(
                     Some(d) if d <= DECOR_ADAPT_PIX => need_nsum = true,
                     Some(PAL_STRIPE) => need_pal = true,
                     Some(
-                        crate::bilevel::STRIPE
-                        | crate::bilevel::PAL
+                        crate::template::SHARED_DENSE
                         | crate::template::STRIPE
                         | crate::template::SHARED,
                     ) => need_records = true,
@@ -992,8 +991,7 @@ pub(crate) fn select_from_baseline(
                         match imi_units[id].first().copied() {
                             Some(PAL_STRIPE) => need_pal = true,
                             Some(
-                                crate::bilevel::STRIPE
-                                | crate::bilevel::PAL
+                                crate::template::SHARED_DENSE
                                 | crate::template::STRIPE
                                 | crate::template::SHARED,
                             ) => need_records = true,

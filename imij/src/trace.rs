@@ -773,8 +773,7 @@ pub(crate) mod describe {
             3 => "R - G and B - avg(R, G)",
             4 => "per-lane adaptive pixel color transform (feature adaptive_color)",
             0x80 => "palette stripe",
-            0x81 => "bilevel stripe",
-            0x82 => "bilevel palette stripe",
+            0x81 => "template palette stripe, shared entries (no typical-row bitmap)",
             0x83 => "template palette stripe",
             0x84 => "template palette stripe, shared entries",
             _ => "invalid",
@@ -1087,18 +1086,12 @@ const GLOSSARY: &[(&str, &str)] = &[
          plane with a template model instead of predictors (SPEC 2.14).",
     ),
     (
-        "bilevel",
-        "Two-valued pixels coded one binary symbol each, with a probability chosen by ten \
-         nearby pixels (the JBIG three-line template). Head record 25 holds one probability \
-         per context (SPEC 2.10).",
-    ),
-    (
         "template",
         "A fixed set of already decoded neighbors whose values select a probability. \
-         Bilevel stripes use ten neighbors (SPEC 2.10). A template palette stripe asks per \
-         pixel whether its index equals the left neighbor's, in a context of which nearby \
-         pixels equal that neighbor, then tries up to five neighboring indices before \
-         coding the index directly (SPEC 2.14).",
+         A template palette stripe asks per pixel whether its index equals the left neighbor's, \
+         in a context of which nearby pixels equal that neighbor (sliding directly on binary \
+         2-entry stripes), then tries up to five neighboring indices before coding the index \
+         directly (SPEC 2.14).",
     ),
     (
         "quick",
