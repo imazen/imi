@@ -122,6 +122,7 @@ for v in "${variants[@]}"; do
     "$wasm_opt" -Oz -g "$out/imij_bg.wasm" -o "$out/imij_profile.wasm"
   else
     "$wasm_opt" '--no-inline=*::parsed_into*' '--no-inline=*::go16*' \
+      '--no-inline=*::block_rows_u8_wasm128*' '--no-inline=*::row_u8_wasm128*' \
       -O3 -g "$out/imij_bg.wasm" -o "$out/imij_profile.wasm"
   fi
   "$wasm_opt" --strip-debug "$out/imij_profile.wasm" -o "$out/imij_bg.wasm"

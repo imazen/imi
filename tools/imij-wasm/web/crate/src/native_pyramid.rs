@@ -218,17 +218,14 @@ impl RangePyramid {
         Ok(out)
     }
 
-    /// Decode an RGB8 pyramid region directly as opaque RGBA8 without an
-    /// intermediate RGB8 raster or separate expansion pass.
-    #[wasm_bindgen(js_name = decodeRegionRgba)]
-    pub fn decode_region_rgba(
+    fn decode_rgba_into(
         &mut self,
         id: u64,
         x: u32,
         y: u32,
         width: u32,
         height: u32,
-    ) -> Result<Uint8ClampedArray, JsError> {
+    ) -> Result<usize, JsError> {
         let rect = region_rect(x, y, width, height)?;
         let info = self.reader.view_info(id).map_err(super::js_err)?;
         if info.channels() != imij::Channels::Rgb || info.sample() != imij::SampleType::U8 {
@@ -246,19 +243,59 @@ impl RangePyramid {
                 .map_err(|_| super::js_err(imij::Error::TooLarge))?;
             self.rgba.resize(rgba_len, 0);
         }
-        let decoded = self
-            .reader
-            .decode_view_region_rgba(id, rect, &mut self.rgba[..rgba_len], stride);
+        let decoded =
+            self.reader
+                .decode_view_region_rgba(id, rect, &mut self.rgba[..rgba_len], stride);
         if let Err(err) = decoded {
             if self.rgba.capacity() > MAX_RETAINED_SCRATCH {
                 self.rgba = Vec::new();
             }
             return Err(super::js_err(err));
         }
+        Ok(rgba_len)
+    }
+
+    /// Decode an RGB8 pyramid region directly as opaque RGBA8 without an
+    /// intermediate RGB8 raster or separate expansion pass.
+    #[wasm_bindgen(js_name = decodeRegionRgba)]
+    pub fn decode_region_rgba(
+        &mut self,
+        id: u64,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<Uint8ClampedArray, JsError> {
+        let rgba_len = self.decode_rgba_into(id, x, y, width, height)?;
         let out = Uint8ClampedArray::from(&self.rgba[..rgba_len]);
         if self.rgba.capacity() > MAX_RETAINED_SCRATCH {
             self.rgba = Vec::new();
         }
         Ok(out)
+    }
+
+    /// Decode an RGB8 pyramid region directly into internal RGBA8 scratch and
+    /// return its byte pointer in linear memory so non-shared browser workers
+    /// can build an `ImageBitmap` without an intermediate JS buffer copy.
+    /// Call `releaseRgbaScratch()` after consuming the view.
+    #[wasm_bindgen(js_name = decodeRegionRgbaPtr)]
+    pub fn decode_region_rgba_ptr(
+        &mut self,
+        id: u64,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<u32, JsError> {
+        let _ = self.decode_rgba_into(id, x, y, width, height)?;
+        Ok(self.rgba.as_ptr() as usize as u32)
+    }
+
+    /// Release oversized RGBA8 scratch retained after `decodeRegionRgbaPtr`.
+    #[wasm_bindgen(js_name = releaseRgbaScratch)]
+    pub fn release_rgba_scratch(&mut self) {
+        if self.rgba.capacity() > MAX_RETAINED_SCRATCH {
+            self.rgba = Vec::new();
+        }
     }
 }

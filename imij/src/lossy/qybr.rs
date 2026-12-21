@@ -755,6 +755,175 @@ fn row_u8_neon_x16(
 // ============================================================================
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn eval_row_u8_wasm128<const RGBA: bool, const UNIT_Y_RG2: bool>(
+    token: Wasm128Token,
+    i0: core::arch::wasm32::v128,
+    i1: core::arch::wasm32::v128,
+    i2: core::arch::wasm32::v128,
+    zero: core::arch::wasm32::v128,
+    max255: core::arch::wasm32::v128,
+    hi_cl: core::arch::wasm32::v128,
+    lo_c: core::arch::wasm32::v128,
+    hi_c: core::arch::wasm32::v128,
+    k0: core::arch::wasm32::v128,
+    k2: core::arch::wasm32::v128,
+    alpha: core::arch::wasm32::v128,
+    one: core::arch::wasm32::v128,
+    g1: core::arch::wasm32::v128,
+    g2: core::arch::wasm32::v128,
+    magic: core::arch::wasm32::v128,
+    alpha_ff: core::arch::wasm32::v128,
+    p0: &[f32],
+    p1: &[f32],
+    p2: &[f32],
+    dst: &mut [u8],
+    width: usize,
+) {
+    use core::arch::wasm32::*;
+    use magetypes::simd::generic::{f32x4, u8x16};
+
+    let eval4 = |a: &[f32; 4], b: &[f32; 4], c: &[f32; 4]| -> v128 {
+        let s_raw = f32x4::load_t(token, a).into_repr();
+        let s_cl = clamp_v128(
+            if UNIT_Y_RG2 {
+                s_raw
+            } else {
+                f32x4_mul(s_raw, i0)
+            },
+            zero,
+            hi_cl,
+        );
+        let by = clamp_v128(
+            f32x4_mul(f32x4::load_t(token, b).into_repr(), i1),
+            lo_c,
+            hi_c,
+        );
+        let c_raw = f32x4::load_t(token, c).into_repr();
+        let rg = clamp_v128(
+            if UNIT_Y_RG2 {
+                f32x4_add(c_raw, c_raw)
+            } else {
+                f32x4_mul(c_raw, i2)
+            },
+            lo_c,
+            hi_c,
+        );
+        let q = f32x4_add(
+            f32x4_mul(k0, f32x4_mul(rg, rg)),
+            f32x4_mul(k2, f32x4_mul(by, by)),
+        );
+        let s_gam = f32x4_sub(s_cl, f32x4_mul(q, f32x4_sub(one, f32x4_mul(alpha, s_cl))));
+        let bv = clamp_v128(f32x4_add(s_gam, by), zero, max255);
+        let gv_raw = f32x4_sub(f32x4_sub(s_gam, f32x4_mul(g1, rg)), f32x4_mul(g2, by));
+        let rv = clamp_v128(f32x4_add(gv_raw, rg), zero, max255);
+        let gv = clamp_v128(gv_raw, zero, max255);
+        if RGBA {
+            // Schedule B (ready earliest) with alpha_ff, then G, then R (ready last).
+            let ba = v128_or(i32x4_shl(f32x4_add(bv, magic), 16), alpha_ff);
+            let gba = v128_or(i32x4_shl(f32x4_add(gv, magic), 8), ba);
+            v128_or(f32x4_add(rv, magic), gba)
+        } else {
+            pack4_rgb8_wasm128(rv, gv, bv, magic)
+        }
+    };
+
+    if RGBA {
+        let n4 = width / 4;
+        let a4 = &p0.as_chunks::<4>().0[..n4];
+        let b4 = &p1.as_chunks::<4>().0[..n4];
+        let c4 = &p2.as_chunks::<4>().0[..n4];
+        let (blocks, tail) = dst[..width * 4].as_chunks_mut::<16>();
+        let d4 = &mut blocks[..n4];
+        for i in 0..n4 {
+            let px = eval4(&a4[i], &b4[i], &c4[i]);
+            u8x16::from_repr_t(token, px).store(&mut d4[i]);
+        }
+        if !tail.is_empty() {
+            let a = &p0.as_chunks::<4>().0[n4];
+            let b = &p1.as_chunks::<4>().0[n4];
+            let c = &p2.as_chunks::<4>().0[n4];
+            let mut block = [0u8; 16];
+            let px = eval4(a, b, c);
+            u8x16::from_repr_t(token, px).store(&mut block);
+            tail.copy_from_slice(&block[..tail.len()]);
+        }
+        return;
+    }
+
+    let n8 = width / 8;
+    let a4 = &p0.as_chunks::<4>().0[..n8 * 2];
+    let b4 = &p1.as_chunks::<4>().0[..n8 * 2];
+    let c4 = &p2.as_chunks::<4>().0[..n8 * 2];
+    let (blocks, tail) = dst[..width * 3].as_chunks_mut::<24>();
+    let d8 = &mut blocks[..n8];
+    for i in 0..n8 {
+        let lo = eval4(&a4[i * 2], &b4[i * 2], &c4[i * 2]);
+        let hi = eval4(&a4[i * 2 + 1], &b4[i * 2 + 1], &c4[i * 2 + 1]);
+        store8_packed_rgb8_wasm128(token, lo, hi, &mut d8[i]);
+    }
+    if !tail.is_empty() {
+        let a = p0.as_chunks::<4>().0;
+        let b = p1.as_chunks::<4>().0;
+        let c = p2.as_chunks::<4>().0;
+        let lo = eval4(&a[n8 * 2], &b[n8 * 2], &c[n8 * 2]);
+        let hi = eval4(&a[n8 * 2 + 1], &b[n8 * 2 + 1], &c[n8 * 2 + 1]);
+        let mut block = [0u8; 24];
+        store8_packed_rgb8_wasm128(token, lo, hi, &mut block);
+        tail.copy_from_slice(&block[..tail.len()]);
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn row_u8_wasm128_general<const RGBA: bool>(
+    token: Wasm128Token,
+    sp: ScaledParams,
+    p0: &[f32],
+    p1: &[f32],
+    p2: &[f32],
+    inv: [f32; 3],
+    dst: &mut [u8],
+    width: usize,
+) {
+    use core::arch::wasm32::*;
+    let hoist = |v: f32| f32x4_splat(core::hint::black_box(v));
+    let zero = f32x4_splat(0.0);
+    let alpha_ff = if RGBA {
+        u32x4_splat(core::hint::black_box(0xff00_0000))
+    } else {
+        zero
+    };
+    eval_row_u8_wasm128::<RGBA, false>(
+        token,
+        f32x4_splat(inv[0]),
+        f32x4_splat(inv[1]),
+        f32x4_splat(inv[2]),
+        zero,
+        hoist(sp.full),
+        hoist(sp.hi_cl),
+        hoist(sp.lo_c),
+        hoist(sp.hi_c),
+        f32x4_splat(sp.k0_s),
+        f32x4_splat(sp.k2_s),
+        f32x4_splat(sp.alpha_s),
+        hoist(1.0),
+        f32x4_splat(sp.g1),
+        f32x4_splat(sp.g2),
+        hoist(8_388_608.0),
+        alpha_ff,
+        p0,
+        p1,
+        p2,
+        dst,
+        width,
+    );
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[inline(never)]
 fn row_u8_wasm128<const RGBA: bool>(
     token: Wasm128Token,
@@ -767,16 +936,103 @@ fn row_u8_wasm128<const RGBA: bool>(
     width: usize,
 ) {
     use core::arch::wasm32::*;
-    use magetypes::simd::generic::{f32x4, u8x16};
 
+    if inv[0] != 1.0 || inv[2] != 2.0 {
+        row_u8_wasm128_general::<RGBA>(token, sp, p0, p1, p2, inv, dst, width);
+        return;
+    }
     let hoist = |v: f32| f32x4_splat(core::hint::black_box(v));
-    let i0 = f32x4_splat(inv[0]);
-    let i1 = f32x4_splat(inv[1]);
-    let i2 = f32x4_splat(inv[2]);
     let zero = f32x4_splat(0.0);
-    // Hoist scalar constants once to prevent V8 TurboFan per-iteration
-    // `v128.const` rematerialization. Opponent bounds (`sp.hi_c = 2 * full = 510`)
-    // stay distinct from the `[0, 255]` RGB output clamp (`max255`).
+    let alpha_ff = if RGBA {
+        u32x4_splat(core::hint::black_box(0xff00_0000))
+    } else {
+        zero
+    };
+    eval_row_u8_wasm128::<RGBA, true>(
+        token,
+        zero,
+        f32x4_splat(inv[1]),
+        zero,
+        zero,
+        hoist(sp.full),
+        hoist(sp.hi_cl),
+        hoist(sp.lo_c),
+        hoist(sp.hi_c),
+        f32x4_splat(sp.k0_s),
+        f32x4_splat(sp.k2_s),
+        f32x4_splat(sp.alpha_s),
+        hoist(1.0),
+        f32x4_splat(sp.g1),
+        f32x4_splat(sp.g2),
+        hoist(8_388_608.0),
+        alpha_ff,
+        p0,
+        p1,
+        p2,
+        dst,
+        width,
+    );
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn block_rows_u8_wasm128_general<const RGBA: bool>(
+    token: Wasm128Token,
+    sp: ScaledParams,
+    planes: &[f32],
+    ps: usize,
+    xb: usize,
+    inv: [f32; 3],
+    out: &mut [&mut [u8]],
+    r0: usize,
+    x0: usize,
+    rows: usize,
+    width: usize,
+) {
+    let bpp = if RGBA { 4 } else { 3 };
+    let rb = width * bpp;
+    let pw_need = width.next_multiple_of(8);
+    for (y, dst_row) in out[r0..r0 + rows].iter_mut().enumerate() {
+        let p0 = &planes[y * ps + xb..][..pw_need];
+        let p1 = &planes[(8 + y) * ps + xb..][..pw_need];
+        let p2 = &planes[(16 + y) * ps + xb..][..pw_need];
+        let dst = &mut dst_row[x0 * bpp..][..rb];
+        row_u8_wasm128_general::<RGBA>(token, sp, p0, p1, p2, inv, dst, width);
+    }
+}
+
+/// Converts up to 8 rows of a chunk in one call on `wasm32 + simd128`,
+/// hoisting `ScaledParams` division and SIMD constants once per block row.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn block_rows_u8_wasm128<const RGBA: bool>(
+    token: Wasm128Token,
+    params: QYbrParams,
+    planes: &[f32],
+    ps: usize,
+    xb: usize,
+    inv: [f32; 3],
+    out: &mut [&mut [u8]],
+    r0: usize,
+    x0: usize,
+    rows: usize,
+    width: usize,
+) {
+    use core::arch::wasm32::*;
+
+    let sp = ScaledParams::new(params, 255.0);
+    if inv[0] != 1.0 || inv[2] != 2.0 {
+        block_rows_u8_wasm128_general::<RGBA>(
+            token, sp, planes, ps, xb, inv, out, r0, x0, rows, width,
+        );
+        return;
+    }
+    let hoist = |v: f32| f32x4_splat(core::hint::black_box(v));
+    let i1 = f32x4_splat(inv[1]);
+    let zero = f32x4_splat(0.0);
     let max255 = hoist(sp.full);
     let hi_cl = hoist(sp.hi_cl);
     let lo_c = hoist(sp.lo_c);
@@ -788,99 +1044,24 @@ fn row_u8_wasm128<const RGBA: bool>(
     let g1 = f32x4_splat(sp.g1);
     let g2 = f32x4_splat(sp.g2);
     let magic = hoist(8_388_608.0);
-
-    let eval4 = |a: &[f32; 4], b: &[f32; 4], c: &[f32; 4]| -> v128 {
-        let s_cl = clamp_v128(
-            f32x4_mul(f32x4::load_t(token, a).into_repr(), i0),
-            zero,
-            hi_cl,
-        );
-        let by = clamp_v128(
-            f32x4_mul(f32x4::load_t(token, b).into_repr(), i1),
-            lo_c,
-            hi_c,
-        );
-        let rg = clamp_v128(
-            f32x4_mul(f32x4::load_t(token, c).into_repr(), i2),
-            lo_c,
-            hi_c,
-        );
-        let q = f32x4_add(
-            f32x4_mul(k0, f32x4_mul(rg, rg)),
-            f32x4_mul(k2, f32x4_mul(by, by)),
-        );
-        let s_gam = f32x4_sub(s_cl, f32x4_mul(q, f32x4_sub(one, f32x4_mul(alpha, s_cl))));
-        let bv = f32x4_add(s_gam, by);
-        let gv = f32x4_sub(f32x4_sub(s_gam, f32x4_mul(g1, rg)), f32x4_mul(g2, by));
-        let rv = f32x4_add(gv, rg);
-        pack4_rgb8_wasm128(
-            clamp_v128(rv, zero, max255),
-            clamp_v128(gv, zero, max255),
-            clamp_v128(bv, zero, max255),
-            magic,
-        )
+    let alpha_ff = if RGBA {
+        u32x4_splat(core::hint::black_box(0xff00_0000))
+    } else {
+        zero
     };
+    let bpp = if RGBA { 4 } else { 3 };
+    let rb = width * bpp;
+    let pw_need = width.next_multiple_of(8);
 
-    if RGBA {
-        let alpha_ff = u32x4_splat(core::hint::black_box(0xff00_0000));
-        let mut planes = p0
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(p1.as_chunks::<4>().0)
-            .zip(p2.as_chunks::<4>().0);
-        let (blocks, tail) = dst[..width * 4].as_chunks_mut::<16>();
-        for block in blocks {
-            let ((a, b), c) = planes.next().unwrap();
-            let px = v128_or(eval4(a, b, c), alpha_ff);
-            u8x16::from_repr_t(token, px).store(block);
-        }
-        if !tail.is_empty() {
-            let ((a, b), c) = planes.next().unwrap();
-            let mut block = [0u8; 16];
-            let px = v128_or(eval4(a, b, c), alpha_ff);
-            u8x16::from_repr_t(token, px).store(&mut block);
-            tail.copy_from_slice(&block[..tail.len()]);
-        }
-        return;
-    }
-
-    let mut planes = p0
-        .as_chunks::<8>()
-        .0
-        .iter()
-        .zip(p1.as_chunks::<8>().0)
-        .zip(p2.as_chunks::<8>().0);
-    let (blocks, tail) = dst[..width * 3].as_chunks_mut::<24>();
-    for block in blocks {
-        let ((a, b), c) = planes.next().unwrap();
-        let lo = eval4(
-            a[0..4].try_into().unwrap(),
-            b[0..4].try_into().unwrap(),
-            c[0..4].try_into().unwrap(),
+    for (y, dst_row) in out[r0..r0 + rows].iter_mut().enumerate() {
+        let p0 = &planes[y * ps + xb..][..pw_need];
+        let p1 = &planes[(8 + y) * ps + xb..][..pw_need];
+        let p2 = &planes[(16 + y) * ps + xb..][..pw_need];
+        let dst = &mut dst_row[x0 * bpp..][..rb];
+        eval_row_u8_wasm128::<RGBA, true>(
+            token, zero, i1, zero, zero, max255, hi_cl, lo_c, hi_c, k0, k2, alpha, one, g1, g2,
+            magic, alpha_ff, p0, p1, p2, dst, width,
         );
-        let hi = eval4(
-            a[4..8].try_into().unwrap(),
-            b[4..8].try_into().unwrap(),
-            c[4..8].try_into().unwrap(),
-        );
-        store8_packed_rgb8_wasm128(token, lo, hi, block);
-    }
-    if !tail.is_empty() {
-        let ((a, b), c) = planes.next().unwrap();
-        let lo = eval4(
-            a[0..4].try_into().unwrap(),
-            b[0..4].try_into().unwrap(),
-            c[0..4].try_into().unwrap(),
-        );
-        let hi = eval4(
-            a[4..8].try_into().unwrap(),
-            b[4..8].try_into().unwrap(),
-            c[4..8].try_into().unwrap(),
-        );
-        let mut block = [0u8; 24];
-        store8_packed_rgb8_wasm128(token, lo, hi, &mut block);
-        tail.copy_from_slice(&block[..tail.len()]);
     }
 }
 
@@ -994,6 +1175,36 @@ pub(super) fn codes16(
 // Public row entry points
 // ============================================================================
 
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn row_u8_scalar_cold(
+    sp: ScaledParams,
+    p0: &[f32],
+    p1: &[f32],
+    p2: &[f32],
+    inv: [f32; 3],
+    dst: &mut [u8],
+    width: usize,
+) {
+    row_u8_impl_scalar(ScalarToken, sp, p0, p1, p2, inv, dst, width);
+}
+
+#[cold]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn row_u16_scalar_cold(
+    sp: ScaledParams,
+    p0: &[f32],
+    p1: &[f32],
+    p2: &[f32],
+    inv: [f32; 3],
+    dst: &mut [u8],
+    width: usize,
+) {
+    row_u16_impl_scalar(ScalarToken, sp, p0, p1, p2, inv, dst, width);
+}
+
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn row_u8(
@@ -1008,7 +1219,7 @@ pub(super) fn row_u8(
 ) {
     let sp = ScaledParams::new(params, 255.0);
     if !simd || crate::v1::force_scalar() {
-        row_u8_impl_scalar(ScalarToken, sp, p0, p1, p2, inv, dst, width);
+        row_u8_scalar_cold(sp, p0, p1, p2, inv, dst, width);
         return;
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -1016,34 +1227,37 @@ pub(super) fn row_u8(
         row_u8_wasm128::<false>(t, sp, p0, p1, p2, inv, dst, width);
         return;
     }
-    #[cfg(target_arch = "aarch64")]
-    if let Some(t) = NeonToken::summon() {
-        row_u8_neon_x16(t, sp, p0, p1, p2, inv, dst, width);
-        return;
-    }
-    #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
-    let done = if !crate::v1::force_avx2()
-        && let Some(t) = X64V4xToken::summon()
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     {
-        super::color_v4x::qybr_row_u8(t, sp, p0, p1, p2, inv, dst, width)
-    } else {
-        0
-    };
-    #[cfg(not(all(target_arch = "x86_64", feature = "avx512")))]
-    let done = 0;
-    if done < width {
-        incant!(
-            row_u8_impl(
-                sp,
-                &p0[done..],
-                &p1[done..],
-                &p2[done..],
-                inv,
-                &mut dst[3 * done..],
-                width - done
-            ),
-            [v3, neon, scalar]
-        );
+        #[cfg(target_arch = "aarch64")]
+        if let Some(t) = NeonToken::summon() {
+            row_u8_neon_x16(t, sp, p0, p1, p2, inv, dst, width);
+            return;
+        }
+        #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+        let done = if !crate::v1::force_avx2()
+            && let Some(t) = X64V4xToken::summon()
+        {
+            super::color_v4x::qybr_row_u8(t, sp, p0, p1, p2, inv, dst, width)
+        } else {
+            0
+        };
+        #[cfg(not(all(target_arch = "x86_64", feature = "avx512")))]
+        let done = 0;
+        if done < width {
+            incant!(
+                row_u8_impl(
+                    sp,
+                    &p0[done..],
+                    &p1[done..],
+                    &p2[done..],
+                    inv,
+                    &mut dst[3 * done..],
+                    width - done
+                ),
+                [v3, neon, scalar]
+            );
+        }
     }
 }
 
@@ -1086,7 +1300,7 @@ pub(super) fn row_u16(
 ) {
     let sp = ScaledParams::new(params, 65535.0);
     if !simd || crate::v1::force_scalar() {
-        row_u16_impl_scalar(ScalarToken, sp, p0, p1, p2, inv, dst, width);
+        row_u16_scalar_cold(sp, p0, p1, p2, inv, dst, width);
         return;
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -1094,29 +1308,32 @@ pub(super) fn row_u16(
         row_u16_wasm128(t, sp, p0, p1, p2, inv, dst, width);
         return;
     }
-    #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
-    let done = if !crate::v1::force_avx2()
-        && let Some(t) = X64V4xToken::summon()
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
     {
-        super::color_v4x::qybr_row_u16(t, sp, p0, p1, p2, inv, dst, width)
-    } else {
-        0
-    };
-    #[cfg(not(all(target_arch = "x86_64", feature = "avx512")))]
-    let done = 0;
-    if done < width {
-        incant!(
-            row_u16_impl(
-                sp,
-                &p0[done..],
-                &p1[done..],
-                &p2[done..],
-                inv,
-                &mut dst[6 * done..],
-                width - done
-            ),
-            [v3, neon, scalar]
-        );
+        #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+        let done = if !crate::v1::force_avx2()
+            && let Some(t) = X64V4xToken::summon()
+        {
+            super::color_v4x::qybr_row_u16(t, sp, p0, p1, p2, inv, dst, width)
+        } else {
+            0
+        };
+        #[cfg(not(all(target_arch = "x86_64", feature = "avx512")))]
+        let done = 0;
+        if done < width {
+            incant!(
+                row_u16_impl(
+                    sp,
+                    &p0[done..],
+                    &p1[done..],
+                    &p2[done..],
+                    inv,
+                    &mut dst[6 * done..],
+                    width - done
+                ),
+                [v3, neon, scalar]
+            );
+        }
     }
 }
 
