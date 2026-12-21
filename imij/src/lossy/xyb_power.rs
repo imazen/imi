@@ -785,6 +785,247 @@ fn row_u8_neon_x16(
     }
 }
 
+/// Stage-1 row pass (`#[inline(never)]` so its 12 live constants never collide
+/// with Stage 2's 9 constants): converts `n4` 4-pixel groups (`n4 <= 64`) from
+/// XYB planes into clamped linear RGB `[0, 1]` in L1 (3 KiB). Bit-identical to
+/// scalar `power_u8_codes!`.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn xyb_stage1_chunk_wasm128<const EQ_YZ: bool>(
+    token: Wasm128Token,
+    a4: &[[f32; 4]],
+    b4: &[[f32; 4]],
+    c4: &[[f32; 4]],
+    n4: usize,
+    inv: [f32; 3],
+    lin_r: &mut [core::arch::wasm32::v128; 64],
+    lin_g: &mut [core::arch::wasm32::v128; 64],
+    lin_b: &mut [core::arch::wasm32::v128; 64],
+) {
+    use core::arch::wasm32::*;
+    use magetypes::simd::generic::f32x4;
+
+    let hoist = |v: f32| f32x4_splat(core::hint::black_box(v));
+    let iy = f32x4_splat(inv[0]);
+    let ix = f32x4_splat(inv[1]);
+    let iz = if EQ_YZ { iy } else { f32x4_splat(inv[2]) };
+    let cbrt_bias = hoist(CBRT_BIAS);
+    let hi64 = hoist(64.0);
+    let lo64 = f32x4_neg(hi64);
+    let opsin_bias = hoist(OPSIN_BIAS);
+    let m_v = hoist(0.164_623);
+    let m_ru = hoist(11.031_567);
+    let m_gu = hoist(3.254_147_3);
+    let m_bv = hoist(1.945_928_2);
+    let m_bu = hoist(3.658_851_2);
+    let zero = f32x4_splat(0.0);
+    let one = hoist(1.0);
+
+    let a4 = &a4[..n4];
+    let b4 = &b4[..n4];
+    let c4 = &c4[..n4];
+    for j in 0..n4 {
+        let base = f32x4_add(
+            f32x4_mul(f32x4::load_t(token, &a4[j]).into_repr(), iy),
+            cbrt_bias,
+        );
+        let x = f32x4_mul(f32x4::load_t(token, &b4[j]).into_repr(), ix);
+        let c0 = clamp_v128(f32x4_sub(base, x), lo64, hi64);
+        let m = f32x4_mul(f32x4_mul(c0, c0), c0);
+        let c1 = clamp_v128(f32x4_add(base, x), lo64, hi64);
+        let u = f32x4_sub(f32x4_mul(f32x4_mul(c1, c1), c1), m);
+        let c2 = clamp_v128(
+            f32x4_add(
+                base,
+                f32x4_mul(f32x4::load_t(token, &c4[j]).into_repr(), iz),
+            ),
+            lo64,
+            hi64,
+        );
+        let v = f32x4_sub(f32x4_mul(f32x4_mul(c2, c2), c2), m);
+        let q = f32x4_sub(m, opsin_bias);
+        let rg = f32x4_sub(q, f32x4_mul(m_v, v));
+        lin_r[j] = clamp_v128(f32x4_add(rg, f32x4_mul(m_ru, u)), zero, one);
+        lin_g[j] = clamp_v128(f32x4_sub(rg, f32x4_mul(m_gu, u)), zero, one);
+        lin_b[j] = clamp_v128(
+            f32x4_sub(f32x4_add(q, f32x4_mul(m_bv, v)), f32x4_mul(m_bu, u)),
+            zero,
+            one,
+        );
+    }
+}
+
+/// Stage-2 row pass (`#[inline(never)]`): applies `u8_dsqrt_d4` to clamped
+/// linear RGB `[0, 1]` vectors and stores RGBA8 or RGB8. Only 9 `v128`
+/// constants are live, eliminating spills on both x86-64 and ARM64.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn xyb_stage2_chunk_wasm128<const RGBA: bool>(
+    token: Wasm128Token,
+    lin_r: &[core::arch::wasm32::v128; 64],
+    lin_g: &[core::arch::wasm32::v128; 64],
+    lin_b: &[core::arch::wasm32::v128; 64],
+    dst: &mut [u8],
+    width: usize,
+) {
+    use core::arch::wasm32::*;
+    use magetypes::simd::generic::u8x16;
+
+    let hoist = |v: f32| f32x4_splat(core::hint::black_box(v));
+    let toe = hoist(TOE);
+    let slope = hoist(SLOPE_U8);
+    let c0 = hoist(D4_U8[0]);
+    let c1 = hoist(D4_U8[1]);
+    let c2 = hoist(D4_U8[2]);
+    let c3 = hoist(D4_U8[3]);
+    let c4 = hoist(D4_U8[4]);
+    let magic = hoist(8_388_608.0);
+    let alpha_ff = if RGBA {
+        u32x4_splat(core::hint::black_box(0xff00_0000))
+    } else {
+        f32x4_splat(0.0)
+    };
+
+    let eval_ch = |a: v128| {
+        let s = f32x4_sqrt(a);
+        let t = f32x4_sqrt(s);
+        let p01 = f32x4_add(c0, f32x4_mul(c1, t));
+        let p23 = f32x4_add(c2, f32x4_mul(c3, t));
+        let gamma = f32x4_add(f32x4_add(p01, f32x4_mul(p23, s)), f32x4_mul(c4, a));
+        sel_v128(f32x4_lt(a, toe), f32x4_mul(a, slope), gamma)
+    };
+
+    let eval_pack = |ar: v128, ag: v128, ab: v128| -> v128 {
+        if RGBA {
+            let bv = eval_ch(ab);
+            let ba = v128_or(i32x4_shl(f32x4_add(bv, magic), 16), alpha_ff);
+            let gv = eval_ch(ag);
+            let gba = v128_or(i32x4_shl(f32x4_add(gv, magic), 8), ba);
+            let rv = eval_ch(ar);
+            v128_or(f32x4_add(rv, magic), gba)
+        } else {
+            let bv = eval_ch(ab);
+            let b_sh = i32x4_shl(f32x4_add(bv, magic), 16);
+            let gv = eval_ch(ag);
+            let gb = v128_or(i32x4_shl(f32x4_add(gv, magic), 8), b_sh);
+            let rv = eval_ch(ar);
+            v128_or(f32x4_add(rv, magic), gb)
+        }
+    };
+
+    let n4 = if RGBA {
+        width.div_ceil(4).min(64)
+    } else {
+        (width.div_ceil(8) * 2).min(64)
+    };
+    let lr = &lin_r[..n4];
+    let lg = &lin_g[..n4];
+    let lb = &lin_b[..n4];
+
+    if RGBA {
+        let (blocks, tail) = dst[..width * 4].as_chunks_mut::<16>();
+        for (j, blk) in blocks.iter_mut().enumerate() {
+            u8x16::from_repr_t(token, eval_pack(lr[j], lg[j], lb[j])).store(blk);
+        }
+        if !tail.is_empty() {
+            let j = blocks.len();
+            let mut blk = [0u8; 16];
+            u8x16::from_repr_t(token, eval_pack(lr[j], lg[j], lb[j])).store(&mut blk);
+            tail.copy_from_slice(&blk[..tail.len()]);
+        }
+    } else {
+        let (blocks, tail) = dst[..width * 3].as_chunks_mut::<24>();
+        for (j, blk) in blocks.iter_mut().enumerate() {
+            let lo = eval_pack(lr[j * 2], lg[j * 2], lb[j * 2]);
+            let hi = eval_pack(lr[j * 2 + 1], lg[j * 2 + 1], lb[j * 2 + 1]);
+            store8_packed_rgb8_wasm128(token, lo, hi, blk);
+        }
+        if !tail.is_empty() {
+            let j = blocks.len();
+            let lo = eval_pack(lr[j * 2], lg[j * 2], lb[j * 2]);
+            let hi = eval_pack(lr[j * 2 + 1], lg[j * 2 + 1], lb[j * 2 + 1]);
+            let mut blk = [0u8; 24];
+            store8_packed_rgb8_wasm128(token, lo, hi, &mut blk);
+            tail.copy_from_slice(&blk[..tail.len()]);
+        }
+    }
+}
+
+/// Converts up to 8 rows of a chunk in one call on `wasm32 + simd128` for
+/// `XYB SrgbPower` (`u8_dsqrt_d4`), splitting Stage 1 (XYB -> linear) from
+/// Stage 2 (`dsqrt_d4` -> RGBA8/RGB8) across an L1-resident 3 KiB row buffer
+/// (up to 256 pixels per chunk) to eliminate register spilling.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn block_rows_u8_wasm128<const RGBA: bool>(
+    token: Wasm128Token,
+    planes: &[f32],
+    ps: usize,
+    xb: usize,
+    inv: [f32; 3],
+    out: &mut [&mut [u8]],
+    r0: usize,
+    x0: usize,
+    rows: usize,
+    width: usize,
+) {
+    use core::arch::wasm32::f32x4_splat;
+
+    let eq_yz = inv[0] == inv[2];
+    let bpp = if RGBA { 4 } else { 3 };
+    let zero = f32x4_splat(0.0);
+    let mut lin_r = [zero; 64];
+    let mut lin_g = [zero; 64];
+    let mut lin_b = [zero; 64];
+
+    for (y, dst_row) in out[r0..r0 + rows].iter_mut().enumerate() {
+        let mut col = 0usize;
+        while col < width {
+            let cw = (width - col).min(256);
+            let pw_need = cw.next_multiple_of(8);
+            let p0 = &planes[y * ps + xb + col..][..pw_need];
+            let p1 = &planes[(8 + y) * ps + xb + col..][..pw_need];
+            let p2 = &planes[(16 + y) * ps + xb + col..][..pw_need];
+            let n4 = if RGBA {
+                cw.div_ceil(4)
+            } else {
+                cw.div_ceil(8) * 2
+            };
+            if eq_yz {
+                xyb_stage1_chunk_wasm128::<true>(
+                    token,
+                    p0.as_chunks::<4>().0,
+                    p1.as_chunks::<4>().0,
+                    p2.as_chunks::<4>().0,
+                    n4,
+                    inv,
+                    &mut lin_r,
+                    &mut lin_g,
+                    &mut lin_b,
+                );
+            } else {
+                xyb_stage1_chunk_wasm128::<false>(
+                    token,
+                    p0.as_chunks::<4>().0,
+                    p1.as_chunks::<4>().0,
+                    p2.as_chunks::<4>().0,
+                    n4,
+                    inv,
+                    &mut lin_r,
+                    &mut lin_g,
+                    &mut lin_b,
+                );
+            }
+            let dst = &mut dst_row[(x0 + col) * bpp..][..cw * bpp];
+            xyb_stage2_chunk_wasm128::<RGBA>(token, &lin_r, &lin_g, &lin_b, dst, cw);
+            col += cw;
+        }
+    }
+}
+
 /// 4-lane (`f32x4`) `u8_dsqrt_d4` kernel for `wasm32`: evaluates 4 pixels at a
 /// time so live vectors fit in x86-64's 16 XMM registers, and hoists non-zero
 /// constants outside the loop to avoid V8 TurboFan's per-use `v128.const`
@@ -808,8 +1049,8 @@ fn row_u8_wasm128<const RGBA: bool>(
     let ix = f32x4_splat(inv[1]);
     let iz = f32x4_splat(inv[2]);
     let cbrt_bias = hoist(CBRT_BIAS);
-    let lo64 = hoist(-64.0);
     let hi64 = hoist(64.0);
+    let lo64 = f32x4_neg(hi64);
     let opsin_bias = hoist(OPSIN_BIAS);
     let m_v = hoist(0.164_623);
     let m_ru = hoist(11.031_567);
@@ -958,8 +1199,8 @@ fn row_u16_wasm128(
     let ix = f32x4_splat(inv[1]);
     let iz = f32x4_splat(inv[2]);
     let cbrt_bias = hoist(CBRT_BIAS);
-    let lo64 = hoist(-64.0);
     let hi64 = hoist(64.0);
+    let lo64 = f32x4_neg(hi64);
     let opsin_bias = hoist(OPSIN_BIAS);
     let m_v = hoist(0.164_623);
     let m_ru = hoist(11.031_567);

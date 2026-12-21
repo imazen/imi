@@ -208,9 +208,10 @@ fn recon_block_row_impl<const FMA: bool, const SPLIT: bool>(
 /// `v128.store`s rather than `memory.fill`. Bit-identical to scalar `idct8x8`.
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[allow(clippy::too_many_arguments)]
-fn recon_block_row_wasm128<const FMA: bool>(
+pub(crate) fn recon_block_row_wasm128<const FMA: bool>(
     token: Wasm128Token,
     q: &mut [i32],
+    dc: Option<&[i32]>,
     eobs: &[u8],
     r: usize,
     bw: usize,
@@ -392,16 +393,21 @@ fn recon_block_row_wasm128<const FMA: bool>(
         let aqv = f32x4_splat(a);
         let aqv0 = f32x4_replace_lane::<0>(aqv, 1.0);
         for ch in 0..3 {
-            let qb: &mut [i32; 64] = (&mut q[(b * 3 + ch) * 64..][..64]).try_into().unwrap();
             let base = ch * 8 * pw + (bx - bx0) * 8;
             let dqc = &dq[ch];
             let eob = eobs[b * 3 + ch];
             if eob == 0 {
-                let v = qb[0] as f32 * dqc[0];
-                if clear_q {
-                    qb[0] = 0;
-                }
-                let vv = f32x4::splat_t(token, v);
+                let dcv = if let Some(dc) = dc {
+                    dc[b * 3 + ch]
+                } else {
+                    let qb0 = &mut q[(b * 3 + ch) * 64];
+                    let v = *qb0;
+                    if clear_q {
+                        *qb0 = 0;
+                    }
+                    v
+                };
+                let vv = f32x4::splat_t(token, dcv as f32 * dqc[0]);
                 for y in 0..8 {
                     let dst: &mut [f32; 8] =
                         (&mut planes[base + y * pw..][..8]).try_into().unwrap();
@@ -411,6 +417,7 @@ fn recon_block_row_wasm128<const FMA: bool>(
                 }
                 continue;
             }
+            let qb: &mut [i32; 64] = (&mut q[(b * 3 + ch) * 64..][..64]).try_into().unwrap();
             let q4 = qb.as_chunks::<4>().0;
             let d4 = dqc.as_chunks::<4>().0;
             // Sparse top-left 4x4 fast path: all nonzero AC coefficients lie in
@@ -424,10 +431,16 @@ fn recon_block_row_wasm128<const FMA: bool>(
                     } else {
                         d
                     };
-                    f32x4_mul(
+                    let mut v = f32x4_mul(
                         f32x4_convert_i32x4(i32x4::load_t(token, &q4[y * 2]).into_repr()),
                         dv,
-                    )
+                    );
+                    if y == 0
+                        && let Some(dc) = dc
+                    {
+                        v = f32x4_replace_lane::<0>(v, dc[b * 3 + ch] as f32 * dqc[0]);
+                    }
+                    v
                 };
                 let col_l = pass4_4::<FMA>(
                     load_l(0),
@@ -485,6 +498,9 @@ fn recon_block_row_wasm128<const FMA: bool>(
                     dv,
                 )
             });
+            if let Some(dc) = dc {
+                col_l[0] = f32x4_replace_lane::<0>(col_l[0], dc[b * 3 + ch] as f32 * dqc[0]);
+            }
             pass4::<FMA>(&mut col_l, r2, c1, c2, c3);
             let tl = transpose4([col_l[0], col_l[1], col_l[2], col_l[3]]);
             let bl = transpose4([col_l[4], col_l[5], col_l[6], col_l[7]]);
@@ -694,6 +710,7 @@ fn recon_block_row_inner(
             return recon_block_row_wasm128::<true>(
                 t,
                 q,
+                None,
                 eobs,
                 r,
                 bw,
@@ -710,6 +727,7 @@ fn recon_block_row_inner(
         return recon_block_row_wasm128::<false>(
             t,
             q,
+            None,
             eobs,
             r,
             bw,

@@ -48,6 +48,39 @@ pub(in crate::lossy) fn dc_values(
         dc_u16(px, &mut out[start..]);
         return Ok(());
     }
+    if sample == SampleType::U16 && aq && !exact {
+        let blocks = px.len() / 8;
+        let out_start = out.len();
+        let sc_start = scales.len();
+        resize_fallible(
+            out,
+            out_start
+                .checked_add(blocks.checked_mul(3).ok_or(Error::TooLarge)?)
+                .ok_or(Error::TooLarge)?,
+            0,
+        )?;
+        resize_fallible(
+            scales,
+            sc_start.checked_add(blocks).ok_or(Error::TooLarge)?,
+            0.0,
+        )?;
+        let out_dst = &mut out[out_start..];
+        let sc_dst = &mut scales[sc_start..];
+        for ((src, dst3), sc) in px
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .zip(out_dst.as_chunks_mut::<3>().0.iter_mut())
+            .zip(sc_dst.iter_mut())
+        {
+            dst3[0] = u16::from_ne_bytes([src[0], src[1]]) as i32 - 32768;
+            dst3[1] = u16::from_ne_bytes([src[2], src[3]]) as i32 - 32768;
+            dst3[2] = u16::from_ne_bytes([src[4], src[5]]) as i32 - 32768;
+            let code = (u16::from_ne_bytes([src[6], src[7]]) as i32).min(255);
+            *sc = code as f32 * (1.0 / 64.0);
+        }
+        return Ok(());
+    }
     let lim = 1 << 22;
     let n = if aq { 4 } else { 3 };
     let samples = px.len() / sample.bytes();
@@ -900,6 +933,7 @@ pub(in crate::lossy) fn recon_stripe_mode<const BOUNDED: bool>(
                 r,
                 (bx0, bx1),
                 q,
+                None,
                 eobs,
                 out,
                 lin,
@@ -1017,6 +1051,7 @@ pub(in crate::lossy) fn flat_run(
     r: usize,
     (bx0, bx1): (usize, usize),
     q: &mut [i32],
+    dc: Option<&[i32]>,
     eobs: &[u8],
     out: &mut [&mut [u8]],
     lin: &mut [f32],
@@ -1044,12 +1079,21 @@ pub(in crate::lossy) fn flat_run(
     let r0 = y0 - by0 * 8;
     for i in 0..ng {
         let b = r * g.bw + bx0 + i;
+        let (d0, d1, d2) = if let Some(dc) = dc {
+            (dc[b * NCH], dc[b * NCH + 1], dc[b * NCH + 2])
+        } else {
+            (
+                q[b * NCH * 64],
+                q[(b * NCH + 1) * 64],
+                q[(b * NCH + 2) * 64],
+            )
+        };
         // Plane slices padded to a full vector: the kernels' tail path loads
         // a whole 8-wide chunk for `n < 8`.
         let (x, y, z) = (
-            [q[b * NCH * 64] as f32 * p.dq[0][0]; 8],
-            [q[(b * NCH + 1) * 64] as f32 * p.dq[1][0]; 8],
-            [q[(b * NCH + 2) * 64] as f32 * p.dq[2][0]; 8],
+            [d0 as f32 * p.dq[0][0]; 8],
+            [d1 as f32 * p.dq[1][0]; 8],
+            [d2 as f32 * p.dq[2][0]; 8],
         );
         color_chunk_row(
             p,
@@ -1068,7 +1112,7 @@ pub(in crate::lossy) fn flat_run(
             out[r0][x0 * bpp + (i * 8 + j) * bpp..][..bpp].copy_from_slice(&px[..bpp]);
         }
     }
-    if p.clear_q {
+    if p.clear_q && dc.is_none() {
         // Keep the coefficient-zero invariant: recon clears each DC it
         // consumed.
         for bx in bx0..bx1 {
@@ -1263,40 +1307,71 @@ pub(in crate::lossy) fn color_chunk_block_rows(
     if simd
         && !crate::v1::force_scalar()
         && kind == InputKind::U8
-        && p.color == LossyColor::QYbr
         && !precision::custom_color(p.info)
         && let Some(t) = <archmage::Wasm128Token as archmage::SimdToken>::summon()
     {
-        if p.rgba8 {
-            qybr::block_rows_u8_wasm128::<true>(
-                t,
-                p.qybr,
-                planes,
-                ps,
-                xb,
-                p.inv_scale,
-                out,
-                r0,
-                x0,
-                rows,
-                n,
-            );
-        } else {
-            qybr::block_rows_u8_wasm128::<false>(
-                t,
-                p.qybr,
-                planes,
-                ps,
-                xb,
-                p.inv_scale,
-                out,
-                r0,
-                x0,
-                rows,
-                n,
-            );
+        if p.color == LossyColor::QYbr {
+            if p.rgba8 {
+                qybr::block_rows_u8_wasm128::<true>(
+                    t,
+                    p.qybr,
+                    planes,
+                    ps,
+                    xb,
+                    p.inv_scale,
+                    out,
+                    r0,
+                    x0,
+                    rows,
+                    n,
+                );
+            } else {
+                qybr::block_rows_u8_wasm128::<false>(
+                    t,
+                    p.qybr,
+                    planes,
+                    ps,
+                    xb,
+                    p.inv_scale,
+                    out,
+                    r0,
+                    x0,
+                    rows,
+                    n,
+                );
+            }
+            return;
         }
-        return;
+        if xyb_power::supports(p.info, p.color) {
+            if p.rgba8 {
+                xyb_power::block_rows_u8_wasm128::<true>(
+                    t,
+                    planes,
+                    ps,
+                    xb,
+                    p.inv_scale,
+                    out,
+                    r0,
+                    x0,
+                    rows,
+                    n,
+                );
+            } else {
+                xyb_power::block_rows_u8_wasm128::<false>(
+                    t,
+                    planes,
+                    ps,
+                    xb,
+                    p.inv_scale,
+                    out,
+                    r0,
+                    x0,
+                    rows,
+                    n,
+                );
+            }
+            return;
+        }
     }
     let bps = p.info.sample.bytes();
     let bpp = if p.rgba8 { 4 } else { 3 * bps };
