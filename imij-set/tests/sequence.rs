@@ -712,7 +712,7 @@ fn v4_primary_open_does_not_visit_unselected_sequence_headers() {
 }
 
 #[test]
-fn indexed_partial_decode_rejects_legacy_animation_semantics() {
+fn indexed_partial_decode_rejects_canvas_update_animation_semantics() {
     let info = ImageInfo::new(16, 16, Channels::Rgb, SampleType::U8);
     let mut encoder = FrameEncoder::animation(
         info.clone(),
@@ -720,7 +720,8 @@ fn indexed_partial_decode_rejects_legacy_animation_semantics() {
         FrameConfig::new(imij::ImiEncoderConfig::default()),
     );
     let first = vec![12; info.checked_buffer_len().unwrap()];
-    let second = vec![34; first.len()];
+    let mut second = first.clone();
+    second[3 * 16 + 3] = 34; // small changed rect -> F_PREVIOUS canvas update
     for pixels in [&first, &second] {
         encoder
             .push_frame(pixels, info.row_bytes(), FrameDuration { num: 1, den: 30 })
@@ -734,7 +735,7 @@ fn indexed_partial_decode_rejects_legacy_animation_semantics() {
         reader
             .decode_indexed_item(&entry, 1, 1, 1 << 20, &Limits::DEFAULT, 1)
             .is_err(),
-        "legacy animation may inherit color or use canvas-update semantics"
+        "canvas-update animation frame (F_PREVIOUS/crop) must be refused by indexed decode"
     );
 }
 

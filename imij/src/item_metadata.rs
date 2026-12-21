@@ -31,10 +31,9 @@ impl<'a> Cursor<'a> {
 }
 
 pub(crate) const TAG: [u8; 4] = *b"kVAL";
-pub(crate) const LEGACY_TAG: [u8; 4] = *b"kVMD";
 
 pub(crate) fn is_tag(tag: &[u8; 4]) -> bool {
-    matches!(*tag, TAG | LEGACY_TAG)
+    *tag == TAG
 }
 
 pub(crate) const MAX_INDEX_METADATA: usize = 16 * 1024;
@@ -142,7 +141,7 @@ impl ItemMetadata {
         self.attributes.remove(key)
     }
 
-    /// Read the unique `kVAL` or legacy `kVMD` chunk under the default image metadata budget.
+    /// Read the unique `kVAL` chunk under the default image metadata budget.
     pub fn from_metadata(metadata: &Metadata) -> Result<Self, Error> {
         Self::from_metadata_with_byte_limit(
             metadata,
@@ -151,7 +150,6 @@ impl ItemMetadata {
     }
 
     /// Read image attributes with a byte limit on the complete chunk payload.
-    /// The version-1 archive-compatible body limit also applies to v1 chunks.
     pub fn from_metadata_with_byte_limit(
         metadata: &Metadata,
         max_bytes: usize,
@@ -167,9 +165,8 @@ impl ItemMetadata {
     }
 
     /// Read image attributes under explicit caller [`crate::MetadataLimits`].
-    /// `kVAL` v1 preserves the 16 KiB / 64-attribute archive-index grammar;
-    /// `kVAL` v2 lifts arbitrary attribute-count and string-length caps into
-    /// `limits` (returning [`Error::TooLarge`] on policy overflow).
+    /// `kVAL` v1 is bounded solely by `limits` (returning [`Error::TooLarge`]
+    /// on policy overflow).
     pub fn from_metadata_with_limits(
         metadata: &Metadata,
         limits: crate::MetadataLimits,
@@ -200,8 +197,7 @@ impl ItemMetadata {
             return Err(Error::TooLarge);
         }
         match bytes.first() {
-            Some(1) => Self::from_bytes(&bytes[1..]),
-            Some(2) => Self::decode_v2(&bytes[1..], limits),
+            Some(1) => Self::decode_with_limits(&bytes[1..], limits),
             Some(_) => Err(Error::Unsupported("item metadata version")),
             None => Err(bad("empty item metadata")),
         }
@@ -215,9 +211,7 @@ impl ItemMetadata {
     }
 
     /// Write image attributes under explicit caller [`crate::MetadataLimits`].
-    /// Small maps that satisfy v1 archive-index bounds emit v1; larger maps or
-    /// maps exceeding v1 attribute/key/filename caps emit v2 bounded solely by
-    /// `limits` ([`Error::TooLarge`] on overflow).
+    /// Emits `kVAL` v1 bounded solely by `limits` ([`Error::TooLarge`] on overflow).
     pub fn write_metadata_with_limits(
         &self,
         metadata: &mut Metadata,
@@ -225,18 +219,13 @@ impl ItemMetadata {
     ) -> Result<(), Error> {
         let max_bytes = usize::try_from(limits.max_single_chunk_bytes()).unwrap_or(usize::MAX);
         let max_str = usize::try_from(limits.max_string_bytes()).unwrap_or(usize::MAX);
-        let (bytes, fits_v1) = self.encode_v2(max_bytes.saturating_sub(1), max_str)?;
+        let bytes = self.encode_with_limits(max_bytes.saturating_sub(1), max_str)?;
         let replacement = if bytes.is_empty() {
             None
         } else {
             let mut bytes = bytes;
-            let version = if fits_v1 && bytes.len() <= MAX_INDEX_METADATA {
-                1
-            } else {
-                2
-            };
             bytes.try_reserve_exact(1).map_err(|_| Error::TooLarge)?;
-            bytes.insert(0, version);
+            bytes.insert(0, 1);
             metadata
                 .chunks
                 .try_reserve(1)
@@ -320,11 +309,10 @@ impl ItemMetadata {
         self.serialize(size)
     }
 
-    fn encode_v2(&self, max_bytes: usize, max_str: usize) -> Result<(Vec<u8>, bool), Error> {
+    fn encode_with_limits(&self, max_bytes: usize, max_str: usize) -> Result<Vec<u8>, Error> {
         if self.is_empty() {
-            return Ok((Vec::new(), true));
+            return Ok(Vec::new());
         }
-        let mut fits_v1 = self.attributes.len() <= 64;
         let mut size = 1usize + var_size(self.attributes.len());
         if let Some(filename) = &self.filename {
             if filename.is_empty() || filename.contains('\0') {
@@ -332,9 +320,6 @@ impl ItemMetadata {
             }
             if filename.len() > max_str {
                 return Err(Error::TooLarge);
-            }
-            if filename.len() > 4096 {
-                fits_v1 = false;
             }
             size = size
                 .checked_add(filename.len() + var_size(filename.len()))
@@ -346,9 +331,6 @@ impl ItemMetadata {
             }
             if key.len() > max_str {
                 return Err(Error::TooLarge);
-            }
-            if key.len() > 128 {
-                fits_v1 = false;
             }
             let value_len = match value {
                 Value::Text(v) => {
@@ -382,7 +364,7 @@ impl ItemMetadata {
         if size > max_bytes {
             return Err(Error::TooLarge);
         }
-        Ok((self.serialize(size)?, fits_v1))
+        self.serialize(size)
     }
 
     fn serialize(&self, size: usize) -> Result<Vec<u8>, Error> {
@@ -469,7 +451,7 @@ impl ItemMetadata {
         })
     }
 
-    fn decode_v2(bytes: &[u8], limits: crate::MetadataLimits) -> Result<Self, Error> {
+    fn decode_with_limits(bytes: &[u8], limits: crate::MetadataLimits) -> Result<Self, Error> {
         if bytes.is_empty() {
             return Ok(Self::default());
         }
@@ -549,7 +531,7 @@ mod tests {
         assert_eq!(metadata.chunks, previous.chunks);
         map.write_metadata(&mut metadata).unwrap();
         let payload = &metadata.chunks[0].data;
-        assert_eq!(payload[0], 2);
+        assert_eq!(payload[0], 1);
         assert!(ItemMetadata::from_bytes(&payload[1..]).is_err());
         assert_eq!(
             ItemMetadata::from_metadata_with_byte_limit(&metadata, payload.len() - 1),
@@ -610,7 +592,7 @@ mod tests {
             assert_eq!(crate::v1::decode(&file).unwrap().1, pixels);
         }
         metadata.chunks.push(crate::Chunk {
-            tag: LEGACY_TAG,
+            tag: TAG,
             data: metadata.chunks[0].data.clone(),
         });
         assert_eq!(

@@ -358,7 +358,6 @@ fn categorized_error_on_codec_config() {
         .unwrap();
     let header = imij::header(encoded.data()).unwrap();
     assert_eq!(header.version, 4);
-    assert!(!header.features.contains(imij::Feature::UnitOrdinals));
     let decoded = DecodeConfig::default()
         .job()
         .decoder(std::borrow::Cow::Borrowed(encoded.data()), &[desc])

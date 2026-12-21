@@ -134,12 +134,13 @@ impl NumericGroupEncoder {
             super::CheckScope::GroupPixels,
             super::CheckScope::TilePixels,
             super::CheckScope::EncodedObject,
+            super::CheckScope::EncodedTile,
         ] {
             if checks.list(scope).iter().any(|d| d.algorithm().is_none()) {
                 return Err(Error::Unsupported("V4 encoder integrity suite"));
             }
         }
-        let checks = checks.owned()?;
+        let checks = super::OwnedChecks::merge_integrity(checks.owned()?, spatial.integrity)?;
         let mut groups = crate::stream_encode::GroupEncodeConfig::required(config)?;
         let framed =
             usize::try_from(spatial.limits.max_object_bytes).map_err(|_| Error::TooLarge)?;
@@ -205,7 +206,6 @@ impl NumericGroupEncoder {
             u64::from(spatial.tile_columns),
             u64::from(spatial.tile_rows),
             spatial.order.wire_value(),
-            spatial.integrity.wire_value(),
         ] {
             crate::put_varint(&mut body, value);
         }
@@ -225,7 +225,7 @@ impl NumericGroupEncoder {
         setup.extend_from_slice(&body);
         super::append_directory_prefix(&mut setup, placement, 0, None, 1)?;
         let features = crate::v1::head_features(&info, &head);
-        let frames = TileWriter::new(layout, spatial.integrity, context, spatial.limits)
+        let frames = TileWriter::new(layout, ObjectIntegrity::None, context, spatial.limits)
             .with_checks(checks.clone(), crate::registry::UNIT_STRIPE);
         Ok((
             Self {
@@ -245,6 +245,12 @@ impl NumericGroupEncoder {
             },
             setup,
         ))
+    }
+
+    pub(crate) fn encoded_trailer_len(&self) -> usize {
+        self.checks
+            .as_ref()
+            .map_or(0, |c| c.width(super::CheckScope::EncodedObject))
     }
 
     pub const fn layout(&self) -> TileLayout {
@@ -567,7 +573,6 @@ pub struct NumericGroupDecoder<'s, C> {
     groups: Option<Groups>,
     ignorable: u64,
     failed: bool,
-    integrity: ObjectIntegrity,
 }
 
 pub(crate) struct NumericState {
@@ -580,7 +585,6 @@ pub(crate) struct NumericState {
     ignorable: u64,
     #[cfg(feature = "std")]
     failed: bool,
-    integrity: ObjectIntegrity,
 }
 impl NumericState {
     #[cfg(feature = "std")]
@@ -595,7 +599,6 @@ impl NumericState {
             groups: self.groups,
             ignorable: self.ignorable,
             failed: self.failed,
-            integrity: self.integrity,
         }
     }
     pub(crate) fn at_tile<'s, C: Fn() -> bool + Sync>(
@@ -614,14 +617,15 @@ impl NumericState {
             groups: None,
             ignorable,
             failed: false,
-            integrity: self.integrity,
         })
     }
     pub(crate) fn check_config(&self) -> Option<&Arc<super::OwnedChecks>> {
         self.model.check_config()
     }
-    pub(crate) fn integrity(&self) -> ObjectIntegrity {
-        self.integrity
+    pub(crate) fn encoded_trailer_len(&self) -> usize {
+        self.model
+            .check_config()
+            .map_or(0, |c| c.width(super::CheckScope::EncodedObject))
     }
     pub(crate) fn group_rect(&self, id: u64) -> Result<crate::planes::Rect, Error> {
         self.model.group_rect(id)
@@ -643,7 +647,6 @@ impl<'s, C: Fn() -> bool + Sync> NumericGroupDecoder<'s, C> {
             ignorable: self.ignorable,
             #[cfg(feature = "std")]
             failed: self.failed,
-            integrity: self.integrity,
         }
     }
 
@@ -694,11 +697,6 @@ impl<'s, C: Fn() -> bool + Sync> NumericGroupDecoder<'s, C> {
         let tile_columns = crate::trace::tf!("tile_columns", setup, setup.var_u32()?);
         let tile_rows = crate::trace::tf!("tile_rows", setup, setup.var_u32()?);
         let order = TileOrder::try_from(crate::trace::tf!("tile order", setup, setup.varint()?))?;
-        let integrity = ObjectIntegrity::try_from(crate::trace::tf!(
-            "object integrity",
-            setup,
-            setup.varint()?
-        ))?;
         let context =
             SetupContext::from_image_declaration(&info, crate::Coding::Lossless, None, body)?;
         let model = Arc::new(NumericModel::read_root(
@@ -714,13 +712,12 @@ impl<'s, C: Fn() -> bool + Sync> NumericGroupDecoder<'s, C> {
         let check_config = model.check_config().cloned();
         Ok(Self {
             model,
-            frames: TileReader::new(layout, integrity, context, limits, session)
+            frames: TileReader::new(layout, ObjectIntegrity::None, context, limits, session)
                 .with_checks(check_config),
             layout,
             groups: None,
             ignorable: 0,
             failed: false,
-            integrity,
         })
     }
 
@@ -742,8 +739,10 @@ impl<'s, C: Fn() -> bool + Sync> NumericGroupDecoder<'s, C> {
     pub const fn layout(&self) -> TileLayout {
         self.layout
     }
-    pub const fn integrity(&self) -> ObjectIntegrity {
-        self.integrity
+    pub(crate) fn encoded_trailer_len(&self) -> usize {
+        self.model
+            .check_config()
+            .map_or(0, |c| c.width(super::CheckScope::EncodedObject))
     }
 
     /// Start with an independently fetched, directory-admitted complete tile.

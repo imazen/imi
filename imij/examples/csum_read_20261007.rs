@@ -69,18 +69,17 @@ fn hash_file(data: &[u8]) -> Vec<(&'static str, String)> {
             let mut d = imij::FrameDecoder::new(data)?;
             let (rb, len) = (d.info().row_bytes(), d.info().checked_buffer_len().unwrap());
             let pages = d.kind() == imij::FrameKind::Pages;
-            let mixed = d.kind() == imij::FrameKind::MixedPages;
             let mut canvas = vec![0u8; len];
             let mut h = SEED;
             let mut n = 0;
             while let Some(fh) = d.next_frame()? {
-                if mixed {
+                if pages {
                     // Each page in its own format and size.
                     let info = d.frame_info().unwrap();
                     let mut page = vec![0u8; info.checked_buffer_len().unwrap()];
                     d.decode_into(&mut page, info.row_bytes(), 1)?;
                     fnv(&mut h, &page);
-                } else if pages {
+                } else if false {
                     let bpp = rb / d.info().width() as usize;
                     let stride = fh.width as usize * bpp;
                     let mut page = vec![0u8; stride * fh.height as usize];

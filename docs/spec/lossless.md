@@ -233,7 +233,7 @@ before spatial prediction, instead of fixed residual decorrelation (`1..=3`).
 
 **Eligibility.** A stripe with `decor = 4` is valid only when:
 
-* the file's header declares feature 32 (`adaptive_color`, 0.1),
+* the file's header declares feature 18 (`adaptive_color`, 0.1),
 * the payload is a standalone lossless image (not a nested DC, alpha or
   exact-block head of a lossy payload),
 * the channel layout is RGB or RGBA with three 8-bit color slots `[G, R, B]`

@@ -158,8 +158,7 @@ fn lossy_sequence_is_losslessly_materialized_from_reconstruction() {
     config = config.with_quality(30.0);
     config = config.with_effort(0.0);
     config = config.with_threads(1);
-    let mut encoder =
-        FrameEncoder::pages(info.clone(), Metadata::default(), FrameConfig::new(config));
+    let mut encoder = FrameEncoder::pages(FrameConfig::new(config));
     encoder.push_page(&pixels, info.row_bytes(), &info).unwrap();
     encoder.push_page(&pixels, info.row_bytes(), &info).unwrap();
     let bytes = encoder.finish().unwrap();
@@ -191,7 +190,7 @@ fn mixed_pages_keep_each_pixel_description() {
                 .collect()
         })
         .collect();
-    let mut encoder = FrameEncoder::mixed_pages(FrameConfig::new(config()));
+    let mut encoder = FrameEncoder::pages(FrameConfig::new(config()));
     for (info, pixels) in descriptions.iter().zip(&pixels) {
         encoder
             .push_page_with(

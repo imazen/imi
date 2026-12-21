@@ -411,16 +411,22 @@ mod tier1_fuzz {
         out
     }
 
-    /// Parse the 4 V4 setup prefix varints `[tile_cols, tile_rows, order, integrity]`
-    /// and return `(integrity_pos, integrity_val, head_start)`.
-    fn setup_head_start(setup: &[u8]) -> (usize, u64, usize) {
+    /// Parse the 3 V4 setup prefix varints `[tile_cols, tile_rows, order]`
+    /// and detect any trailing default `Checks` suffix, returning
+    /// `(checks_tail_len, has_encoded_digest, head_start)`.
+    fn setup_head_start(setup: &[u8]) -> (usize, bool, usize) {
         let mut p = 0usize;
         let _tc = read_varint(setup, &mut p).unwrap();
         let _tr = read_varint(setup, &mut p).unwrap();
         let _ord = read_varint(setup, &mut p).unwrap();
-        let integrity_pos = p;
-        let integrity = read_varint(setup, &mut p).unwrap();
-        (integrity_pos, integrity, p)
+        let tail = if setup[p..].ends_with(&[12, 1, 1, 16, 0, 1, 1, 16, 0]) {
+            9
+        } else if setup[p..].ends_with(&[4, 1, 1, 16, 0]) {
+            5
+        } else {
+            0
+        };
+        (tail, tail != 0, p)
     }
 
     fn photo_u8(w: usize, h: usize, nch: usize, alpha_bands: bool) -> Vec<u8> {
@@ -912,11 +918,12 @@ mod tier1_fuzz {
         {
             let (_, ps, pe) = find_data_chunk(&f_hyb);
             let (mut setup, mut objects) = split_v4_data(&f_hyb[ps..pe]);
-            // Strip per-object XXH3-128 trailers (`integrity = 0`) so tag mutation reaches
+            // Strip per-object XXH3-128 trailers so tag mutation reaches
             // `decode_rectangle_inner`'s group-tag match rather than failing on digest mismatch.
-            let (integrity_pos, integrity, _) = setup_head_start(&setup);
-            if integrity != 0 {
-                setup[integrity_pos] = 0;
+            let (checks_tail, has_digest, _) = setup_head_start(&setup);
+            if has_digest {
+                let new_setup_len = setup.len() - checks_tail;
+                setup.truncate(new_setup_len);
                 for (_, body) in &mut objects {
                     let new_len = body.len().saturating_sub(16);
                     body.truncate(new_len);

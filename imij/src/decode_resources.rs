@@ -408,7 +408,9 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         match scope {
             crate::v4::CheckScope::GroupPixels => self.policy.group_pixels,
             crate::v4::CheckScope::TilePixels => self.policy.tile_pixels,
-            crate::v4::CheckScope::EncodedObject => self.policy.encoded_checks,
+            crate::v4::CheckScope::EncodedObject | crate::v4::CheckScope::EncodedTile => {
+                self.policy.encoded_checks
+            }
         }
     }
 
@@ -1360,8 +1362,8 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
             profile.check_sequence()?;
         }
         let retained = match &tag {
-            b"DATA" | b"uIDX" | b"pRVW" | b"aNIM" | b"fRAM" | b"pDAT" | b"pIPG" | b"pREC"
-            | b"pIDX" | b"sLOC" | b"cSUM" | b"pSUM" => 0,
+            b"DATA" | b"uIDX" | b"pRVW" | b"aNIM" | b"fRAM" | b"pIPG" | b"pREC" | b"pIDX"
+            | b"sLOC" | b"cSUM" | b"pSUM" => 0,
             b"mCMP" => {
                 let packed = payload
                     .get(4..)
@@ -1392,7 +1394,7 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
                 }
             }
             b"cATG" => {
-                if payload.first() == Some(&2)
+                if payload.first() == Some(&1)
                     && let Some(body) = payload.get(2..)
                     && let Ok(unpacked) = crate::metadata_pack::unpacked_len(body)
                 {

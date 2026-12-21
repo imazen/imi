@@ -11,7 +11,6 @@ The lossy setup contains this sequence:
 | `ac_rows` | Positive AC stripe height, in 8×8 parent rows. |
 | `group_cols` | Zero for full width, otherwise a positive multiple of 8 below image width. |
 | `tile_cols, tile_rows, tile_order` | Positive spatial tile dimensions in coding-group columns and AC stripes; order 0 tile-raster or 1 compact Morton, section 5.1. Edge tiles are clipped. |
-| `object_integrity` | 0 absent, 1 XXH3-128 per encoded object, or 2 per object plus aggregate spatial-tile digest, section 6.1. Unknown modes are Unsupported before pixels. |
 | `ac_coder` | 0 run-level ANS or 1 split-Huffman. Other values are Unsupported. |
 | `quantizer_len, quantizer` | Image quantizer parameters below. |
 | `block_control` | 0 ordinary, 1 exact (8-bit RGB/RGBA), 2 keep (all lossy channel layouts); other values Unsupported. Both 1 and 2 use a 4th DC control channel with unified polarity `0 = coded, 1 = bypass` (`Corrupt` otherwise). |
@@ -20,7 +19,7 @@ The lossy setup contains this sequence:
 | `dc_span` | Positive uniform DC stripe span in AC stripes, section 5. |
 | `bank_count, bank_ids` | Strictly increasing nonzero immutable bank IDs allowed by definitions in this payload. |
 | `numeric_plane_count, numeric_planes` | Descriptors below, in role order. |
-| `scoped_checks` | Optional final counted integrity suffix, section 6.2. |
+| `scoped_checks` | Optional final counted integrity suffix, section 6.1. |
 
 The outer setup length is a uvarint byte count. Every inner length must fit
 inside it; bytes after the optional integrity suffix are Corrupt. Unknown required fields/versions are

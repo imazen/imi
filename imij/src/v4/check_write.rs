@@ -84,16 +84,17 @@ pub fn add_scoped_checks<C: Fn() -> bool + Sync>(
         CheckScope::GroupPixels,
         CheckScope::TilePixels,
         CheckScope::EncodedObject,
+        CheckScope::EncodedTile,
     ] {
         if checks.list(scope).iter().any(|d| d.algorithm().is_none()) {
             return Err(Error::Unsupported("V4 encoder integrity suite"));
         }
     }
-    let Some(checks) = checks.owned()? else {
+    if checks.owned()?.is_none() {
         let mut output = Vec::new();
         extend(&mut output, file, max_encoded_bytes)?;
         return Ok(output);
-    };
+    }
     if crate::parse::header::header_version(file)? != 4 {
         return Err(Error::InvalidInput("scoped checks require V4"));
     }
@@ -131,7 +132,7 @@ pub fn add_scoped_checks<C: Fn() -> bool + Sync>(
         max_object_bytes: max_encoded_bytes as u64,
         max_tile_bytes: max_encoded_bytes as u64,
     };
-    let (root, layout, integrity, objects_at) = match coding {
+    let (root, layout, old_checks, objects_at) = match coding {
         Coding::Lossless => {
             let (decoder, at, _) = NumericGroupDecoder::with_directory(
                 info.clone(),
@@ -140,13 +141,10 @@ pub fn add_scoped_checks<C: Fn() -> bool + Sync>(
                 limits,
                 session,
             )?;
-            if decoder.check_config().is_some() {
-                return Err(Error::InvalidInput("image already has scoped checks"));
-            }
             (
                 Root::Numeric(decoder.shared_model()),
                 decoder.layout(),
-                decoder.integrity(),
+                decoder.check_config().cloned(),
                 at,
             )
         }
@@ -159,17 +157,37 @@ pub fn add_scoped_checks<C: Fn() -> bool + Sync>(
                 limits,
                 session,
             )?;
-            if decoder.setup().checks.is_some() {
-                return Err(Error::InvalidInput("image already has scoped checks"));
-            }
             (
                 Root::Lossy(decoder.shared_setup()),
                 decoder.setup().layout(),
-                decoder.setup().integrity(),
+                decoder.setup().checks.clone(),
                 at,
             )
         }
     };
+    if let Some(existing) = &old_checks {
+        let ex = existing.get();
+        let has_pixel = !ex.list(CheckScope::GroupPixels).is_empty()
+            || !ex.list(CheckScope::TilePixels).is_empty();
+        let already_covered = [
+            CheckScope::GroupPixels,
+            CheckScope::TilePixels,
+            CheckScope::EncodedObject,
+            CheckScope::EncodedTile,
+        ]
+        .into_iter()
+        .all(|scope| {
+            checks
+                .list(scope)
+                .iter()
+                .all(|d| ex.list(scope).iter().any(|e| e == d))
+        });
+        if has_pixel || already_covered {
+            return Err(Error::InvalidInput("image already has scoped checks"));
+        }
+    }
+    let checks = OwnedChecks::merge(old_checks.as_ref(), checks)?
+        .ok_or(Error::InvalidInput("empty scoped checks"))?;
     let size = info.checked_buffer_len().ok_or(Error::TooLarge)?;
     let _raster = session.v4_working(size as u128)?;
     let mut pixels = Vec::new();
@@ -183,8 +201,12 @@ pub fn add_scoped_checks<C: Fn() -> bool + Sync>(
     let setup_bytes = r.var_usize()?;
     let old_setup = r.bytes(setup_bytes)?;
     let old_context = SetupContext::from_image_declaration(&info, coding, color, old_setup)?;
+    let old_checks_len = old_checks.as_ref().map_or(0, |c| c.bytes().len());
+    let base_setup = old_setup
+        .get(..old_setup.len().saturating_sub(old_checks_len))
+        .ok_or(Error::Corrupt("V4 setup checks suffix"))?;
     let mut setup = Vec::new();
-    extend(&mut setup, old_setup, max_encoded_bytes)?;
+    extend(&mut setup, base_setup, max_encoded_bytes)?;
     extend(&mut setup, checks.bytes(), max_encoded_bytes)?;
     let context = SetupContext::from_image_declaration(&info, coding, color, &setup)?;
     let group_kind = if coding == Coding::Lossless {
@@ -192,10 +214,17 @@ pub fn add_scoped_checks<C: Fn() -> bool + Sync>(
     } else {
         crate::registry::UNIT_AC
     };
-    let mut writer = PayloadWriter::new(layout, integrity, context, &setup, max_encoded_bytes)?
-        .with_checks(checks.clone(), group_kind);
+    let mut writer = PayloadWriter::new(
+        layout,
+        ObjectIntegrity::None,
+        context,
+        &setup,
+        max_encoded_bytes,
+    )?
+    .with_checks(checks.clone(), group_kind);
     let objects = &data[objects_at..];
-    let mut reader = TileReader::new(layout, integrity, old_context, limits, session);
+    let mut reader = TileReader::new(layout, ObjectIntegrity::None, old_context, limits, session)
+        .with_checks(old_checks);
     let mut at = 0;
     let mut ignorable = 0;
     while at < objects.len() {

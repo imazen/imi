@@ -228,10 +228,10 @@ impl Root {
             Self::Lossy { setup, .. } => setup.layout(),
         }
     }
-    fn integrity(&self) -> super::ObjectIntegrity {
+    pub(super) fn encoded_trailer_len(&self) -> usize {
         match self {
-            Self::Numeric(root) => root.integrity(),
-            Self::Lossy { setup, .. } => setup.integrity(),
+            Self::Numeric(root) => root.encoded_trailer_len(),
+            Self::Lossy { setup, .. } => setup.encoded_trailer_len(),
         }
     }
 }
@@ -387,8 +387,7 @@ impl<R: ReadAt> IndexedFile<R> {
         let mut frames = 0u64;
         let mut unified_sequence = false;
         let mut pixel_status = crate::PixelChecksumStatus::Absent;
-        let mut rules = chunks::Rules::new(parsed.mixed_pages(), verify)
-            .with_sequence_items(parsed.declared.contains(crate::Feature::SequenceItems));
+        let mut rules = chunks::Rules::new(verify);
         let (data_at, data_length) = loop {
             let chunk_at = input.at;
             let mut tag = [0; 4];
@@ -446,7 +445,7 @@ impl<R: ReadAt> IndexedFile<R> {
                 if let Some(profile) = session.v4_profile() {
                     profile.check_sequence()?;
                 }
-                unified_sequence = bytes.first() == Some(&4);
+                unified_sequence = bytes.first() == Some(&1);
             }
             if kind == chunks::Kind::Frame {
                 frames = frames.checked_add(1).ok_or(Error::TooLarge)?;
@@ -670,7 +669,7 @@ impl<R: ReadAt> IndexedFile<R> {
                 }
             }
             if kind == chunks::Kind::Anim {
-                unified_sequence = bytes.first() == Some(&4);
+                unified_sequence = bytes.first() == Some(&1);
             }
             if kind == chunks::Kind::Frame {
                 frames = frames.checked_add(1).ok_or(Error::TooLarge)?;
@@ -689,10 +688,10 @@ impl<R: ReadAt> IndexedFile<R> {
             pixel_table = None;
             pixel_status = crate::PixelChecksumStatus::Skipped;
         }
-        let checked = Directory::read_admitted(
+        let checked = Directory::read_admitted_with_trailer_len(
             &directory,
             root.layout(),
-            root.integrity(),
+            root.encoded_trailer_len(),
             objects_len,
             session,
         )?;
@@ -936,8 +935,7 @@ impl<R: ReadAt> IndexedFile<R> {
         };
         let end = bytes
             .len()
-            .checked_sub(self.root.integrity().trailer_len())
-            .and_then(|v| v.checked_sub(checks.width(super::CheckScope::EncodedObject)))
+            .checked_sub(checks.width(super::CheckScope::EncodedObject))
             .ok_or(Error::Corrupt("short V4 tile check result"))?;
         let start = end
             .checked_sub(checks.width(super::CheckScope::TilePixels))

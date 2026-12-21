@@ -230,11 +230,8 @@ pub(super) fn generate(dir: &Path) {
                     );
                 }
             }
-            let mut encoder = FrameEncoder::pages(
-                info.clone(),
-                Metadata::default(),
-                FrameConfig::new(imij::ImiEncoderConfig::default()),
-            );
+            let mut encoder =
+                FrameEncoder::pages(FrameConfig::new(imij::ImiEncoderConfig::default()));
             let mut pages = Vec::new();
             for (width, height) in [(37, 29), (1, 1), (7, 9), (17, 15)] {
                 let mut page = info.clone();

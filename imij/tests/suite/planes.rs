@@ -282,7 +282,7 @@ fn seek_reads_index_then_only_requested_tile_and_attachment_range() {
     assert_eq!(&crop[..4], &pixels[..4]);
     assert_eq!(&crop[4..], &pixels[16..20]);
     let source = r.into_inner();
-    assert_eq!(source.reads.len(), 4); // signature/footer/index + one complete framed record
+    assert_eq!(source.reads.len(), 5); // header/footer/index + one record page + one complete framed record
     assert!(source.reads.iter().map(|(_, n)| n).sum::<usize>() < file.len());
     let mut b = PlaneSetBuilder::new(&primary()).unwrap();
     let timing = AttachmentTiming::new(-1, 30, 120, 30).unwrap();
@@ -312,7 +312,7 @@ fn seek_reads_index_then_only_requested_tile_and_attachment_range() {
     let source = r.into_inner();
     assert_eq!(
         source.reads.last(),
-        Some(&(source.reads[3].0 + source.reads[3].1 as u64 + 999, 37))
+        Some(&(source.reads[4].0 + source.reads[4].1 as u64 + 999, 37))
     );
 }
 
@@ -333,7 +333,7 @@ fn roi_limits_reject_before_fetch_and_leave_output_untouched() {
             .is_err()
     );
     assert_eq!(out, [0x55; 8]);
-    assert_eq!(r.into_inner().reads.len(), 3);
+    assert_eq!(r.into_inner().reads.len(), 4); // header/footer/index + one record page; zero tile reads
     let mut r = PlaneSetReader::open(SliceReader::new(&file), PlaneSetLimits::default()).unwrap();
     for rect in [
         Rect::new(0, 0, 0, 1),

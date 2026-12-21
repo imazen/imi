@@ -172,19 +172,19 @@ fn paging_opens_only_root_and_each_selected_tile_uses_one_record_read() {
     crop(&mut r, &info, &pixels, Rect::new(7, 0, 1, 1));
     assert_eq!(r.source.reads.len() - before, 1); // Retained page; no header-only read.
     assert!(r.page_cache.as_ref().unwrap().1.len() <= 16);
-    let (flat, _, _) = fixture(false, false);
-    let mut flat = PlaneSetReader::open(
+    let (default_paged, _, _) = fixture(false, false);
+    let mut default_paged = PlaneSetReader::open(
         Counted {
-            bytes: &flat,
+            bytes: &default_paged,
             reads: Vec::new(),
             batches: Vec::new(),
         },
         PlaneSetLimits::default(),
     )
     .unwrap();
-    let before = flat.source.reads.len();
-    crop(&mut flat, &info, &pixels, Rect::new(7, 0, 1, 1));
-    assert_eq!(flat.source.reads.len() - before, 1); // Same whole-record improvement.
+    let before = default_paged.source.reads.len();
+    crop(&mut default_paged, &info, &pixels, Rect::new(7, 0, 1, 1));
+    assert_eq!(default_paged.source.reads.len() - before, 2); // One page + one record.
 }
 #[test]
 fn paged_crop_merges_adjacent_tiles_and_leaves_intervening_tiles_unread() {
@@ -298,14 +298,14 @@ fn root_selects_exactly_one_authority_and_bounds_page_geometry_before_payload_re
     for n in [0, 1, 15, 17, 8192] {
         assert!(record_pages::RecordPages::check_page_records(n).is_err())
     }
-    let raw = wire::encode(&r.dir, PlaneSetLimits::default(), 4).unwrap();
+    let raw = wire::encode_with_pages(&r.dir, PlaneSetLimits::default(), 4, root).unwrap();
     let mut records = Vec::new();
     crate::parse::records::head_records(&raw, |id, payload| {
         records.push((id, payload.to_vec()));
         Ok(())
     })
     .unwrap();
-    records.push((crate::registry::DIRECTORY_TILES, vec![0, 0, 0, 0]));
+    records.push((93, vec![0, 0, 0, 0]));
     records.sort_unstable_by_key(|v| v.0);
     let mut mixed = Vec::new();
     for (id, payload) in records {
@@ -319,9 +319,7 @@ fn root_selects_exactly_one_authority_and_bounds_page_geometry_before_payload_re
                 + wire::chunk_len(root.pages.last().unwrap().len).unwrap(),
             4
         ),
-        Err(Error::Corrupt(
-            "plane directory requires one record authority"
-        ))
+        Err(Error::Unsupported("unknown plane directory record"))
     ));
 }
 

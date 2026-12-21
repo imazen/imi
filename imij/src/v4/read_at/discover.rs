@@ -8,7 +8,8 @@ pub(super) fn directory<R: ReadAt, C: Fn() -> bool + Sync>(
     data_end: Option<u64>,
 ) -> Result<(Vec<u8>, V4Retained), Error> {
     let start = input.at;
-    let mut writer = super::super::DirectoryWriter::new(root.layout(), root.integrity());
+    let mut writer =
+        super::super::DirectoryWriter::with_trailer_len(root.layout(), root.encoded_trailer_len());
     let mut entries = Vec::new();
     let mut memory = None;
     let mut tiles = 0u64;
@@ -33,7 +34,7 @@ pub(super) fn directory<R: ReadAt, C: Fn() -> bool + Sync>(
             return Err(Error::TooLarge);
         }
         let body_end = end
-            .checked_sub(root.integrity().trailer_len() as u64)
+            .checked_sub(root.encoded_trailer_len() as u64)
             .filter(|&n| n >= input.at)
             .ok_or(Error::Corrupt("short V4 integrity trailer"))?;
         // Identity varints may not borrow bytes from the digest/next object.

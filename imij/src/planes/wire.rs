@@ -9,7 +9,6 @@ use crate::parse::records::head_records;
 use crate::parse::records::put_record;
 use alloc::string::String;
 
-pub(super) const DATA: [u8; 4] = *b"pDAT";
 pub(super) const INDEX: [u8; 4] = *b"pIDX";
 pub(super) const LOCATOR: [u8; 4] = *b"sLOC";
 pub(super) const FOOTER_LEN: u64 = 37;
@@ -17,10 +16,10 @@ pub(super) const FOOTER_LEN: u64 = 37;
 const MAGIC: [u8; 4] = *b"PSET";
 const VERSION: u32 = 1;
 /// Directory records, all critical: the primary file's length (varint),
-/// the tile records, the planes with their levels, and the attachments
-/// (absent when there are none). Even ids are ignorable extensions.
+/// the planes with their levels, the attachments (absent when there are none),
+/// and the paged record authority (`DIRECTORY_RECORD_PAGES`). Even ids are
+/// ignorable extensions.
 const D_PRIMARY: u64 = crate::registry::DIRECTORY_PRIMARY;
-const D_TILES: u64 = crate::registry::DIRECTORY_TILES;
 const D_PLANES: u64 = crate::registry::DIRECTORY_PLANES;
 const D_ATTACHMENTS: u64 = crate::registry::DIRECTORY_ATTACHMENTS;
 
@@ -280,20 +279,11 @@ fn read_role(r: &mut Reader<'_>, limits: PlaneSetLimits) -> Result<PlaneRole, Er
 }
 
 #[cfg(feature = "encode")]
-pub(super) fn encode(
-    dir: &Directory,
-    limits: PlaneSetLimits,
-    version: u8,
-) -> Result<Vec<u8>, Error> {
-    encode_with_pages(dir, limits, version, dir.pages.as_ref())
-}
-
-#[cfg(feature = "encode")]
 pub(super) fn encode_with_pages(
     dir: &Directory,
     limits: PlaneSetLimits,
     version: u8,
-    pages: Option<&record_pages::RecordPages>,
+    pages: &record_pages::RecordPages,
 ) -> Result<Vec<u8>, Error> {
     crate::parse::header::check_header_version(version)?;
     let mut out = Writer::new(limits);
@@ -302,15 +292,6 @@ pub(super) fn encode_with_pages(
     crate::put_varint(&mut primary, dir.primary_len);
     w.put(&primary)?;
     out.record(D_PRIMARY, w)?;
-    if pages.is_none() {
-        let mut w = Writer::new(limits);
-        w.count(dir.records.len())?;
-        for rec in &dir.records {
-            w.u64(rec.offset)?;
-            w.u64(rec.len)?;
-        }
-        out.record(D_TILES, w)?;
-    }
     let mut w = Writer::new(limits);
     w.count(dir.planes.len())?;
     for p in &dir.planes {
@@ -372,7 +353,7 @@ pub(super) fn encode_with_pages(
         }
         out.record(D_ATTACHMENTS, w)?;
     }
-    if let Some(pages) = pages {
+    {
         if version != 4 {
             return Err(Error::Unsupported("paged plane directory requires V4"));
         }
@@ -423,14 +404,13 @@ pub(super) fn decode(
     if bytes.len() > limits.max_index_bytes {
         return Err(Error::TooLarge);
     }
-    let (mut primary, mut tiles, mut plane_list, mut attached) = (None, None, None, None);
+    let (mut primary, mut plane_list, mut attached) = (None, None, None);
     let mut images = None;
     let mut paged = None;
     let mut plane_parametric = None;
     head_records(bytes, |id, rec| {
         match id {
             D_PRIMARY => primary = Some(rec),
-            D_TILES => tiles = Some(rec),
             D_PLANES => plane_list = Some(rec),
             D_ATTACHMENTS => attached = Some(rec),
             crate::registry::DIRECTORY_RECORD_PAGES if version == 4 => paged = Some(rec),
@@ -447,7 +427,7 @@ pub(super) fn decode(
         }
         Ok(())
     })?;
-    let (Some(primary), Some(plane_list)) = (primary, plane_list) else {
+    let (Some(primary), Some(plane_list), Some(root)) = (primary, plane_list, paged) else {
         return Err(Error::Corrupt("plane directory record missing"));
     };
     let mut p = crate::ByteReader::new(primary);
@@ -455,37 +435,13 @@ pub(super) fn decode(
     if p.remaining() != 0 {
         return Err(Error::Corrupt("plane index trailing bytes"));
     }
-    let (pages, records) = match (tiles, paged) {
-        (Some(tiles), None) => {
-            let mut r = Reader::new(tiles);
-            let n = r.count(limits.max_records, 16)?;
-            let mut records = Vec::new();
-            records.try_reserve_exact(n).map_err(|_| Error::TooLarge)?;
-            for _ in 0..n {
-                records.push(Record {
-                    offset: r.u64()?,
-                    len: r.u64()?,
-                });
-            }
-            r.finish()?;
-            (None, records)
-        }
-        (None, Some(root)) => (
-            Some(record_pages::RecordPages::read(
-                root,
-                primary_len,
-                index_offset,
-                limits,
-            )?),
-            Vec::new(),
-        ),
-        (None, None) => return Err(Error::Corrupt("plane directory record missing")),
-        (Some(_), Some(_)) => {
-            return Err(Error::Corrupt(
-                "plane directory requires one record authority",
-            ));
-        }
-    };
+    let pages = Some(record_pages::RecordPages::read(
+        root,
+        primary_len,
+        index_offset,
+        limits,
+    )?);
+    let records = Vec::new();
     let mut r = Reader::new(plane_list);
     let n = r.count(limits.max_planes, 32)?;
     let mut planes = Vec::new();
@@ -690,7 +646,9 @@ pub(super) fn validate(
             if let Some(root) = &dir.pages {
                 root.attachment_len(id)
             } else {
-                dir.records.get(id as usize).map(|r| r.len)
+                dir.records
+                    .get(id as usize)
+                    .and_then(|r| r.len.checked_sub(crate::varint_len(id as u64) as u64))
             }
         },
     )
@@ -799,9 +757,12 @@ pub(super) fn validate_metadata(
             spans.try_reserve(1).map_err(|_| Error::TooLarge)?;
             let end = l.record_start as usize + n;
             if flat_records.is_some_and(|records| {
-                records[l.record_start as usize..end]
-                    .iter()
-                    .any(|r| r.len > limits.max_record_bytes)
+                (l.record_start as usize..end).any(|id| {
+                    records[id]
+                        .len
+                        .saturating_sub(crate::varint_len(id as u64) as u64)
+                        > limits.max_record_bytes
+                })
             }) {
                 return Err(Error::TooLarge);
             }
@@ -862,9 +823,10 @@ mod tests {
         let count = l.tiles().unwrap().2;
         let mut records = Vec::new();
         let mut offset = 8;
-        for _ in 0..count {
-            records.push(Record { offset, len: 1 });
-            offset += chunk_len(1).unwrap();
+        for id in 0..count {
+            let len = 1 + crate::varint_len(id as u64) as u64;
+            records.push(Record { offset, len });
+            offset += chunk_len(len).unwrap();
         }
         l.record_start = 0;
         let mut p = PlaneDescriptor::new("scalar", SampleType::U8);
@@ -883,6 +845,12 @@ mod tests {
     }
     const DIR_VERSION: u8 = 4;
 
+    fn encode_paged(dir: &Directory, limits: PlaneSetLimits, end: u64) -> (Vec<u8>, u64) {
+        let (root, pages) = record_pages::RecordPages::build(dir, 16, end, limits).unwrap();
+        let raw = encode_with_pages(dir, limits, DIR_VERSION, &root).unwrap();
+        (raw, end + pages.len() as u64)
+    }
+
     #[test]
     fn reject_overlap_gap_aliases_and_trailing_index_bytes() {
         let (mut d, end) = directory(8, 8, 4, 4);
@@ -899,12 +867,12 @@ mod tests {
         d.planes.push(duplicate);
         assert!(validate(&d, limits, end).is_err());
         d.planes.pop();
-        let mut encoded = encode(&d, limits, DIR_VERSION).unwrap();
+        let (mut encoded, index_end) = encode_paged(&d, limits, end);
         encoded.push(0);
-        assert!(decode(&encoded, limits, end, DIR_VERSION).is_err());
+        assert!(decode(&encoded, limits, index_end, DIR_VERSION).is_err());
         encoded.truncate(20);
         encoded[16..20].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert!(decode(&encoded, limits, end, DIR_VERSION).is_err());
+        assert!(decode(&encoded, limits, index_end, DIR_VERSION).is_err());
     }
     #[test]
     fn logical_200mp_geometry_requires_only_small_tile_index() {
@@ -948,8 +916,16 @@ mod tests {
                 "shared color components require distinct planes"
             ))
         ));
-        let malformed = encode(&d, PlaneSetLimits::default(), DIR_VERSION).unwrap();
-        assert!(decode(&malformed, PlaneSetLimits::default(), end, DIR_VERSION).is_err());
+        let (malformed, index_end) = encode_paged(&d, PlaneSetLimits::default(), end);
+        assert!(
+            decode(
+                &malformed,
+                PlaneSetLimits::default(),
+                index_end,
+                DIR_VERSION
+            )
+            .is_err()
+        );
         let third = d.planes[1].levels.pop().unwrap();
         let mut p = d.planes[1].clone();
         p.name = "component-2".into();

@@ -82,17 +82,13 @@ any local string dictionary. Packed pages still have their own size limits.
 
 ## Image attributes
 
-`kVAL` may appear on an ordinary image or a sequence item. Readers also
-accept `kVMD` in its place. They occupy the same slot. A payload starts
-with version byte 1 or 2, followed by the typed map. The version byte
-is outside the version 1 body limit.
-
-Version 2 uses the caller's image metadata limits in place of the four
-version 1 limits. The reference image API defaults to 16 MiB including
-the version byte. Aggregate decode and validation limits still apply.
-Writers choose version 1 whenever the map fits. Pixel readers can ignore
-the chunk. Attribute readers reject duplicates and malformed bodies and
-return `Unsupported` for an unknown version.
+`kVAL` may appear on an ordinary image or a sequence item. A payload starts
+with version byte `1`, followed by the typed map. Limits are governed by the
+caller's `SecurityProfile` / `MetadataLimits` (the reference image API defaults
+to 16 MiB including the version byte). Aggregate decode and validation limits
+still apply. Pixel readers can ignore the chunk. Attribute readers reject
+duplicates and malformed bodies and return `Unsupported` for any version other
+than `1`.
 
 A positional reader can skip individual values by length or select an
 `sMDT` record by schema and instance before reading its packed body.
@@ -140,19 +136,20 @@ Keep governed measurements inside their [governed scope](../../imij-set/extensio
 ## `sMDT`: structured metadata
 
 ```
-version      u8       1 (unnamed) or 2 (named)
+version      u8       1 (other values: Unsupported)
 format       u8       0 UTF-8 text, 1 UTF-8 JSON (RFC 8259), 2 CBOR (RFC 8949)
 schema       str      1..=64 bytes of printable ASCII without space (0x21..=0x7E)
-instance_key str      v2 only, same byte grammar as schema
-body         a pack record (Mode 0 raw | Mode 1 seeded LZ4 | Mode 2 Zstd;
+instance_key str      0..=64 bytes (empty = unnamed; nonempty uses same byte grammar as schema)
+body         a pack record (Mode 0 raw | Mode 2 Zstd;
              bounded by caller SecurityProfile / MetadataLimits before allocation,
              no arbitrary 16 MiB wire cap); valid UTF-8 for text and JSON
 ```
 
-The schema ID names what the body holds. The optional instance key identifies
-one body of that schema within its item. Both precede the packed body and
-can be read from at most 132 payload bytes. An unnamed v1 record and named
-v2 records can share a schema. IDs defined here:
+The schema ID names what the body holds. The optional instance key (empty for
+an unnamed record) identifies one body of that schema within its item. Both
+precede the packed body and can be read from at most 132 payload bytes. An
+unnamed record (`instance_key = ""`) and named records can share a schema. IDs
+defined here:
 
 | schema | format | body |
 |---|---|---|
@@ -164,7 +161,7 @@ v2 records can share a schema. IDs defined here:
 | `wkt2` | text | an OGC WKT2 coordinate reference system |
 
 Other ids are application-defined. Decode the body using
-[byte pack methods 0, 1 or 2](../BYTE_PACK.md) and the caller's metadata
+[byte pack methods 0 or 2](../BYTE_PACK.md) and the caller's metadata
 limits. The application interprets the decoded body according to its schema.
 The separate [`mCMP` wrapper](../METADATA_COMPRESSION.md) permits only
 the original chunk identities `iCCP`, `eXIf` and `xMPp`.
@@ -178,13 +175,11 @@ individual strings. Other CBOR bodies can still be carried as opaque bytes.
 
 ## Sequence defaults (`sDEF`)
 
-An optional `sDEF` may occur once before DATA in a mixed-pages or
-unified sequence (aNIM kind 3 or 4). Version 1 is a byte with value 1
-followed by bounded chunks with the usual tag and length framing.
-It admits `kVAL`, `sMDT`, `aXES`, `cALB` and `cATG`. There is at most
-one default for each singleton and at most 64 distinct structured
-identities. A default `kVAL` carries attributes with filename flag zero. The legacy
-`kVMD` spelling is accepted in that same slot.
+An optional `sDEF` may occur once before DATA in a sequence (`aNIM` v1).
+Version 1 is a byte with value 1 followed by bounded chunks with the usual tag
+and length framing. It admits `kVAL`, `sMDT`, `aXES`, `cALB` and `cATG`. There
+is at most one default for each singleton and at most 64 distinct structured
+identities. A default `kVAL` carries attributes with filename flag zero.
 The payload is advisory. It defines no pixel, reference, integrity,
 coordinate or active color controls.
 

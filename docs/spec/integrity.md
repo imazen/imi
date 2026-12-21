@@ -213,9 +213,9 @@ layout and support only full results that fit that layout.
 | 5 | Unkeyed BLAKE3 XOF, first 64 bytes | 64 |
 | 6 | Unkeyed BLAKE3 XOF, first 128 bytes | 128 |
 
-Optional BLAKE3 and SHA-2 support is selected by build features. The scoped
-V4 suite registry has separate IDs ([V4 §6.2](scopes.md#62-counted-scoped-checks)).
-A field that defines a truncated copy compares the declared prefix of the
-correct algorithm result over the same preimage. In particular, BLAKE3-256
-is the first 32 bytes of either longer unkeyed BLAKE3 result. A 32-byte prefix
-of SHA-512 is distinct from SHA-256.
+Optional BLAKE3 and SHA-2 support is selected by build features. V4
+[counted scoped checks](scopes.md#61-counted-scoped-checks) share these exact
+algorithm IDs (`0..=6`) directly. A field that defines a truncated copy compares
+the declared prefix of the correct algorithm result over the same preimage. In
+particular, BLAKE3-256 is the first 32 bytes of either longer unkeyed BLAKE3
+result. A 32-byte prefix of SHA-512 is distinct from SHA-256.

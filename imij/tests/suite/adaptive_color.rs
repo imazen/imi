@@ -323,30 +323,21 @@ fn adaptive_color_corrupt_wire_inputs_are_rejected() {
     let valid = encode_forced_adapt(&px, &info, None);
     assert_eq!(decode(&valid).unwrap().1, px);
 
-    // Locate the header feature mask varint and clear bit 32 (feature 32 = 1 << 32 = [0x80, 0x80, 0x80, 0x80, 0x10]).
-    // Check we find the exact 5-byte LEB128 encoding of (1u64 << 32) inside the header.
-    let feat32_leb = [0x80u8, 0x80, 0x80, 0x80, 0x10];
-    let pos = valid
-        .windows(feat32_leb.len())
-        .position(|w| w == feat32_leb)
-        .expect("expected LEB128(1 << 32) in header");
-    assert!(pos < 64, "feature mask should sit near start of header");
-
-    // 1. Replace feature mask with bit 24 (template_palettes, allowed in V4 without needing syntax)
-    // while clearing bit 32, and verify the decoder specifically rejects the missing feature.
+    // Replace feature mask with template_palettes while clearing adaptive_color,
+    // and verify the decoder specifically rejects the missing feature.
     {
-        let mut stripped = Vec::with_capacity(valid.len() - 1);
-        stripped.extend_from_slice(&valid[..pos]);
-        stripped.extend_from_slice(&[0x80, 0x80, 0x80, 0x08]); // bit 24 (minimal 4-byte LEB128), bit 32 cleared!
-        stripped.extend_from_slice(&valid[pos + 5..]);
-        // Byte 8 is header_len (1-byte varint for this tiny header).
-        assert!(stripped[8] < 0x80 && stripped[8] > 4);
-        stripped[8] -= 1;
+        let stripped = common::with_feature_mask(
+            &valid,
+            Some(
+                (common::feature_mask(&valid) & !(1u64 << Feature::AdaptiveColor.id()))
+                    | (1u64 << Feature::TemplatePalettes.id()),
+            ),
+        );
         let err = decode(&stripped).unwrap_err();
         assert_eq!(
             err,
             Error::Corrupt("adaptive color stripe without the feature adaptive_color").into(),
-            "missing feature bit 32 must be rejected with missing-feature error, got {err:?}"
+            "missing feature adaptive_color must be rejected with missing-feature error, got {err:?}"
         );
     }
 

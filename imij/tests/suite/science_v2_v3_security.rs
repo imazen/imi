@@ -165,7 +165,7 @@ fn catg_v2_over_100k_entries_long_empty_nul_raw_bytes_and_planar() {
     let mut meta = Metadata::default();
     rec.write_metadata(&info, &mut meta).unwrap();
     let catg = meta.chunks().iter().find(|c| c.tag == *b"cATG").unwrap();
-    assert_eq!(catg.data[0], 2, "must emit cATG v2");
+    assert_eq!(catg.data[0], 1, "must emit cATG v1");
     assert_eq!(catg.data[1], 1, "1 channel");
     // DenseUnsigned + Mode 2 Zstd compresses 105k entries + 120 KiB string tightly!
     assert!(
@@ -260,7 +260,7 @@ fn calb_v3_exact_64bit_bounds_bitwise_float_null_and_planar_mask_plane() {
     let mut umeta = Metadata::default();
     urec.write_metadata(&u64_info, &mut umeta).unwrap();
     assert_eq!(umeta.chunks()[0].tag, *b"cALB");
-    assert_eq!(umeta.chunks()[0].data[0], 3, "must emit cALB v3");
+    assert_eq!(umeta.chunks()[0].data[0], 1, "must emit cALB v1");
     let uback = ScienceRecords::from_metadata(&u64_info, &umeta).unwrap();
     assert_eq!(uback, urec);
     let cal = &uback.calibration[0];
@@ -302,7 +302,7 @@ fn calb_v3_exact_64bit_bounds_bitwise_float_null_and_planar_mask_plane() {
     frec.calibration.push(fcal);
     let mut fmeta = Metadata::default();
     frec.write_metadata(&f32_info, &mut fmeta).unwrap();
-    assert_eq!(fmeta.chunks()[0].data[0], 3);
+    assert_eq!(fmeta.chunks()[0].data[0], 1);
     let fpx: Vec<u8> = [
         1.5f32.to_bits(),
         computed_nan_bits,

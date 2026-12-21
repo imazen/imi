@@ -718,8 +718,16 @@ fn still_is_one_frame_and_pages_are_explicitly_unsupported() {
         zencodec::animation::FrameDuration::from_millis(0)
     );
     assert!(decoder.render_next_frame(None).unwrap().is_none());
-    let mut legacy = FrameEncoder::pages(info.clone(), metadata(0), config());
-    legacy.push_page(&raw, info.row_bytes(), &info).unwrap();
+    let mut legacy = FrameEncoder::pages(config());
+    legacy
+        .push_page_with(
+            &raw,
+            info.row_bytes(),
+            &info,
+            &metadata(0),
+            &config().coding,
+        )
+        .unwrap();
     let mut unified = SequenceEncoder::new(SequenceKind::Pages, config());
     unified
         .push(SequenceItem::new(&raw, info.row_bytes(), &info))

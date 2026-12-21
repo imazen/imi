@@ -1,7 +1,7 @@
 //! Lab inspection over the production V4 schedule; no legacy-prefix probing.
 use super::{Definition, LossyEvent, LossyFile};
 use crate::decode_resources::{DecodePolicy, DecodeSession};
-use crate::v4::{ObjectIntegrity, TileLimits};
+use crate::v4::TileLimits;
 use crate::{ByteReader, Error, ImageInfo, LossyEntropy};
 use alloc::vec::Vec;
 
@@ -81,11 +81,7 @@ pub(crate) fn models(data: &[u8]) -> Result<(LossyEntropy, crate::seeds::Selecti
     let coder = file.inspection_setup().coder;
     let mut selection = crate::seeds::Selection::NONE;
     let mut table_bytes = 0u64;
-    let digest = if file.inspection_setup().integrity() == ObjectIntegrity::None {
-        0
-    } else {
-        16
-    };
+    let digest = file.inspection_setup().encoded_trailer_len();
     let mut r = ByteReader::new(file.inspection_objects());
     while r.remaining() != 0 {
         let kind = r.varint()?;

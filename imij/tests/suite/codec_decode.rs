@@ -424,11 +424,8 @@ fn limits_cancellation_and_sink_errors() {
 fn primary_page_decode_reports_full_sequence_without_returning_later_pixels() {
     let info = ImageInfo::new(7, 5, Channels::Rgb, SampleType::U8);
     let (_, raw) = file(&info, &Metadata::default());
-    let mut pages = imij::FrameEncoder::pages(
-        info.clone(),
-        Metadata::default(),
-        imij::FrameConfig::new(imij::ImiEncoderConfig::default()),
-    );
+    let mut pages =
+        imij::FrameEncoder::pages(imij::FrameConfig::new(imij::ImiEncoderConfig::default()));
     pages.push_page(&raw, info.row_bytes(), &info).unwrap();
     pages
         .push_page(&vec![0; raw.len()], info.row_bytes(), &info)

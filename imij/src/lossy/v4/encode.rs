@@ -110,7 +110,6 @@ impl Encoder {
             columns as u64,
             tile_rows as u64,
             0,
-            2,
             input.params.entropy as u64,
         ] {
             number(&mut setup, value);
@@ -147,6 +146,9 @@ impl Encoder {
                 number(&mut setup, n);
             }
         }
+        let default_checks =
+            crate::v4::OwnedChecks::from_integrity(ObjectIntegrity::ObjectsAndTiles).unwrap();
+        setup.extend_from_slice(default_checks.bytes());
         let prefix_len = crate::varint_len(setup.len() as u64) + setup.len();
         let context = SetupContext::from_image_declaration(
             input.info,

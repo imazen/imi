@@ -678,7 +678,7 @@ fn frames_and_pages_with_exact_blocks_declare_the_feature() {
     );
     anim.push_frame(&a, w * 3, d).unwrap();
     anim.push_frame(&b, w * 3, d).unwrap();
-    let mut pages = FrameEncoder::pages(info.clone(), Metadata::default(), FrameConfig::new(cfg));
+    let mut pages = FrameEncoder::pages(FrameConfig::new(cfg));
     pages.push_page(&a, w * 3, &info).unwrap();
     pages.push_page(&b, w * 3, &info).unwrap();
     for file in [anim.finish().unwrap(), pages.finish().unwrap()] {

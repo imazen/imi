@@ -1,5 +1,5 @@
 //! Positional structural validation: one complete object, never a raster/file.
-use super::{Directory, DirectoryPlacement, LocatedEntry, ObjectIntegrity, TileLayout, TileLimits};
+use super::{Directory, DirectoryPlacement, LocatedEntry, TileLayout, TileLimits};
 use crate::decode_resources::DecodeSession;
 use crate::parse::limits::Admission;
 use crate::parse::payload::HeadInput;
@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 pub(crate) struct Objects {
     entries: Vec<LocatedEntry>,
     layout: TileLayout,
-    integrity: ObjectIntegrity,
+    encoded_trailer_len: usize,
     front: Option<Vec<u8>>,
     placement: DirectoryPlacement,
     len: u64,
@@ -75,7 +75,7 @@ impl Objects {
             max_object_bytes: u64::MAX,
             max_tile_bytes: u64::MAX,
         };
-        let (mut driver, layout, integrity) = match hp.header.coding {
+        let (mut driver, layout, encoded_trailer_len) = match hp.header.coding {
             crate::Coding::Lossless => {
                 let (d, n) = super::NumericGroupDecoder::new(
                     hp.header.info.clone(),
@@ -90,8 +90,8 @@ impl Objects {
                 if let Some(checks) = d.check_config() {
                     checks.get().require_supported()?;
                 }
-                let (layout, integrity) = (d.layout(), d.integrity());
-                (Driver::Numeric(d), layout, integrity)
+                let (layout, encoded_trailer_len) = (d.layout(), d.encoded_trailer_len());
+                (Driver::Numeric(d), layout, encoded_trailer_len)
             }
             crate::Coding::Lossy => {
                 let (d, n) = super::LossyGroupDecoder::new(
@@ -108,8 +108,9 @@ impl Objects {
                     return Err(Error::Corrupt("V4 structural prefix"));
                 }
                 d.setup().checks().require_supported()?;
-                let (layout, integrity) = (d.setup().layout(), d.setup().integrity());
-                (Driver::Lossy(d), layout, integrity)
+                let (layout, encoded_trailer_len) =
+                    (d.setup().layout(), d.setup().encoded_trailer_len());
+                (Driver::Lossy(d), layout, encoded_trailer_len)
             }
         };
         let mut p = ByteReader::new(&prefix);
@@ -167,7 +168,7 @@ impl Objects {
             Self {
                 entries,
                 layout,
-                integrity,
+                encoded_trailer_len,
                 front,
                 placement,
                 len: r.pos - objects_at,
@@ -206,7 +207,13 @@ impl Objects {
             }
         };
         if let Some(index) = index {
-            let d = Directory::read(index, self.layout, self.integrity, self.len, session)?;
+            let d = Directory::read_with_trailer_len(
+                index,
+                self.layout,
+                self.encoded_trailer_len,
+                self.len,
+                session,
+            )?;
             let mut at = 0;
             d.visit(session, |entry, _| {
                 if self.entries.get(at) != Some(&entry) {

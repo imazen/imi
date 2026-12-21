@@ -140,10 +140,10 @@ struct Schedule {
 }
 
 impl Schedule {
-    fn new(layout: TileLayout, integrity: ObjectIntegrity) -> Self {
+    fn new(layout: TileLayout, min_trailer: usize) -> Self {
         Self {
             layout,
-            minimum_record: 2 + integrity.trailer_len() as u64,
+            minimum_record: 2 + min_trailer as u64,
             ordinal: 0,
             tile: None,
             offset: 0,
@@ -278,8 +278,12 @@ pub struct DirectoryWriter {
 
 impl DirectoryWriter {
     pub fn new(layout: TileLayout, integrity: ObjectIntegrity) -> Self {
+        Self::with_trailer_len(layout, integrity.trailer_len())
+    }
+
+    pub(crate) fn with_trailer_len(layout: TileLayout, min_trailer: usize) -> Self {
         Self {
-            schedule: Schedule::new(layout, integrity),
+            schedule: Schedule::new(layout, min_trailer),
             count: 0,
             failed: false,
         }
@@ -324,7 +328,7 @@ pub struct Directory<'a> {
     count: u64,
     objects_len: u64,
     layout: TileLayout,
-    mode: ObjectIntegrity,
+    min_trailer: usize,
     ends_at_tile: bool,
 }
 
@@ -336,16 +340,38 @@ impl<'a> Directory<'a> {
         expected_objects_len: u64,
         session: &DecodeSession<C>,
     ) -> Result<Self, Error> {
+        Self::read_with_trailer_len(
+            bytes,
+            layout,
+            mode.trailer_len(),
+            expected_objects_len,
+            session,
+        )
+    }
+
+    pub(crate) fn read_with_trailer_len<C: Fn() -> bool + Sync>(
+        bytes: &'a [u8],
+        layout: TileLayout,
+        min_trailer: usize,
+        expected_objects_len: u64,
+        session: &DecodeSession<C>,
+    ) -> Result<Self, Error> {
         session.v4_input(bytes.len())?;
-        Self::read_admitted(bytes, layout, mode, expected_objects_len, session)
+        Self::read_admitted_with_trailer_len(
+            bytes,
+            layout,
+            min_trailer,
+            expected_objects_len,
+            session,
+        )
     }
 
     /// Front reservations already charged their complete serialized input.
     /// Still charge every parse/validation step and preserve all shape checks.
-    pub(crate) fn read_admitted<C: Fn() -> bool + Sync>(
+    pub(crate) fn read_admitted_with_trailer_len<C: Fn() -> bool + Sync>(
         bytes: &'a [u8],
         layout: TileLayout,
-        mode: ObjectIntegrity,
+        min_trailer: usize,
         expected_objects_len: u64,
         session: &DecodeSession<C>,
     ) -> Result<Self, Error> {
@@ -357,7 +383,7 @@ impl<'a> Directory<'a> {
         if r.remaining() < 8 || count > ((r.remaining() - 8) / 4) as u64 {
             return Err(Error::Corrupt("V4 directory count"));
         }
-        let mut schedule = Schedule::new(layout, mode);
+        let mut schedule = Schedule::new(layout, min_trailer);
         let mut ends_at_tile = false;
         for _ in 0..count {
             let start = r.pos;
@@ -383,7 +409,7 @@ impl<'a> Directory<'a> {
             objects_len,
             ends_at_tile,
             layout,
-            mode,
+            min_trailer,
         })
     }
 
@@ -423,7 +449,7 @@ impl<'a> Directory<'a> {
         ) -> Result<bool, Error>,
     ) -> Result<(), Error> {
         let mut r = ByteReader::new(self.entries);
-        let mut schedule = Schedule::new(self.layout, self.mode);
+        let mut schedule = Schedule::new(self.layout, self.min_trailer);
         for _ in 0..self.count {
             let start = r.pos;
             let entry = Entry::read(&mut r)?;

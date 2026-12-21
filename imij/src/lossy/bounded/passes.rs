@@ -1588,7 +1588,7 @@ pub(super) async fn pass2<I: PassIo>(
 }
 
 /// The feature bits required by this payload.
-pub(super) fn file_features(cfg: &LossyConfig, p: &Plan, prep: &Prepared) -> crate::Features {
+pub(super) fn file_features(_cfg: &LossyConfig, p: &Plan, prep: &Prepared) -> crate::Features {
     use crate::parse::header::Feature;
     let mut features = crate::v1::head_features(&prep.dc_info, &prep.dc_head);
     if let (Some(ai), Some((_, head))) = (&p.alpha, &prep.alpha) {
@@ -1596,9 +1596,6 @@ pub(super) fn file_features(cfg: &LossyConfig, p: &Plan, prep: &Prepared) -> cra
     }
     if !prep.fits16 {
         features = features.with(Feature::Samples32);
-    }
-    if cfg.model_references {
-        features = features.with(Feature::ModelReferences);
     }
     if prep.exact.is_some() {
         features = features.with(Feature::ExactBlocks);

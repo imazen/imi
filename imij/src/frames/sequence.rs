@@ -391,7 +391,7 @@ impl SequenceEncoder {
     pub fn finish_checked(self, stop: &dyn Stop) -> Result<Vec<u8>, Error> {
         stop.check().map_err(|_| Error::Cancelled)?;
         let (first, duration) = self.first.ok_or(Error::InvalidInput("no frames"))?;
-        let mut control = vec![4];
+        let mut control = vec![1];
         put_varint(&mut control, u64::from(self.config.loop_count));
         put_varint(&mut control, self.identities.len() as u64);
         put_varint(&mut control, duration.num);
@@ -405,7 +405,7 @@ impl SequenceEncoder {
             first,
             self.items,
             &chunks[..1 + usize::from(!self.defaults.is_empty())],
-            Features::EMPTY.with(Feature::SequenceItems),
+            Features::EMPTY,
             self.config.coding.checksum_algorithm(),
             stop,
         )
@@ -453,7 +453,6 @@ mod tests {
             .insert("instrument".into(), Value::Unsigned(7));
         let mut defaults = Metadata::default();
         attributes.write_metadata(&mut defaults).unwrap();
-        defaults.chunks[0].tag = crate::item_metadata::LEGACY_TAG;
         encoder.set_metadata_defaults(&defaults.chunks).unwrap();
         assert_eq!(&encoder.defaults[1..5], &crate::item_metadata::TAG);
         assert_eq!(
@@ -574,17 +573,11 @@ mod tests {
         assert_eq!(probe_indexed_nested(&prefix, &outer).unwrap().0, info);
     }
 
-    fn forged(reference: &[u8], feature: bool) -> Vec<u8> {
+    fn forged(reference: &[u8]) -> Vec<u8> {
         let info = ImageInfo::new(3, 2, crate::Channels::Gray, crate::SampleType::U8);
         let coding = crate::ImiEncoderConfig::default().lower();
         let first =
             encode_image(&coding, &[1, 2, 3, 4, 5, 6], 3, &info, &Metadata::default()).unwrap();
-        let first = if feature {
-            container::require_features(first, Features::EMPTY.with(Feature::SequenceItems))
-                .unwrap()
-        } else {
-            first
-        };
         let nested =
             encode_image(&coding, &[1, 2, 3, 4, 5, 6], 3, &info, &Metadata::default()).unwrap();
         let mut records = Vec::new();
@@ -598,7 +591,7 @@ mod tests {
         payload.extend_from_slice(&records);
         payload.extend_from_slice(&nested);
         let mut out =
-            container::insert_before_data(&first, &[(ANIM, &[4, 0, 2, 0, 1, 0])]).unwrap();
+            container::insert_before_data(&first, &[(ANIM, &[1, 0, 2, 0, 1, 0])]).unwrap();
         container::put_chunk(&mut out, &FRAM, &payload);
         out
     }
@@ -610,29 +603,16 @@ mod tests {
             reference.push(crate::HashAlgorithm::Xxh3_64.wire());
             reference.extend_from_slice(&0u64.to_le_bytes());
             assert!(matches!(
-                FrameDecoder::new(&forged(&reference, true)),
+                FrameDecoder::new(&forged(&reference)),
                 Err(Error::Corrupt("reference is not an earlier image"))
             ));
         }
         assert!(matches!(
-            FrameDecoder::new(&forged(&[0], true)),
+            FrameDecoder::new(&forged(&[0])),
             Err(Error::Corrupt(_))
         ));
         let mut reference = vec![0, crate::HashAlgorithm::Xxh3_64.wire()];
         reference.extend_from_slice(&0u64.to_le_bytes());
-        let missing = forged(&reference, false);
-        assert!(matches!(
-            FrameDecoder::new(&missing),
-            Err(Error::Corrupt(
-                "aNIM kind 4 needs the feature sequence_items"
-            ))
-        ));
-        assert!(matches!(
-            crate::v1::decode(&missing),
-            Err(Error::Corrupt(
-                "aNIM kind 4 needs the feature sequence_items"
-            ))
-        ));
-        assert!(FrameDecoder::new(&forged(&reference, true)).is_ok());
+        assert!(FrameDecoder::new(&forged(&reference)).is_ok());
     }
 }

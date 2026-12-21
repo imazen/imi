@@ -151,7 +151,7 @@ a merged block's coefficients travel in its parents' 64-slot units and
 DCs. The reference encoder uses superblocks in the Compact tier
 (docs/LOSSY.md "Superblocks").
 
-A merged block requires feature 12 (`superblocks`). Reject a merge without
+A merged block requires feature 7 (`superblocks`). Reject a merge without
 that feature as `Corrupt`. Both run-level and split-Huffman coding support
 merges. Use the [resolved partition and plane plans](settings.md#3-one-settings-grammar)
 to determine which parents merge.
@@ -354,7 +354,7 @@ same partition map carries superblock merges (2.9), so one payload combines
 both. Entropy coding, lanes, contexts and the DC image are unchanged: a 4x4
 plane's coefficients travel in the parent's 64-slot unit and DC.
 
-Splitting a plane into four 4×4 transforms requires feature 17
+Splitting a plane into four 4×4 transforms requires feature 11
 (`small_transforms`). Reject a split without that feature as `Corrupt`.
 Both entropy coders support splits.
 

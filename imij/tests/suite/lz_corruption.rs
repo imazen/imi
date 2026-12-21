@@ -433,15 +433,6 @@ fn with_bare_payload(file: &[u8], payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The setup varint position of the object-integrity mode.
-fn integrity_pos(setup: &[u8]) -> usize {
-    let mut p = 0usize;
-    for _ in 0..3 {
-        read_varint(setup, &mut p).unwrap();
-    }
-    p
-}
-
 /// A bare copy of an unchecksummed file: object integrity None (trailers
 /// stripped) and no index, so mutated group bytes reach the LZ decoders
 /// instead of failing their digest.
@@ -455,9 +446,15 @@ impl Bare {
     fn new(file: &[u8]) -> Self {
         let (_, ps, pe) = data_chunk(file);
         let (mut setup, mut objs) = split(&file[ps..pe]);
-        let at = integrity_pos(&setup);
-        assert_eq!(setup[at], 1, "expected per-object integrity");
-        setup[at] = 0;
+        let tail = if setup.ends_with(&[12, 1, 1, 16, 0, 1, 1, 16, 0]) {
+            9
+        } else if setup.ends_with(&[4, 1, 1, 16, 0]) {
+            5
+        } else {
+            panic!("expected per-object integrity");
+        };
+        let new_len = setup.len() - tail;
+        setup.truncate(new_len);
         for (_, b) in &mut objs {
             b.truncate(b.len() - TRAILER);
         }

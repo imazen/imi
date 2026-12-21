@@ -72,20 +72,29 @@ fn indexed(tile: &[u8], precision: u8, edit: fn(&[u8]) -> Vec<u8>) -> Vec<u8> {
     level.record_start = 0;
     let mut plane = PlaneDescriptor::new("sample", SampleType::U16).with_precision(precision);
     plane.levels.push(level);
+    let mut body = Vec::new();
+    crate::put_varint(&mut body, 0);
+    body.extend_from_slice(tile);
     let dir = Directory {
         images: None,
         pages: None,
         primary_len,
         records: vec![Record {
             offset: primary_len,
-            len: tile.len() as u64,
+            len: body.len() as u64,
         }],
         planes: vec![plane],
         attachments: Vec::new(),
     };
-    wire::chunk(&mut file, &wire::DATA, tile).unwrap();
+    wire::chunk(&mut file, &record_pages::RECORD_TAG, &body).unwrap();
+    let data_end = file.len() as u64;
+    let (root, pages) =
+        record_pages::RecordPages::build(&dir, 256, data_end, PlaneSetLimits::default()).unwrap();
+    file.extend_from_slice(&pages);
     let index = file.len() as u64;
-    let raw = edit(&wire::encode(&dir, PlaneSetLimits::default(), DIR_VERSION).unwrap());
+    let raw = edit(
+        &wire::encode_with_pages(&dir, PlaneSetLimits::default(), DIR_VERSION, &root).unwrap(),
+    );
     let packed = crate::metadata_pack::pack(&raw).unwrap();
     let index_len = wire::chunk_len(packed.len() as u64).unwrap();
     wire::chunk(&mut file, &wire::INDEX, &packed).unwrap();
@@ -116,7 +125,7 @@ fn directory_records_follow_the_record_rules() {
     // An unknown even record is skipped, an unknown odd one is Unsupported,
     // a missing one or one out of order is Corrupt.
     assert_eq!(
-        open_indexed(&indexed(&tile, 16, |raw| [raw, &[98, 2, 0xaa, 0xbb]].concat())),
+        open_indexed(&indexed(&tile, 16, |raw| [raw, &[100, 2, 0xaa, 0xbb]].concat())),
         Ok(())
     );
     assert_eq!(
@@ -127,7 +136,7 @@ fn directory_records_follow_the_record_rules() {
         open_indexed(&indexed(&tile, 16, |raw| {
             let mut out = Vec::new();
             crate::parse::records::head_records(raw, |id, rec| {
-                if id != crate::registry::DIRECTORY_TILES {
+                if id != crate::registry::DIRECTORY_RECORD_PAGES {
                     crate::parse::records::put_record(&mut out, id, rec);
                 }
                 Ok(())
@@ -264,8 +273,10 @@ fn mixed_rgba_precision_uses_one_backing_and_preserves_lossless_samples() {
     let raw = crate::metadata_pack::unpack(packed, limits.max_index_bytes).unwrap();
     let mut dir = wire::decode(&raw, limits, offset, DIR_VERSION).unwrap();
     dir.planes[3].precision = 2;
-    let packed =
-        crate::metadata_pack::pack(&wire::encode(&dir, limits, DIR_VERSION).unwrap()).unwrap();
+    let packed = crate::metadata_pack::pack(
+        &wire::encode_with_pages(&dir, limits, DIR_VERSION, dir.pages.as_ref().unwrap()).unwrap(),
+    )
+    .unwrap();
     let mut forged = file[..offset as usize].to_vec();
     let index_len = wire::chunk_len(packed.len() as u64).unwrap();
     wire::chunk(&mut forged, &wire::INDEX, &packed).unwrap();

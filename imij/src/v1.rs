@@ -54,7 +54,7 @@ pub(crate) const H_LAB_BANK: u64 = 1 << 2;
 pub(crate) use crate::parse::records::R_STRIPE;
 #[cfg(feature = "encode")]
 use crate::parse::records::put_record;
-pub(crate) use crate::parse::records::{H_UNIT_ORDINALS, H_UNIT_RESERVE, H_UNIT_TABLE};
+pub(crate) use crate::parse::records::{H_UNIT_RESERVE, H_UNIT_TABLE};
 pub(crate) const H_NEAR: u64 = crate::registry::HEAD_NEAR;
 
 /// The channel maps of a lossless head written for `info`: their count (one
@@ -142,9 +142,6 @@ pub(crate) fn head_features(info: &ImageInfo, head: &[u8]) -> crate::parse::head
                 }
                 if id == crate::template::RECORD {
                     f = f.with(Feature::TemplatePalettes);
-                }
-                if id == H_UNIT_ORDINALS {
-                    f = f.with(Feature::UnitOrdinals);
                 }
             }
         }
@@ -3467,20 +3464,6 @@ macro_rules! parse_head_body {
                     admission.template(&info, &layout, lanes, hs, gcols, has_pal)?;
                     template = Some(crate::template::Table::read(rec, &layout.slot_bits)?);
                     Ok(())
-                }
-                H_UNIT_ORDINALS => {
-                    if !declared.allows(Feature::UnitOrdinals) {
-                        return Err(Error::Corrupt(
-                            "unit ordinals without the feature unit_ordinals",
-                        ));
-                    }
-                    if nested {
-                        return Err(Error::Corrupt("unit ordinals in a nested image head"));
-                    }
-                    if !rec.is_empty() {
-                        return Err(Error::Corrupt("unit ordinals record length"));
-                    }
-                    Err(Error::Corrupt("legacy numeric index record in V4 setup"))
                 }
                 _ if id & 1 == 0 => Ok(()),
                 _ => Err(Error::Unsupported("unknown lossless head record")),

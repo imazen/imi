@@ -1,8 +1,8 @@
 //! Build capabilities and header recognition are separate contracts.
 
 use imij::{
-    Channels, Feature, Features, ImageInfo, ImiEncoderConfig, Metadata, Profile, ProfileVersion,
-    SampleType, decode, header, supported_features, supported_profiles,
+    Channels, Feature, Features, ImageInfo, ImiEncoderConfig, Metadata, SampleType, decode, header,
+    supported_features,
 };
 
 #[test]
@@ -20,16 +20,9 @@ fn extended_header_is_inspectable_in_every_build() {
         .unwrap();
     let parsed = header(&file).unwrap();
     assert_eq!(parsed.info, info);
-    assert!(
-        parsed
-            .profiles
-            .iter()
-            .any(|p| p.profile == Profile::Extended)
-    );
+    assert!(parsed.features.contains(Feature::Samples32));
     assert_eq!(
-        supported_profiles()
-            .iter()
-            .any(|p| p.profile == Profile::Extended),
+        supported_features().contains(Feature::Samples32),
         cfg!(feature = "extended")
     );
     #[cfg(feature = "extended")]
@@ -49,19 +42,19 @@ fn signed_and_wide_samples_report_their_required_capabilities() {
         .into_iter()
         .flat_map(i16::to_ne_bytes)
         .collect();
-    for (sample, pixels, profile) in [
+    for (sample, pixels, feature) in [
         (
             SampleType::I8,
             vec![0x80, 0xff, 0, 1, 0x7f, 42],
-            Profile::Lossless,
+            Feature::SignedSamples,
         ),
-        (SampleType::I16, signed16, Profile::Lossless),
-        (SampleType::U64, wide.clone(), Profile::Extended),
-        (SampleType::I64, wide.clone(), Profile::Extended),
-        (SampleType::F64, wide, Profile::Extended),
+        (SampleType::I16, signed16, Feature::SignedSamples),
+        (SampleType::U64, wide.clone(), Feature::WideSamples),
+        (SampleType::I64, wide.clone(), Feature::WideSamples),
+        (SampleType::F64, wide, Feature::WideSamples),
     ] {
         let info = ImageInfo::new(3, 2, Channels::Gray, sample);
-        // Regular maps: the sample type alone decides the profiles here
+        // Regular maps: the sample type alone decides the required features here
         // (six distinct values would otherwise code as value tables).
         let cfg = {
             let mut cfg = imij::ImiEncoderConfig::default();
@@ -76,24 +69,14 @@ fn signed_and_wide_samples_report_their_required_capabilities() {
                 &Metadata::default(),
             )
             .unwrap();
-        let required = ProfileVersion {
-            profile,
-            major: 0,
-            minor: 2,
-        };
-        let mut expected = Vec::new();
-        if profile == Profile::Extended {
-            expected.push(ProfileVersion {
-                profile: Profile::Lossless,
-                major: 0,
-                minor: 1,
-            });
+        let h = header(&file).unwrap();
+        assert!(h.features.contains(feature), "{sample:?}: {:?}", h.features);
+        if sample.bytes() == 8 {
+            assert!(h.features.contains(Feature::Samples32), "{sample:?}");
         }
-        expected.push(required);
-        assert_eq!(header(&file).unwrap().profiles, expected, "{sample:?}");
         let enabled = cfg!(feature = "extended");
         assert_eq!(
-            supported_profiles().contains(&required),
+            supported_features().contains(feature),
             enabled,
             "{sample:?}"
         );
@@ -184,11 +167,10 @@ fn header_reports_the_declared_features() {
         supported_features().contains(Feature::WideSamples),
         cfg!(feature = "extended")
     );
-    // Retired bits 7..=10, unassigned bit 18, and the top bit are unknown to this decoder.
-    assert_eq!(Features::from_bits(1 << 7), None);
-    assert_eq!(Features::from_bits(1 << 8), None);
-    assert_eq!(Features::from_bits(1 << 9), None);
-    assert_eq!(Features::from_bits(1 << 10), None);
-    assert_eq!(Features::from_bits(1 << 18), None);
+    // Unassigned bits past the dense feature range (0..=24) and the top bit are unknown.
+    assert_eq!(Features::from_bits(1 << 25), None);
+    assert_eq!(Features::from_bits(1 << 26), None);
+    assert_eq!(Features::from_bits(1 << 32), None);
+    assert_eq!(Features::from_bits(1 << 38), None);
     assert_eq!(Features::from_bits(1 << 63), None);
 }

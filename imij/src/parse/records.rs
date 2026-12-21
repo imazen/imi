@@ -44,8 +44,6 @@ pub(crate) const H_UNIT_TABLE: u64 = crate::registry::HEAD_UNIT_TABLE;
 /// Head record id of the unit table reservation (both heads; even,
 /// ignorable).
 pub(crate) const H_UNIT_RESERVE: u64 = crate::registry::HEAD_UNIT_RESERVE;
-/// Head record id of unit record ordinals (both heads; odd, critical).
-pub(crate) const H_UNIT_ORDINALS: u64 = crate::registry::HEAD_UNIT_ORDINALS;
 #[cfg(feature = "encode")]
 pub(crate) const RESERVE_TAIL: u8 = 1;
 /// Tag of the trailing unit index chunk (ancillary, public, unsafe to copy).

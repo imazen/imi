@@ -17,6 +17,7 @@ pub(crate) struct Converted {
 
 #[cfg(feature = "encode")]
 pub(crate) struct PayloadWriter {
+    layout: TileLayout,
     frames: TileWriter,
     directory: DirectoryWriter,
     data: Vec<u8>,
@@ -69,6 +70,7 @@ impl PayloadWriter {
         extend(&mut data, setup, max_bytes)?;
         crate::put_varint(&mut data, 1);
         Ok(Self {
+            layout,
             frames: TileWriter::new(
                 layout,
                 mode,
@@ -90,6 +92,8 @@ impl PayloadWriter {
         checks: alloc::sync::Arc<super::OwnedChecks>,
         group_kind: u64,
     ) -> Self {
+        let trailer = checks.width(super::CheckScope::EncodedObject);
+        self.directory = DirectoryWriter::with_trailer_len(self.layout, trailer);
         self.frames = self.frames.with_checks(Some(checks), group_kind);
         self
     }
@@ -297,14 +301,20 @@ pub(crate) fn encode_numeric_v4_file(
         tile_rows,
         super::TileOrder::Raster,
     )?;
+    let checks = super::OwnedChecks::from_integrity(ObjectIntegrity::Objects).unwrap();
     let mut setup = Vec::new();
     setup
-        .try_reserve_exact(head.len().checked_add(22).ok_or(Error::TooLarge)?)
+        .try_reserve_exact(
+            head.len()
+                .checked_add(22 + checks.bytes().len())
+                .ok_or(Error::TooLarge)?,
+        )
         .map_err(|_| Error::TooLarge)?;
-    for value in [1, u64::from(tile_rows), 0, 1] {
+    for value in [1, u64::from(tile_rows), 0] {
         crate::put_varint(&mut setup, value);
     }
     extend(&mut setup, head, usize::MAX)?;
+    extend(&mut setup, checks.bytes(), usize::MAX)?;
     let context =
         SetupContext::from_image_declaration(info, crate::Coding::Lossless, None, &setup)?;
     let mut writer = PayloadWriter::new(
@@ -418,7 +428,7 @@ fn producer_policy() -> crate::decode_resources::DecodePolicy {
 #[cfg(all(test, feature = "encode"))]
 mod tests {
     use crate::decode_resources::{DecodePolicy, DecodeSession};
-    use crate::{ByteReader, Channels, ImageInfo, ImiEncoderConfig, Metadata, SampleType};
+    use crate::{ByteReader, Channels, ImageInfo, ImiEncoderConfig, SampleType};
     use alloc::{vec, vec::Vec};
 
     #[test]
@@ -428,11 +438,7 @@ mod tests {
             let config = ImiEncoderConfig::lossless()
                 .with_threads(1)
                 .with_checksum(checksum);
-            let mut encoder = crate::FrameEncoder::pages(
-                info.clone(),
-                Metadata::default(),
-                crate::FrameConfig::new(config),
-            );
+            let mut encoder = crate::FrameEncoder::pages(crate::FrameConfig::new(config));
             let frames: Vec<Vec<u8>> = (0..3)
                 .map(|frame| {
                     (0..info.checked_buffer_len().unwrap())

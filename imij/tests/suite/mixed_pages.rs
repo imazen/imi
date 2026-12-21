@@ -12,7 +12,7 @@ use crate::common;
 use common::feature::SAMPLES_32;
 #[cfg(not(feature = "extended"))]
 use common::feature::WIDE_SAMPLES;
-use common::feature::{EXACT_BLOCKS, LOSSY, MIXED_PAGES, SEED_BANK_1};
+use common::feature::{EXACT_BLOCKS, LOSSY, SEED_BANK_1};
 use common::{anim_of, feature_mask, put_varint, varint, with_anim, with_feature_mask};
 
 fn lossless() -> ImiEncoderConfig {
@@ -156,7 +156,7 @@ fn document() -> Vec<Page> {
 }
 
 fn encode_document(pages: &[Page]) -> Vec<u8> {
-    let mut e = FrameEncoder::mixed_pages(FrameConfig::new(lossless()));
+    let mut e = FrameEncoder::pages(FrameConfig::new(lossless()));
     for p in pages {
         e.push_page_with(&p.px, p.info.row_bytes(), &p.info, &p.meta, &p.coding)
             .unwrap();
@@ -164,10 +164,10 @@ fn encode_document(pages: &[Page]) -> Vec<u8> {
     e.finish().unwrap()
 }
 
-/// A page coded on its own via mixed-pages, decoded on its own: what the page
+/// A page coded on its own via pages, decoded on its own: what the page
 /// must decode to inside a multi-page document.
 fn standalone(p: &Page) -> (ImageInfo, Vec<u8>) {
-    let mut e = FrameEncoder::mixed_pages(FrameConfig::new(lossless()));
+    let mut e = FrameEncoder::pages(FrameConfig::new(lossless()));
     e.push_page_with(&p.px, p.info.row_bytes(), &p.info, &p.meta, &p.coding)
         .unwrap();
     let f = e.finish().unwrap();
@@ -177,7 +177,7 @@ fn standalone(p: &Page) -> (ImageInfo, Vec<u8>) {
 /// Every page: header, info, metadata and pixels.
 fn decode_pages(file: &[u8]) -> Vec<(imij::FrameHeader, ImageInfo, Metadata, Vec<u8>)> {
     let mut d = FrameDecoder::new(file).unwrap();
-    assert_eq!(d.kind(), FrameKind::MixedPages);
+    assert_eq!(d.kind(), FrameKind::Pages);
     assert!(d.frame_info().is_none() && d.frame_metadata().is_none());
     let mut out = Vec::new();
     while let Some(h) = d.next_frame().unwrap() {
@@ -309,12 +309,12 @@ fn outer_mask_covers_every_page() {
     let pages = document();
     let file = encode_document(&pages);
     let (a, b) = anim_of(&file);
-    // kind 3, loop 0, 6 pages, 0/1 s: no summary (SPEC 1.3).
-    assert_eq!(&file[a..b], [3, 0, 6, 0, 1]);
+    // aNIM v1: version 1, loop 0, 6 pages, 0/1 s, flags 0 (Pages).
+    assert_eq!(&file[a..b], [1, 0, 6, 0, 1, 0]);
     // The outer mask covers the seed bank declared by the lossy pages.
     // Their headers imply `lossy`; the first page's header does not.
     let outer = feature_mask(&file);
-    assert_eq!(outer, MIXED_PAGES | SEED_BANK_1 | LOSSY);
+    assert_eq!(outer, SEED_BANK_1 | LOSSY);
     for i in 0..pages.len() - 1 {
         let own = feature_mask(nested_page(&file, i));
         assert_eq!(own & !outer, 0, "page {}", i + 2);
@@ -333,12 +333,10 @@ fn outer_mask_covers_every_page() {
     // rejected before any page. (Every assigned feature is implemented with
     // `extended`; without it `wide_samples` is not.)
     #[cfg(not(feature = "extended"))]
-    assert_eq!(
+    assert!(matches!(
         open(&with_feature_mask(&file, Some(outer | WIDE_SAMPLES))),
-        Err(Error::Unsupported(
-            "mixed pages need a profile this build does not decode"
-        ))
-    );
+        Err(Error::Unsupported(_))
+    ));
     assert_eq!(
         open(&with_feature_mask(
             &file,
@@ -348,9 +346,9 @@ fn outer_mask_covers_every_page() {
     );
     // A mask that omits what a page needs: corrupt when the document opens.
     assert_eq!(
-        walk(&with_feature_mask(&file, Some(MIXED_PAGES))),
+        walk(&with_feature_mask(&file, None)),
         Err(Error::Corrupt(
-            "page needs a feature the file does not declare"
+            "frame needs a feature the file does not declare"
         ))
     );
     // Declaring more than the pages use is allowed (SPEC 0.1).
@@ -358,49 +356,27 @@ fn outer_mask_covers_every_page() {
         walk(&with_feature_mask(&file, Some(outer | EXACT_BLOCKS))),
         Ok(6)
     );
-    // Without `mixed_pages`, kind 3 is corrupt in every entry point.
-    let unsignalled = with_feature_mask(&file, Some(SEED_BANK_1));
-    let gated = Err(Error::Corrupt("aNIM kind 3 needs the feature mixed_pages"));
-    assert_eq!(open(&unsignalled), gated);
-    assert_eq!(
-        decode(&unsignalled).map(|_| ()),
-        gated.clone().map_err(Into::into)
-    );
-    // Newly assigned kind 4 requires its own feature on primary and frame routes.
-    let unified_unsignalled = with_anim(&file, &[4, 0, 6, 0, 1, 0]);
-    let missing = Err(Error::Corrupt(
-        "aNIM kind 4 needs the feature sequence_items",
-    ));
-    assert_eq!(open(&unified_unsignalled), missing);
-    assert_eq!(
-        decode(&unified_unsignalled).map(|_| ()),
-        missing.clone().map_err(Into::into)
-    );
-    assert_eq!(
-        imij::decode_reader(
-            &unified_unsignalled[..],
-            &imij::Limits::default(),
-            |_, _, _| Ok(())
-        )
-        .map(|_| ()),
-        missing.clone().map_err(Into::into)
-    );
-    // Bytes after the kind-3 fields.
+    // Trailing bytes after aNIM v1 fields.
     assert!(matches!(
-        open(&with_anim(&file, &[3, 0, 6, 0, 1, 0])),
+        open(&with_anim(&file, &[1, 0, 6, 0, 1, 0, 0])),
         Err(Error::Corrupt(_))
     ));
-    // An unknown kind (0 or above 4) is refused by frame decoders and V4
+    // Unknown aNIM flags bits (bits 1..7) are Unsupported.
+    assert_eq!(
+        open(&with_anim(&file, &[1, 0, 6, 0, 1, 2])),
+        Err(Error::Unsupported("unknown aNIM flags"))
+    );
+    // An unknown version (0 or above 1) is refused by frame decoders and V4
     // whole-file `decode` (via `admit_headers`); `header` and streaming
     // primary `decode_reader` remain unaffected.
-    for kind in [0u8, 5] {
-        let f = with_anim(&file, &[kind, 0, 6, 0, 1]);
-        let unknown = Err(Error::Unsupported("unknown aNIM kind"));
-        assert_eq!(open(&f), unknown, "kind {kind}");
+    for ver in [0u8, 2, 3, 4, 5] {
+        let f = with_anim(&file, &[ver, 0, 6, 0, 1, 0]);
+        let unknown = Err(Error::Unsupported("unknown aNIM version"));
+        assert_eq!(open(&f), unknown, "version {ver}");
         assert_eq!(
             decode(&f).map(|_| ()),
             unknown.map_err(Into::into),
-            "kind {kind}"
+            "version {ver}"
         );
         imij::header(&f).unwrap();
         imij::decode_reader(&f[..], &imij::Limits::default(), |_, _, _| Ok(())).unwrap();
@@ -408,36 +384,24 @@ fn outer_mask_covers_every_page() {
 }
 
 #[test]
-fn lossless_document_declares_only_mixed_pages() {
+fn lossless_document_declares_no_extra_sequence_feature() {
     let pages: Vec<Page> = document()
         .into_iter()
         .filter(|p| p.coding.coder().is_lossless())
         .collect();
     let file = encode_document(&pages);
     let (a, b) = anim_of(&file);
-    assert_eq!(&file[a..b], &[3, 0, pages.len() as u8, 0, 1]);
-    assert_eq!(feature_mask(&file), MIXED_PAGES);
+    assert_eq!(&file[a..b], &[1, 0, pages.len() as u8, 0, 1, 0]);
+    assert_eq!(feature_mask(&file), 0);
     assert_eq!(decode_pages(&file).len(), pages.len());
 }
 
 #[test]
-fn feature_required_even_for_one_page() {
+fn single_page_document_and_unknown_feature_rejection() {
     let file = encode_document(&document()[..1]);
     assert_eq!(decode_pages(&file).len(), 1);
-    assert_eq!(feature_mask(&file), MIXED_PAGES);
-    for bad in [
-        with_feature_mask(&file, None),
-        with_feature_mask(&file, Some(0)),
-    ] {
-        let gated = Err(Error::Corrupt("aNIM kind 3 needs the feature mixed_pages"));
-        assert_eq!(FrameDecoder::new(&bad).map(|_| ()), gated);
-        assert_eq!(decode(&bad).map(|_| ()), gated.clone().map_err(Into::into));
-        assert_eq!(
-            imij::decode_reader(&bad[..], &imij::Limits::default(), |_, _, _| Ok(())).map(|_| ()),
-            gated.clone().map_err(Into::into)
-        );
-    }
-    let unsupported = with_feature_mask(&file, Some(MIXED_PAGES | common::unassigned_feature()));
+    assert_eq!(feature_mask(&file), 0);
+    let unsupported = with_feature_mask(&file, Some(common::unassigned_feature()));
     assert!(matches!(
         imij::header(&unsupported).map_err(|err| err.decompose().0),
         Err(Error::Unsupported(_))
@@ -497,26 +461,11 @@ fn prefix_before_anim_reads_like_any_file() {
     assert_eq!(imij::header(&no_anim).map(|h| h.info), Ok(p1));
 }
 
-/// Kind 3 without the feature is found at `DATA`: the streaming reader
-/// delivers no row of page one before rejecting it. (Review witness,
-/// 2026-10-09: all of page one's rows came first.) The feature with kind 1
-/// is over-declared and reads like any animation's first frame.
+/// Primary streaming reader decodes page one of unified aNIM v1 documents.
 #[test]
-fn reader_rejects_kind_3_without_the_feature_before_rows() {
+fn reader_decodes_unified_anim_v1_primary() {
     let file = encode_document(&document()[..2]);
-    assert_eq!(feature_mask(&file) & MIXED_PAGES, MIXED_PAGES);
-    let unsignalled = with_feature_mask(&file, Some(feature_mask(&file) & !MIXED_PAGES));
-    let mut rows = 0;
-    let r = imij::decode_reader(&unsignalled[..], &imij::Limits::default(), |_, _, _| {
-        rows += 1;
-        Ok(())
-    });
-    assert_eq!(
-        r.map(|_| ()),
-        Err(Error::Corrupt("aNIM kind 3 needs the feature mixed_pages").into())
-    );
-    assert_eq!(rows, 0);
-    let animation = with_anim(&file, &[1, 0, 2, 0, 1]);
+    let animation = with_anim(&file, &[1, 0, 2, 0, 1, 1]);
     imij::decode_reader(&animation[..], &imij::Limits::default(), |_, _, _| Ok(())).unwrap();
 }
 
@@ -553,12 +502,10 @@ fn signed_pages_in_a_mixed_document() {
             assert!(g.3 == p.px, "page {i}");
         }
     } else {
-        assert_eq!(
+        assert!(matches!(
             FrameDecoder::new(&file).err(),
-            Some(imij::Error::Unsupported(
-                "mixed pages need a profile this build does not decode"
-            ))
-        );
+            Some(imij::Error::Unsupported(_))
+        ));
     }
 }
 
@@ -631,8 +578,8 @@ fn extended_pages_declare_samples_32_in_the_outer_mask() {
     ];
     let file = encode_document(&pages);
     let (a, b) = anim_of(&file);
-    assert_eq!(&file[a..b], &[3, 0, 2, 0, 1]);
-    assert_eq!(feature_mask(&file), MIXED_PAGES | SAMPLES_32);
+    assert_eq!(&file[a..b], &[1, 0, 2, 0, 1, 0]);
+    assert_eq!(feature_mask(&file), SAMPLES_32);
     assert_eq!(feature_mask(nested_page(&file, 0)), 0);
     let got = decode_pages(&file);
     assert!(got[1].3 == pages[1].px);
@@ -641,9 +588,7 @@ fn extended_pages_declare_samples_32_in_the_outer_mask() {
 /// A lossy page whose nested DC image has 32-bit samples: the page declares
 /// `samples_32` and what its nested heads use (the offset map), the outer
 /// mask declares them too, and a mask that omits them is corrupt when the
-/// document opens. A build without `extended` therefore rejects the
-/// document at the outer header (review witness 2026-10-09: the document
-/// used to open and fail at page 2; SPEC 0.1 since 2026-10-11).
+/// document opens.
 #[cfg(feature = "extended")]
 #[test]
 fn lossy_page_with_32bit_dc_declares_its_features() {
@@ -661,14 +606,14 @@ fn lossy_page_with_32bit_dc_declares_its_features() {
         .collect();
     for color in [LossyColor::QYbr, LossyColor::Xyb] {
         let gray = ImageInfo::new(8, 8, Channels::Gray, SampleType::U8);
-        let mut e = FrameEncoder::mixed_pages(FrameConfig::new(lossless()));
+        let mut e = FrameEncoder::pages(FrameConfig::new(lossless()));
         e.push_page(&[7u8; 64], 8, &gray).unwrap();
         let coding = imij::ImiEncoderConfig::lossy(120.0).tune_lossy(|t| t.set_color(color));
         e.push_page_with(&full, rgb.row_bytes(), &rgb, &Metadata::default(), &coding)
             .unwrap();
         let file = e.finish().unwrap();
         let (a, b) = anim_of(&file);
-        assert_eq!(&file[a..b], &[3, 0, 2, 0, 1], "{color:?}");
+        assert_eq!(&file[a..b], &[1, 0, 2, 0, 1, 0], "{color:?}");
         let own = feature_mask(nested_page(&file, 0));
         assert_eq!(
             own & common::feature::OFFSET_MAP,
@@ -677,25 +622,22 @@ fn lossy_page_with_32bit_dc_declares_its_features() {
         // The page's mask declares `samples_32` (its i32 DC image); page one
         // is lossless, so the outer mask declares `lossy` too.
         assert_eq!(own & SAMPLES_32, SAMPLES_32, "{color:?}");
-        assert_eq!(feature_mask(&file), MIXED_PAGES | LOSSY | own, "{color:?}");
+        assert_eq!(feature_mask(&file), LOSSY | own, "{color:?}");
         assert_eq!(decode_pages(&file).len(), 2);
         // A mask that omits them: corrupt when the document opens.
-        let omitted = with_feature_mask(&file, Some(MIXED_PAGES | LOSSY));
+        let omitted = with_feature_mask(&file, Some(LOSSY));
         assert_eq!(
             FrameDecoder::new(&omitted).err(),
             Some(Error::Corrupt(
-                "page needs a feature the file does not declare"
+                "frame needs a feature the file does not declare"
             )),
             "{color:?}"
         );
     }
 }
 
-/// A build without `extended` knows Extended 0.1 but cannot decode 32-bit
-/// samples: a mixed document that needs it is rejected when opened, before
-/// page one, whether a later page (via the aNIM summary) or page one needs
-/// it. Header inspection still works. (Review witness, 2026-10-08: the
-/// document used to open and fail only at the 32-bit page.)
+/// A build without `extended` cannot decode 32-bit samples: a multi-page
+/// document that needs it is rejected when opened, before page one.
 #[cfg(not(feature = "extended"))]
 #[test]
 fn build_without_extended_rejects_extended_pages_at_open() {
@@ -720,21 +662,19 @@ fn build_without_extended_rejects_extended_pages_at_open() {
         (vec![wide(), narrow()], SampleType::U32),
     ] {
         let file = encode_document(&pages);
-        assert_eq!(
+        assert!(matches!(
             FrameDecoder::new(&file).err(),
-            Some(Error::Unsupported(
-                "mixed pages need a profile this build does not decode"
-            ))
-        );
+            Some(Error::Unsupported(_))
+        ));
         assert_eq!(imij::header(&file).unwrap().info.sample(), first_sample);
     }
 }
 
-/// Pages of a mixed document may share one format: `push_page` codes them
+/// Pages of a document may share one format: `push_page` codes them
 /// with the encoder's coding and no metadata.
 #[test]
 fn push_page_on_mixed_encoder() {
-    let mut e = FrameEncoder::mixed_pages(FrameConfig::new(lossless()));
+    let mut e = FrameEncoder::pages(FrameConfig::new(lossless()));
     let infos = [
         ImageInfo::new(20, 10, Channels::Rgb, SampleType::U8),
         ImageInfo::new(10, 20, Channels::Gray, SampleType::U16),
@@ -754,23 +694,23 @@ fn push_page_on_mixed_encoder() {
 fn encoder_misuse() {
     let info = ImageInfo::new(4, 4, Channels::Gray, SampleType::U8);
     let px = pixels(&info, 0);
-    let mut uniform = FrameEncoder::pages(
+    let mut anim = FrameEncoder::animation(
         info.clone(),
         Metadata::default(),
         FrameConfig::new(lossless()),
     );
     assert_eq!(
-        uniform.push_page_with(&px, 4, &info, &Metadata::default(), &lossless()),
-        Err(Error::InvalidInput("not a mixed-pages encoder"))
+        anim.push_page_with(&px, 4, &info, &Metadata::default(), &lossless()),
+        Err(Error::InvalidInput("not a pages encoder"))
     );
-    let mut mixed = FrameEncoder::mixed_pages(FrameConfig::new(lossless()));
+    let mut pages = FrameEncoder::pages(FrameConfig::new(lossless()));
     assert!(
-        mixed
+        pages
             .push_frame(&px, 4, FrameDuration::from_millis(10))
             .is_err()
     );
     assert!(
-        FrameEncoder::mixed_pages(FrameConfig::new(lossless()))
+        FrameEncoder::pages(FrameConfig::new(lossless()))
             .finish()
             .is_err()
     );
@@ -833,7 +773,10 @@ fn malformed_pages() {
     put_varint(&mut bad, nested.len() as u64 + 1);
     bad.extend_from_slice(&nested);
     bad.extend_from_slice(&file[fe..]);
-    assert_eq!(walk(&bad), Err(Error::Corrupt("page holds frames")));
+    assert_eq!(
+        walk(&bad),
+        Err(Error::Corrupt("sequence item holds frames"))
+    );
 }
 
 #[test]
@@ -879,7 +822,7 @@ fn mixed_pages_checksum_orders_extensions_and_preserves_all_pages() {
     for count in [1, pages.len()] {
         let chosen = &pages[..count];
         let plain = encode_document(chosen);
-        let mut encoder = FrameEncoder::mixed_pages(FrameConfig::new(
+        let mut encoder = FrameEncoder::pages(FrameConfig::new(
             imij::ImiEncoderConfig::default().with_checksum(true),
         ));
         for p in chosen {

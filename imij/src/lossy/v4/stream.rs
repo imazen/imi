@@ -8,8 +8,8 @@ use crate::decode_resources::DecodeSession;
 use crate::parse::limits::Admission;
 use crate::planes::Rect;
 use crate::v4::{
-    DirectoryPrefix, Entry, EntryKind, Group, Groups, LocatedEntry, ObjectExtent, SetupContext,
-    SpatialTile, TileEvent, TileExtent, TileLimits, TileReader,
+    DirectoryPrefix, Entry, EntryKind, Group, Groups, LocatedEntry, ObjectExtent, ObjectIntegrity,
+    SetupContext, SpatialTile, TileEvent, TileExtent, TileLimits, TileReader,
 };
 use crate::{ByteReader, Error, Features, ImageInfo, LossyColor};
 
@@ -316,8 +316,14 @@ impl<'s, C: Fn() -> bool + Sync> LossyGroupDecoder<'s, C> {
             .pos
             .checked_add(storage.encoded_len)
             .ok_or(Error::TooLarge)?;
-        let frames = TileReader::new(setup.layout, setup.integrity, context, limits, session)
-            .with_checks(setup.checks.clone());
+        let frames = TileReader::new(
+            setup.layout,
+            ObjectIntegrity::None,
+            context,
+            limits,
+            session,
+        )
+        .with_checks(setup.checks.clone());
         let models = LossyModels::new(Arc::clone(&setup), session);
         Ok((
             Self {
@@ -349,10 +355,16 @@ impl<'s, C: Fn() -> bool + Sync> LossyGroupDecoder<'s, C> {
         offset: u64,
         ignorable: u64,
     ) -> Result<Self, Error> {
-        let frames = TileReader::new(setup.layout, setup.integrity, context, limits, session)
-            .with_checks(setup.checks.clone())
-            .at_tile(setup.layout.tile_ordinal(id)?, offset)?
-            .admitted();
+        let frames = TileReader::new(
+            setup.layout,
+            ObjectIntegrity::None,
+            context,
+            limits,
+            session,
+        )
+        .with_checks(setup.checks.clone())
+        .at_tile(setup.layout.tile_ordinal(id)?, offset)?
+        .admitted();
         Ok(Self {
             models: LossyModels::new(Arc::clone(&setup), session),
             setup,

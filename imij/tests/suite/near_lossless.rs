@@ -9,7 +9,7 @@ use imij::{
 };
 
 use crate::common;
-use common::{Rng, SCIENTIFIC_0_1, decode_all, listed_beyond_table, listed_profiles};
+use common::{Rng, decode_all, has_scientific_feature};
 
 /// Container sample `c` of pixel `i` as i64 (i32 signed, others unsigned).
 fn sample(px: &[u8], info: &ImageInfo, i: usize, c: usize) -> i64 {
@@ -142,9 +142,11 @@ fn bound_holds_on_every_sample_type_layout_and_path() {
                             &Metadata::default(),
                         )
                         .unwrap_or_else(|e| panic!("{st:?} {ch:?} {name} {delta}: {e:?}"));
-                    assert_eq!(
-                        listed_beyond_table(&enc),
-                        [SCIENTIFIC_0_1],
+                    assert!(
+                        imij::header(&enc)
+                            .unwrap()
+                            .features
+                            .contains(imij::Feature::NearLossless),
                         "{st:?} {ch:?} {name}"
                     );
                     let out = decode_all(&enc, &info);
@@ -184,7 +186,7 @@ fn bound_zero_is_plain_lossless() {
             )
             .unwrap();
         assert_eq!(plain, zero);
-        assert!(listed_profiles(&plain).is_empty());
+        assert!(!has_scientific_feature(&plain));
         assert_eq!(decode(&plain).unwrap().1, px);
     }
 }
@@ -269,7 +271,7 @@ fn shift_mapped_channels_bound_in_sample_units() {
         if delta < 16 {
             // No coded step fits: the channel stays exact (plain lossless).
             assert_eq!(e, [0; 4]);
-            assert!(listed_profiles(&enc).is_empty());
+            assert!(!has_scientific_feature(&enc));
         }
     }
 }
@@ -403,7 +405,7 @@ fn palette_only_images_stay_plain_lossless() {
             &Metadata::default(),
         )
         .unwrap();
-    assert!(listed_beyond_table(&near).is_empty());
+    assert!(!has_scientific_feature(&near));
     assert!(!near_record(&near));
     assert_eq!(decode_all(&near, &info), px);
     assert_eq!(decode(&plain).unwrap().1, px);
@@ -468,7 +470,7 @@ fn near_lossless_is_defined_for_u8_u16_u32_i32_only() {
         let plain = imij::ImiEncoderConfig::default()
             .encode_samples(imij::ImageRef::new(&px, rb, &info), &meta)
             .unwrap();
-        assert!(!listed_profiles(&plain).contains(&SCIENTIFIC_0_1), "{st:?}");
+        assert!(!has_scientific_feature(&plain), "{st:?}");
         if cfg!(feature = "extended") {
             assert_eq!(decode_all(&plain, &info), px, "{st:?}");
         } else {
@@ -498,7 +500,7 @@ fn float_shift_is_for_f16_and_f32_only() {
             &Metadata::default(),
         )
         .unwrap();
-    assert!(!listed_profiles(&file).contains(&SCIENTIFIC_0_1));
+    assert!(!has_scientific_feature(&file));
     assert_eq!(decode_all(&file, &info), px);
 }
 
@@ -520,7 +522,7 @@ fn near_animation_frames_hold_the_bound() {
     enc.push_frame(&frames[3], info.row_bytes(), FrameDuration::from_millis(40))
         .unwrap();
     let file = enc.finish().unwrap();
-    assert_eq!(listed_profiles(&file), [SCIENTIFIC_0_1]);
+    assert!(has_scientific_feature(&file));
     let mut dec = FrameDecoder::new(&file).unwrap();
     let mut canvas = vec![0u8; info.row_bytes() * 50];
     let mut i = 0;
@@ -548,11 +550,11 @@ fn outer_header_lists_profiles_frames_need() {
     let cfg = FrameConfig::new(
         imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([9; 4])),
     );
-    let mut enc = FrameEncoder::pages(info.clone(), Metadata::default(), cfg);
+    let mut enc = FrameEncoder::pages(cfg);
     enc.push_page(&f0, info.row_bytes(), &info).unwrap();
     enc.push_page(&f1, info.row_bytes(), &info).unwrap();
     let file = enc.finish().unwrap();
-    assert_eq!(listed_profiles(&file), [SCIENTIFIC_0_1]);
+    assert!(has_scientific_feature(&file));
     let mut dec = FrameDecoder::new(&file).unwrap();
     let mut buf = vec![0u8; info.row_bytes() * 30];
     let mut pages = 0;
@@ -615,7 +617,7 @@ fn malformed_near_heads_are_rejected() {
             let setup_len = common::read_varint(payload, &mut at) as usize;
             let setup_start = at;
             let mut head_at = setup_start;
-            for _ in 0..4 {
+            for _ in 0..3 {
                 common::read_varint(payload, &mut head_at);
             }
             let old_present_start = head_at;
@@ -725,8 +727,13 @@ fn float_shift_codes_bitround_mixed_sign_floats_exactly_and_smaller() {
         .unwrap();
         assert_eq!(decode_all(&on, &info), px, "keep {keep}");
         assert_eq!(decode(&off).unwrap().1, px);
-        assert_eq!(listed_beyond_table(&on), [SCIENTIFIC_0_1]);
-        assert!(listed_beyond_table(&off).is_empty());
+        assert!(
+            imij::header(&on)
+                .unwrap()
+                .features
+                .contains(imij::Feature::FloatShift)
+        );
+        assert!(!has_scientific_feature(&off));
         // Sizes are measured by experiments/science_bitround_2026-10-07.
         assert!(
             on.len() < off.len(),
@@ -748,7 +755,7 @@ fn float_shift_codes_bitround_mixed_sign_floats_exactly_and_smaller() {
             &Metadata::default(),
         )
         .unwrap();
-    assert!(listed_profiles(&on).is_empty());
+    assert!(!has_scientific_feature(&on));
 }
 
 #[test]
@@ -794,7 +801,12 @@ fn float_shift_keeps_every_special_f32_pattern_bit_exact() {
             &Metadata::default(),
         )
         .unwrap();
-    assert_eq!(listed_profiles(&enc), [SCIENTIFIC_0_1]);
+    assert!(
+        imij::header(&enc)
+            .unwrap()
+            .features
+            .contains(imij::Feature::FloatShift)
+    );
     assert_eq!(decode_all(&enc, &info), px);
     // Default V4 Tier-1 encoding also preserves every F16 bit pattern exactly.
     let default_enc = imij::ImiEncoderConfig::default()
@@ -828,7 +840,12 @@ fn float_shift_keeps_every_f16_pattern_bit_exact() {
             &Metadata::default(),
         )
         .unwrap();
-    assert_eq!(listed_profiles(&enc), [SCIENTIFIC_0_1]);
+    assert!(
+        imij::header(&enc)
+            .unwrap()
+            .features
+            .contains(imij::Feature::FloatShift)
+    );
     assert_eq!(decode_all(&enc, &info), px);
     // Default V4 Tier-1 encoding also preserves every F16 bit pattern exactly.
     let default_enc = imij::ImiEncoderConfig::default()

@@ -278,24 +278,18 @@ fn lossy_reconstruction_and_animation_keep_alpha_interpretation() {
 }
 
 #[test]
-fn mixed_page_alpha_modes_are_declared_and_uniform_pages_refuse_relabeling() {
+fn page_alpha_modes_are_declared_per_page() {
     use imij::{FrameConfig, FrameDecoder, FrameEncoder};
     let info = ImageInfo::new(7, 3, Channels::Rgba, SampleType::U8);
     let raw = vec![255; info.checked_buffer_len().unwrap()];
     let mut padded = info.clone();
     padded.set_alpha_mode(AlphaMode::Undefined);
     let config = FrameConfig::new(imij::ImiEncoderConfig::default());
-    let mut uniform = FrameEncoder::pages(info.clone(), Metadata::default(), config.clone());
-    uniform.push_page(&raw, info.row_bytes(), &info).unwrap();
-    assert_eq!(
-        uniform.push_page(&raw, padded.row_bytes(), &padded),
-        Err(Error::InvalidInput("page pixel format differs"))
-    );
-    let mut mixed = FrameEncoder::mixed_pages(config);
+    let mut pages = FrameEncoder::pages(config);
     for page in [&info, &padded] {
-        mixed.push_page(&raw, page.row_bytes(), page).unwrap();
+        pages.push_page(&raw, page.row_bytes(), page).unwrap();
     }
-    let file = mixed.finish().unwrap();
+    let file = pages.finish().unwrap();
     assert_ne!(
         common::feature_mask(&file) & (1 << imij::Feature::AlphaInterpretation.id()),
         0
@@ -316,7 +310,7 @@ fn mixed_page_alpha_modes_are_declared_and_uniform_pages_refuse_relabeling() {
     assert!(matches!(
         FrameDecoder::new(&bad),
         Err(Error::Corrupt(
-            "page needs a feature the file does not declare"
+            "frame needs a feature the file does not declare"
         ))
     ));
 }

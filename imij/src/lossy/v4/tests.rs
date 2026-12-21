@@ -31,11 +31,7 @@ fn setup_and_roots(file: &[u8], session: &DecodeSession) -> (Arc<LossySetup>, Ve
         .unwrap(),
     );
     let opened = LossyFile::open(file, tile_limits(), session).unwrap();
-    let digest = if opened.inspection_setup().integrity() == crate::v4::ObjectIntegrity::None {
-        0
-    } else {
-        16
-    };
+    let digest = opened.inspection_setup().encoded_trailer_len();
     let mut definitions = Vec::new();
     let mut obj = ByteReader::new(opened.inspection_objects());
     while obj.remaining() != 0 {

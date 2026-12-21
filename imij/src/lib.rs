@@ -313,10 +313,7 @@ pub use lossy::chroma_lab;
 pub use lossy::lab_base_tables;
 pub use lossy::{ButteraugliNorm, LossyColor, LossyEntropy, LossyQuality, QYbrParams};
 pub use metadata::compress_metadata;
-pub use parse::header::{
-    Coding, DecodeSpeed, Feature, Features, Header, Profile, ProfileVersion, supported_features,
-    supported_profiles,
-};
+pub use parse::header::{Coding, DecodeSpeed, Feature, Features, Header, supported_features};
 pub use pixelsum::{
     PixelChecksumStatus, add_pixel_checksum, add_pixel_checksum_with, add_planar_pixel_checksum,
     add_planar_pixel_checksum_with, digest_planar,

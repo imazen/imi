@@ -61,17 +61,13 @@ mod tests {
     }
 
     #[test]
-    fn former_optional_syntax_feature_bits_are_reserved_in_v4() {
+    fn unassigned_feature_bits_are_unsupported_in_v4() {
         let info = ImageInfo::new(41, 31, Channels::Rgb, SampleType::U8);
-        for feature in [
-            crate::Feature::UnitOrdinals,
-            crate::Feature::SeedBankIds,
-            crate::Feature::ModelReferences,
-        ] {
+        for bit in [crate::Feature::Planar.id() + 1, 30, 40] {
             let mut body = Vec::new();
             body.push(4);
             crate::put_varint(&mut body, crate::parse::header::F_FEATURES);
-            crate::put_varint(&mut body, Features::EMPTY.with(feature).bits());
+            crate::put_varint(&mut body, 1u64 << bit);
             crate::put_varint(&mut body, info.width as u64);
             crate::put_varint(&mut body, info.height as u64);
             let mut encoded = crate::parse::header::SIGNATURE.to_vec();
@@ -79,23 +75,8 @@ mod tests {
             encoded.extend_from_slice(&body);
             assert!(matches!(
                 header(&encoded, 64 << 10),
-                Err(Error::Corrupt("reserved V4 syntax features"))
+                Err(Error::Unsupported("unknown feature"))
             ));
-            let mut out = Vec::new();
-            assert!(
-                crate::container::write_group_head_features(
-                    &mut out,
-                    &info,
-                    &Metadata::default(),
-                    Coding::Lossless,
-                    None,
-                    DecodeSpeed::Balanced,
-                    Features::EMPTY.with(feature),
-                    4
-                )
-                .is_err()
-            );
-            assert!(out.is_empty());
         }
     }
 

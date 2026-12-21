@@ -210,7 +210,7 @@ impl<R: ReadAt> IndexedFile<R> {
             return Err(Error::Unsupported("V4 indexed lossy model"));
         };
         let object = super::super::ObjectReader::new(
-            setup.integrity(),
+            super::super::ObjectIntegrity::None,
             *context,
             session,
             self.limits.max_object_bytes,

@@ -197,7 +197,9 @@ fn corrupt_tag(encoded: &mut [u8], scope: CheckScope) {
         let length = event.entry().entry.record_len as usize;
         let selected = match scope {
             CheckScope::GroupPixels => matches!(event, NumericEvent::Group(_)),
-            CheckScope::TilePixels => matches!(event, NumericEvent::End { .. }),
+            CheckScope::TilePixels | CheckScope::EncodedTile => {
+                matches!(event, NumericEvent::End { .. })
+            }
             CheckScope::EncodedObject => true,
         };
         offset += length;
@@ -767,21 +769,9 @@ fn opaque_future_slots_are_visible_and_never_treated_as_an_existing_suite() {
 fn blake3_checks_round_trip_and_reject_corruption_in_each_scope() {
     let info = ImageInfo::new(19, 17, Channels::Scalar, SampleType::U8);
     let pixels: Vec<_> = (0..19 * 17).map(|i| (i * 17) as u8).collect();
-    let group = [CheckDescriptor {
-        suite_id: 2,
-        result_bytes: 32,
-        parameters: &[],
-    }];
-    let tile = [CheckDescriptor {
-        suite_id: 5,
-        result_bytes: 128,
-        parameters: &[],
-    }];
-    let encoded = [CheckDescriptor {
-        suite_id: 5,
-        result_bytes: 64,
-        parameters: &[],
-    }];
+    let group = [CheckDescriptor::from_hash(HashAlgorithm::Blake3_256)];
+    let tile = [CheckDescriptor::from_hash(HashAlgorithm::Blake3_1024)];
+    let encoded = [CheckDescriptor::from_hash(HashAlgorithm::Blake3_512)];
     let coding = ImiEncoderConfig::lossless().with_row_groups(RowGroups::new(9, 7, 8 << 20));
     let encode = |scopes| {
         let mut declaration = Vec::new();
@@ -798,7 +788,7 @@ fn blake3_checks_round_trip_and_reject_corruption_in_each_scope() {
         )
         .unwrap()
     };
-    let file = encode([&group, &tile, &encoded]);
+    let file = encode([&group, &tile, &encoded, &[]]);
     assert_eq!(crate::v1::decode(&file).unwrap().1, pixels);
     super::feed_tests::check_stream(&file, &pixels, &info);
     let mut session = DecodeSession::new(DecodePolicy::default());
@@ -819,7 +809,7 @@ fn blake3_checks_round_trip_and_reject_corruption_in_each_scope() {
             "V4 encoded check mismatch",
         ),
     ] {
-        let mut scopes = [&[][..]; 3];
+        let mut scopes = [&[][..]; 4];
         scopes[scope as usize] = descriptors;
         let mut file = encode(scopes);
         assert_eq!(crate::v1::decode(&file).unwrap().1, pixels);
@@ -858,7 +848,7 @@ fn front_directory_lossy_with_scoped_checks_region_matches_oneshot() {
     let mut decl = Vec::new();
     Checks::append(
         &mut decl,
-        [&group[..], &wide[..], &wide[..]],
+        [&group[..], &wide[..], &wide[..], &[]],
         CheckLimits::default(),
     )
     .unwrap();

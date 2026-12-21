@@ -337,7 +337,7 @@ fn standalone_research_bank_flag_is_not_a_v4_setup_field() {
     let (_, mut setup) = NumericGroupEncoder::new(info.clone(), &cfg, sp).unwrap();
     let mut prefix = ByteReader::new(&setup);
     prefix.varint().unwrap();
-    for _ in 0..4 {
+    for _ in 0..3 {
         prefix.varint().unwrap();
     }
     let present = prefix.pos;

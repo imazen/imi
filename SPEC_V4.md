@@ -13,7 +13,7 @@ A tile brings nearby bytes together for one read. Within the tile, a decoder
 can distribute **groups** of work across threads.
 
 To check the whole image, also validate the objects outside the crop.
-[Validation scopes](docs/spec/scopes.md#62-counted-scoped-checks) explain what each check covers.
+[Validation scopes](docs/spec/scopes.md#61-counted-scoped-checks) explain what each check covers.
 
 Version 4 is implemented and unreleased. See [implementation coverage](docs/V4_IMPLEMENTATION.md)
 for platform and test results.
@@ -60,10 +60,9 @@ For lossy images, both AC coders share the rules for defaults, model
 definitions and geometry. The format does not preserve the original bytes
 of an input JPEG.
 
-V4 writers use `kVAL` for [typed attributes](docs/spec/metadata.md#image-attributes)
+V4 writers use `kVAL` v1 for [typed attributes](docs/spec/metadata.md#image-attributes)
 on ordinary images, sequence items and inside `sDEF`. The attribute payload,
-limits and merge rules are unchanged. Readers also accept `kVMD` from
-earlier files. The two FourCCs identify one slot and may not coexist in it.
+limits and merge rules are uniform across all items.
 
 Physical transport splitting is outside the image grammar. A complete image
 remains one logical byte stream; offsets and checksums refer to that stream.
@@ -74,12 +73,13 @@ are codec access units, not transport parts; a part boundary may cross a tile.
 This imposes no advance encoded-length requirement on a streaming writer: its
 transport can finalize part count and total length when output completes.
 
-Feature bits 26–31 are reserved and must be zero. Bit 18 is unassigned.
-Declare the [features](docs/spec/primitives.md#01-features) the image uses, including
+Feature bits `0..=24` are dense with zero gaps; bits 25 and up are unassigned
+(`Unsupported`). Declare the [features](docs/spec/primitives.md#01-features)
+the image uses, including
 [adaptive color stripes](docs/spec/lossless.md#241-adaptive-color-stripes-feature-adaptive_color)
 when present. Core framing needs no additional feature bit.
 
-`samples_32` (feature bit 15) declares 32-bit sample coding. U32, I32,
+`samples_32` (feature bit 9) declares 32-bit sample coding. U32, I32,
 F32 and 64-bit sample declarations imply it, including when the actual
 coded width is narrower. Lossy DC storage 1 (I32) requires it even when
 the output sample type is narrower. Enclosing collections declare the
@@ -121,8 +121,8 @@ applies to `PlaneDescriptor` color declarations in plane sets.
 
 #### Parametric CICP
 
-`Feature::ParametricCicp = 37`, `HEADER_PARAMETRIC_CICP = 31`.
-Critical header record `31` (gated by feature `37`) extends header CICP to full
+`Feature::ParametricCicp = 23`, `HEADER_PARAMETRIC_CICP = 31`.
+Critical header record `31` (gated by feature `23`) extends header CICP to full
 `zenpixels 0.6.0` color parity without adding bytes to standard H.273 files:
 - `flags: varint` (`0` → `Corrupt`; `flags & !0x1F != 0` → `Unsupported`):
   - bit 0: `custom_primaries` (32 B: eight big-endian `i32` `s15Fixed16Number` `[xR, yR, xG, yG, xB, yB, xw, yw]`, requires `CP == 2`, mutually exclusive with bits 3 and 4, invertible projective RGB→XYZ matrix).
@@ -157,17 +157,17 @@ expanded metadata requirements for O(1) header-time admission under caller
 #### Metadata limits and compression
 
 Use the caller's `SecurityProfile` and `MetadataLimits` to bound expanded
-metadata, `sMDT` record counts, `cATG` v2 entries and strings, and `kVAL` v2
+metadata, `sMDT` record counts, `cATG` v1 entries and strings, and `kVAL` v1
 attributes and strings. Return `Error::TooLarge` when a limit is exceeded.
 
 Writers can automatically select [method 2](docs/BYTE_PACK.md#zstandard-frame)
-for `mCMP`, `sMDT`, `cATG` v2 and [tabular manifests](docs/TABULAR_CONVENTION.md).
+for `mCMP`, `sMDT`, `cATG` v1 and [tabular manifests](docs/TABULAR_CONVENTION.md).
 Validate the single bounded Zstd frame before allocating output.
 
 | Record | Supported values |
 |---|---|
-| `cALB` v3 | Calibration for 1–255 planes. Bit 9 preserves 64-bit integer `valid_min` and `valid_max` exactly. Bit 10 preserves the bits of a floating-point nodata value. Validate `mask_plane` for `Feature::Planar`. |
-| `cATG` v2 | 1–255 planes, `metadata_pack` compression, `SparseSigned`, `SparseUnsigned`, `DenseUnsigned` and `DenseSigned`. Labels may be raw bytes. Strings may be empty or contain `'\0'`. |
+| `cALB` v1 | Calibration for 1–255 planes. Bit 9 preserves 64-bit integer `valid_min` and `valid_max` exactly. Bit 10 preserves the bits of a floating-point nodata value. Validate `mask_plane` for `Feature::Planar`. |
+| `cATG` v1 | 1–255 planes, `metadata_pack` compression (raw or Zstd), `SparseSigned`, `SparseUnsigned`, `DenseUnsigned` and `DenseSigned`. Labels may be raw bytes. Strings may be empty or contain `'\0'`. |
 
 ## 2. Payload setup
 

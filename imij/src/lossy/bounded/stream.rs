@@ -899,9 +899,7 @@ pub(super) async fn encode_v4_stream_io<X: StreamIo>(
         partitioned: maps.merge || maps.split,
         max_bytes: usize::MAX,
     })?;
-    let raw_features = file_features(cfg, &p, &prep);
-    let features = crate::Features::from_bits(raw_features.bits() & !(0x3f << 26))
-        .ok_or(Error::Corrupt("bounded V4 features"))?;
+    let features = file_features(cfg, &p, &prep);
     let mut header = Vec::new();
     crate::container::write_group_head_features(
         &mut header,

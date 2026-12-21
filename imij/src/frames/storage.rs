@@ -123,7 +123,6 @@ impl FrameDecoder<'static> {
             pos,
             cur,
             cur_page,
-            unified,
             reference,
         } = decoder;
         Ok(FrameDecoder {
@@ -144,7 +143,6 @@ impl FrameDecoder<'static> {
             pos,
             cur,
             cur_page,
-            unified,
             reference,
         })
     }

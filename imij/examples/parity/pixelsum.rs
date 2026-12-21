@@ -219,8 +219,7 @@ pub(super) fn generate(dir: &Path) {
                 &originals,
                 lossless,
             );
-            let mut encoder =
-                FrameEncoder::pages(info.clone(), Metadata::default(), FrameConfig::new(coding));
+            let mut encoder = FrameEncoder::pages(FrameConfig::new(coding));
             let mut pages = Vec::new();
             for (w, h) in [(65, 67), (17, 19), (1, 1)] {
                 let page = ImageInfo::new(w, h, channels, SampleType::U8);
@@ -244,7 +243,7 @@ pub(super) fn generate(dir: &Path) {
         cfg = cfg.with_threads(1);
         cfg
     };
-    let mut encoder = FrameEncoder::mixed_pages(FrameConfig::new(coding.clone()));
+    let mut encoder = FrameEncoder::pages(FrameConfig::new(coding.clone()));
     let first = ImageInfo::new(17, 19, Channels::Gray, SampleType::U8);
     let mut originals = Vec::new();
     for info in [

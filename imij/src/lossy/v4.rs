@@ -305,11 +305,7 @@ mod ac_tests {
             &session,
         )
         .unwrap();
-        let digest = if parsed.inspection_setup().integrity() == crate::v4::ObjectIntegrity::None {
-            0
-        } else {
-            16
-        };
+        let digest = parsed.inspection_setup().encoded_trailer_len();
         let mut r = crate::ByteReader::new(parsed.inspection_objects());
         while r.remaining() != 0 {
             let kind = r.varint().unwrap();

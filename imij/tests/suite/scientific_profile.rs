@@ -10,14 +10,13 @@
 
 use imij::{
     Channels, Error, FrameConfig, FrameDecoder, FrameDuration, FrameEncoder, FrameKind, ImageInfo,
-    Metadata, Profile, SampleType, decode, supported_profiles,
+    Metadata, SampleType, decode, supported_features,
 };
 
 use crate::common;
-use common::feature::{FLOAT_SHIFT, MIXED_PAGES, NEAR_LOSSLESS};
+use common::feature::{FLOAT_SHIFT, NEAR_LOSSLESS};
 use common::{
-    SCIENTIFIC_0_1, SCIENTIFIC_0_2, anim_of, feature_mask, header_layout, header_record,
-    listed_profiles, with_feature_mask,
+    anim_of, feature_mask, has_scientific_feature, header_layout, header_record, with_feature_mask,
 };
 
 /// The Scientific features.
@@ -114,7 +113,7 @@ fn near_pages() -> (ImageInfo, Vec<u8>) {
         });
         cfg
     });
-    let mut enc = FrameEncoder::pages(info.clone(), Metadata::default(), cfg);
+    let mut enc = FrameEncoder::pages(cfg);
     enc.push_page(&flat, 64, &info).unwrap();
     let page2 = ImageInfo::new(128, 32, Channels::Gray, SampleType::U8);
     enc.push_page(&busy, 128, &page2).unwrap();
@@ -258,13 +257,13 @@ fn mixed_pages_carry_scientific_in_the_outer_mask() {
         });
         cfg
     };
-    let mut e = FrameEncoder::mixed_pages(FrameConfig::new(plain.clone()));
+    let mut e = FrameEncoder::pages(FrameConfig::new(plain.clone()));
     e.push_page_with(&px, rgb.row_bytes(), &rgb, &Metadata::default(), &plain)
         .unwrap();
     e.push_page_with(&gray_px, 128, &gray, &Metadata::default(), &near_cfg)
         .unwrap();
     let file = e.finish().unwrap();
-    assert_eq!(feature_mask(&file), MIXED_PAGES | NEAR_LOSSLESS);
+    assert_eq!(feature_mask(&file), NEAR_LOSSLESS);
     let (_, b) = anim_of(&file);
     assert_eq!(decode_pages(&file), Ok(2));
     // Page two's own feature cleared: its payload is undeclared.
@@ -273,27 +272,28 @@ fn mixed_pages_carry_scientific_in_the_outer_mask() {
     corrupt("mixed page without its feature", decode_pages(&hidden));
     // `near_lossless` dropped from the outer mask: page two declares a
     // feature the file does not.
-    let unlisted = with_feature_mask(&file, Some(MIXED_PAGES));
+    let unlisted = with_feature_mask(&file, None);
     assert!(matches!(decode_pages(&unlisted), Err(Error::Corrupt(_))));
 }
 
 #[test]
-fn scientific_is_a_public_supported_profile() {
-    // Every build decodes Scientific 0.1 and 0.2 (value tables; 32-bit
-    // sample paths still need Extended), and a near-lossless file reports
-    // 0.1 in its header.
-    assert!(supported_profiles().contains(&SCIENTIFIC_0_1));
+fn scientific_features_are_publicly_supported() {
+    assert!(supported_features().contains(imij::Feature::NearLossless));
+    assert!(supported_features().contains(imij::Feature::FloatShift));
+    assert!(supported_features().contains(imij::Feature::ValueTables));
     let (_, near) = near_file();
-    let profiles = imij::header(&near).unwrap().profiles;
-    assert!(profiles.contains(&SCIENTIFIC_0_1));
-    assert_eq!(listed_profiles(&near), [SCIENTIFIC_0_1]);
-    let (_, float) = float_shift_file();
-    assert_eq!(listed_profiles(&float), [SCIENTIFIC_0_1]);
     assert!(
-        supported_profiles()
-            .iter()
-            .filter(|p| p.profile == Profile::Scientific)
-            .eq([&SCIENTIFIC_0_1, &SCIENTIFIC_0_2])
+        imij::header(&near)
+            .unwrap()
+            .features
+            .contains(imij::Feature::NearLossless)
+    );
+    let (_, float) = float_shift_file();
+    assert!(
+        imij::header(&float)
+            .unwrap()
+            .features
+            .contains(imij::Feature::FloatShift)
     );
 }
 
@@ -340,7 +340,7 @@ fn scientific_files_take_a_file_checksum() {
     for (file, plain, frames) in cases {
         assert_eq!(feature_mask(&file), NEAR_LOSSLESS);
         assert_eq!(common::extensions(&file)[0].0, 2);
-        assert_eq!(listed_profiles(&file), [SCIENTIFIC_0_1]);
+        assert!(has_scientific_feature(&file));
         assert_eq!(cs::strip_all(&file), plain);
         let (_, first) = decode(&file).unwrap();
         cs::accepted(&file, &first, "Scientific file with a checksum");

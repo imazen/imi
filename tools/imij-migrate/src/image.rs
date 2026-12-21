@@ -293,7 +293,7 @@ pub fn verify(source: &[u8], output: &[u8], threads: usize) -> Result<(u64, u64)
     let expected_kind = match old.kind() {
         legacy_imij::FrameKind::Still => imij::FrameKind::Still,
         legacy_imij::FrameKind::Animation => imij::FrameKind::Animation,
-        _ => imij::FrameKind::MixedPages,
+        _ => imij::FrameKind::Pages,
     };
     require(
         new.kind() == expected_kind

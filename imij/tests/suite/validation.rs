@@ -317,9 +317,9 @@ fn strict_checks_known_records_and_rejects_unknown_checksum_algorithms() {
         validate(&common::join(&head, &changed, false)),
         Err(Error::Unsupported(_))
     ));
-    for tag in [*b"kVAL", *b"kVMD"] {
+    {
         let mut changed = chunks.clone();
-        changed.push((tag, vec![255]));
+        changed.push((*b"kVAL", vec![255]));
         assert!(matches!(
             validate(&common::join(&head, &changed, false)),
             Err(Error::Unsupported(_))
@@ -426,11 +426,7 @@ fn streaming_pixel_checksums_do_not_read_or_write_scratch() {
 #[test]
 fn independent_pages_verify_outer_ordinals_without_scratch() {
     let info = ImageInfo::new(32, 35, Channels::Gray, SampleType::U8);
-    let mut pages = imij::FrameEncoder::pages(
-        info.clone(),
-        Metadata::default(),
-        imij::FrameConfig::new(ImiEncoderConfig::quick()),
-    );
+    let mut pages = imij::FrameEncoder::pages(imij::FrameConfig::new(ImiEncoderConfig::quick()));
     for value in [7, 91, 138] {
         pages.push_page(&vec![value; 32 * 35], 32, &info).unwrap();
     }

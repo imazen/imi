@@ -212,44 +212,30 @@ fn read_attributes(
     limits: crate::MetadataLimits,
     summary: &mut IndexedMetadataSummary,
 ) -> Result<(), Error> {
-    let version = input.u8()?;
-    match version {
-        1 if end - input.pos > item_metadata::MAX_INDEX_METADATA as u64 => {
-            return Err(Error::Corrupt("index metadata size"));
-        }
-        1 | 2 => {}
-        _ => return Err(Error::Unsupported("item metadata version")),
+    if input.u8()? != 1 {
+        return Err(Error::Unsupported("item metadata version"));
     }
     if input.pos == end {
         return Ok(());
     }
-    let read_name = |input: &mut Cursor<'_>, v1_max| {
-        if version == 1 {
-            read_text(input, v1_max, u64::MAX)
-        } else {
-            read_text(
-                input,
-                usize::MAX,
-                limits
-                    .max_string_bytes()
-                    .min(limits.max_single_chunk_bytes())
-                    .min(limits.max_metadata_bytes()),
-            )
-        }
-    };
+    let str_limit = limits
+        .max_string_bytes()
+        .min(limits.max_single_chunk_bytes())
+        .min(limits.max_metadata_bytes());
+    let read_name = |input: &mut Cursor<'_>| read_text(input, usize::MAX, str_limit);
     match input.u8()? {
         0 => {}
-        1 => summary.filename = Some(read_name(input, 4096)?),
+        1 => summary.filename = Some(read_name(input)?),
         _ => return Err(Error::Corrupt("index filename flag")),
     }
     let count = input.varint()?;
-    if (version == 1 && count > 64) || count > (end - input.pos) / 3 {
+    if count > (end - input.pos) / 3 {
         return Err(Error::Corrupt("too many index attributes"));
     }
     let Some(key) = key else { return Ok(()) };
     let mut previous: Option<String> = None;
     for _ in 0..count {
-        let name = read_name(input, 128)?;
+        let name = read_name(input)?;
         if previous.as_ref().is_some_and(|last| last >= &name) {
             return Err(Error::Corrupt("index attribute order/duplicate"));
         }
@@ -281,15 +267,23 @@ fn read_structured(
     input: &mut Cursor<'_>,
     (schema, key): (&str, Option<&str>),
 ) -> Result<bool, Error> {
-    let version = input.u8()?;
-    if !matches!(version, 1 | 2) || input.u8()? > 2 {
+    if input.u8()? != 1 || input.u8()? > 2 {
         return Ok(false);
     }
     let name = read_text(input, 64, u64::MAX)?;
-    let instance = if version == 2 {
-        Some(read_text(input, 64, u64::MAX)?)
-    } else {
+    let key_len = usize::try_from(input.varint()?).map_err(|_| Error::TooLarge)?;
+    let instance = if key_len == 0 {
         None
+    } else {
+        if key_len > 64 {
+            return Err(Error::Corrupt("structured metadata identity length"));
+        }
+        let text = core::str::from_utf8(input.bytes(key_len)?)
+            .map_err(|_| Error::Corrupt("structured metadata identity"))?;
+        let mut s = String::new();
+        s.try_reserve_exact(key_len).map_err(|_| Error::TooLarge)?;
+        s.push_str(text);
+        Some(s)
     };
     if !name.bytes().all(|b| b.is_ascii_graphic())
         || instance
@@ -337,7 +331,7 @@ mod tests {
         let mut metadata = Metadata::default();
         map.write_metadata(&mut metadata).unwrap();
         let payload = &metadata.chunks[0].data;
-        assert_eq!(payload[0], 2);
+        assert_eq!(payload[0], 1);
         let mut file = ImiEncoderConfig::lossless()
             .encode_samples_raw(ImageRef::packed(&[31; 64], &info), &metadata)
             .unwrap();
@@ -381,15 +375,15 @@ mod tests {
             Err(Error::TooLarge)
         ));
 
-        // The same map is outside the v1 grammar, even below 16 KiB.
+        // Unknown versions are rejected as Unsupported.
         let start = file
             .windows(payload.len())
             .position(|w| w == payload)
             .unwrap();
-        file[start] = 1;
+        file[start] = 2;
         assert!(matches!(
             probe(&file, 0, DecodePolicy::default()),
-            Err(Error::Corrupt(_))
+            Err(Error::Unsupported(_))
         ));
     }
 

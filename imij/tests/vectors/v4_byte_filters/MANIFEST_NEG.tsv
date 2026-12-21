@@ -1,105 +1,105 @@
 name	expected_error	bytes	description
-neg_t1_unknown_kind_11	Corrupt	517	Filter 23 needs a reference
-neg_t1_unknown_kind_255	Corrupt	517	Unassigned filter 31
-neg_t1_gray8_bad_subkind_2	Corrupt	47	Unassigned filter 31
-neg_t1_rgba8_bad_subkind_4	Corrupt	47	Unassigned filter 31
-neg_t1_rgba8_opaque_old_block2d_k8	Corrupt	56	Opaque wrapper with unassigned inner filter
-neg_t2_unknown_filter_23	Corrupt	518	Filter 23 needs a reference
-neg_t2_unknown_filter_255	Corrupt	518	Unassigned filter 31
-neg_t2_unknown_codec_2	Corrupt	49	Disallowed method 1
-neg_t2_reserved_codec_bit7_0x80	Corrupt	518	Disallowed method 1
-neg_hyb_unknown_group_tag_3	Corrupt	520	Reserved method 5
-neg_hyb_unknown_group_tag_255	Corrupt	520	Reserved selector 255
-neg_hyb_disabled_group_tag_0	Corrupt	520	Baseline disabled by H_QUICK
-neg_hyb_missing_group_tag	Corrupt	46	Missing selector
-neg_t1_rgb_kind0_on_gray8	Corrupt	518	RGB-only filter 19 on image
-neg_t1_rgb_kind0_on_rgba8	Corrupt	518	RGB-only filter 5 on image
-neg_t1_wide16_sg_on_gray16	Corrupt	369	Wide16Split SubGreen on Gray16
-neg_t2_f1_rgb8_on_rgba8	Corrupt	660	RGB-only filter 5 on RGBA8
-neg_t2_f13_on_u8	Corrupt	518	filter 13 ORDERED_WIDE on U8
-neg_t2_f14_on_u8	Corrupt	518	filter 14 PLANAR_WIDE on U8
-neg_t2_f17_pal_on_rgba8	Corrupt	60	filter 17 PALETTE on RGBA8
-neg_t2_f19_rawplanes_on_gray8	Corrupt	220	filter 19 RAW_PLANES on Gray8
-neg_t2_f20_opaque_wrap_rgba_f2	Corrupt	661	filter 20 wrapping non-RGB8 filter 2
-neg_t2_f20_opaque_recursive_20	Corrupt	58	filter 20 recursive inner_id 20
-neg_t2_f22_span8_on_rgb16	Corrupt	60	filter 22 SPAN8_SKIP on RGB16
-neg_setup_t1_missing_feat34	Corrupt	512	H_GROUPS without outer feature 34
-neg_setup_t1_dict_without_bit5	Corrupt	2572	H_DICT without H_GROUPS
-neg_setup_t1_dict_missing_feat35	Corrupt	2571	H_DICT without outer feature 35
-neg_setup_t2_missing_feat36	Corrupt	512	H_FAST_LZ without outer feature 36
-neg_setup_t1_with_quick_bits	Corrupt	517	H_GROUPS combined with H_QUICK_BITS
-neg_setup_t2_with_quick_bits	Corrupt	518	H_FAST_LZ combined with H_QUICK_BITS
-neg_setup_quick_lanes_2	Corrupt	518	H_QUICK with lanes=2 (must be 1)
-neg_setup_unknown_present_bit9	Unsupported	518	Unknown/retired setup presence bit 9 (0x200)
-neg_t1_dict_flags_0	Corrupt	520	SharedZstdContext flags == 0
-neg_t1_dict_flags_reserved_0x02	Corrupt	529	SharedZstdContext reserved flag 0x02
-neg_t1_dict_bad_magic	Corrupt	2572	SharedZstdContext bad RFC 8878 dict magic
-neg_t1_dict_trailing_byte	Corrupt	2573	SharedZstdContext trailing byte
-neg_t1_empty_body	Corrupt	44	empty coder body
-neg_t1_truncated_frame	Corrupt	516	truncated Zstd frame
-neg_t1_trailing_byte_after_frame	Corrupt	518	trailing byte after Zstd frame
-neg_t1_concatenated_second_frame	Corrupt	986	concatenated second Zstd frame
-neg_t1_pal_c1_trailing_byte	Corrupt	59	filter 17 C=1 singleton palette with trailing byte
-neg_t1_rgba_pal_c1_trailing_byte	Corrupt	61	filter 21 C=1 singleton palette with trailing byte
-neg_t2_empty_body	Corrupt	46	empty coder body
-neg_t2_missing_codec_byte	Corrupt	47	Selector without a misa77 payload
-neg_t2_misa_truncated	Corrupt	517	misa77 truncated stream
-neg_t2_misa_trailing_byte	Corrupt	519	misa77 trailing byte
-neg_t2_minlz_classic_truncated	Corrupt	510	MinLZ Classic truncated block
-neg_t2_minlz_classic_trailing_byte	Corrupt	512	MinLZ Classic trailing byte
-neg_t2_minlz_simd_truncated	Corrupt	215	MinLZ SIMD truncated block
-neg_t2_f17_pal_c1_trailing_byte	Corrupt	60	filter 17 C=1 with extra byte in expanded body
-neg_t2_f21_pal_c1_trailing_byte	Corrupt	60	filter 21 C=1 with extra byte in expanded body
-neg_t1_fcs_mismatch	Corrupt	516	Zstd Frame_Content_Size != expected filtered length
-neg_t1_non_single_segment	Corrupt	518	Zstd frame with Single_Segment_flag = 0
-neg_t1_checksum_flag_set	Corrupt	521	Zstd frame with Content_Checksum_flag = 1
-neg_t1_reserved_block_type_3	Corrupt	517	Zstd frame with reserved block type 3
-neg_t1_dict_id_without_context	Corrupt	521	frame with nonzero dict_id_flag when no SharedZstdContext exists
-neg_t1_dict_id_zero_without_context	Corrupt	518	frame with explicit dict_id=0 (dict_id_flag=1) when no SharedZstdContext exists
-neg_t1_wrong_dict_id	Corrupt	2576	frame with dict_id mismatched against SharedZstdContext
-neg_t1_dict_id_zero_with_context	Corrupt	4668	frame with explicit dict_id=0 (dict_id_flag=1) even when SharedZstdContext exists
-neg_t1_dict_zero_id_in_shared_context	Corrupt	4667	SharedZstdContext formatted dictionary with Dictionary_ID == 0
-neg_t1_geometry_too_large	TooLarge	48	group geometry exceeding 524,288 pixels / 2 MiB-4 KiB cap
-neg_t2_geometry_pixels_too_large	TooLarge	51	group geometry exceeding 524,288 pixel cap
-neg_t2_geometry_bytes_too_large	TooLarge	52	group geometry exceeding 2,093,056 raw byte cap (<=524,288 px)
-neg_hyb_t1_t2_quick_t1_geom_too_large	TooLarge	65	256x2043 RGBA8 exceeds the shared filtered-body bound
-neg_hyb_t1_t2_quick_both_geom_too_large	TooLarge	64	256x2048 RGBA8 exceeds the shared filtered-body bound
-neg_t2_misa_oversized_header	Corrupt	518	misa77 header claiming decompressed_size > max_cap
-neg_t2_misa_wrong_fixed_len	Corrupt	517	misa77 valid stream whose length != fixed filter length
-neg_t2_minlz_wrong_fixed_len	Corrupt	510	MinLZ block whose decoded length != fixed filter length
-neg_t1_m2_row0_up	Corrupt	65	M2 row 0 vertical mode Up (2)
-neg_t1_m2_nonzero_tail	Corrupt	67	M2 nonzero unused tail bits
-neg_t1_edge_row0_up	Corrupt	63	Edge M2 row 0 uses Up (2)
-neg_t1_edge_row0_med	Corrupt	63	Edge M2 row 0 uses MED (3)
-neg_t1_edge_nonzero_tail	Corrupt	65	Edge M2 nonzero unused bits
-neg_t1_packed_rowmix_bad_flags_2	Corrupt	56	Unassigned filter 31
-neg_t1_wide16_bad_flags_2	Corrupt	57	Unassigned filter 31
-neg_t1_pal_packed_nonzero_tail	Corrupt	88	PalettePacked C=2 nonzero unused row-tail bit
-neg_t1_pal_packed_index_oob	Corrupt	109	PalettePacked C=3 index 3 out of bounds
-neg_t1_pal_rowmix_row0_xorup	Corrupt	220	PaletteRowMix row 0 vertical mode XorUp (1)
-neg_t1_pal_rowmix_index_oob	Corrupt	220	PaletteRowMix reconstructed index >= C
-neg_t2_planar_row0_north	Corrupt	185	planar_pred row 0 vertical mode N (2)
-neg_t2_planar_nonzero_tail	Corrupt	182	planar_pred nonzero unused tail bits
-neg_t2_span8_row0_copy	Corrupt	143	Span8Skip row_flags bit 0 set
-neg_t2_span8_row_flags_tail	Corrupt	154	Span8Skip row_flags nonzero unused tail bit
-neg_t2_span8_ops_tail	Corrupt	154	Span8Skip ops nonzero unused tail bits
-neg_t2_span8_copy_up1_row0	Corrupt	150	Span8Skip COPY_UP1 on row 0
-neg_t2_span8_copy_left8_x0	Corrupt	150	Span8Skip COPY_LEFT8 at x == 0
-neg_t2_span8_short_solids	Corrupt	153	Span8Skip truncated solids stream
-neg_t1_k11_inter_false	Corrupt	58	filter 23 on standalone intra image (inter == false / unknown)
-neg_t1_k12_inter_false	Corrupt	58	filter 24 on standalone intra image (inter == false / unknown)
-neg_t1_k13_inter_false	Corrupt	57	filter 25 on standalone intra image (inter == false / unknown)
-neg_t1_k14_inter_false	Corrupt	57	filter 26 on standalone intra image (inter == false / unknown)
-neg_t2_f23_inter_false	Corrupt	178	filter 23 on standalone intra image (inter == false / unknown)
-neg_t2_f24_inter_false	Corrupt	178	filter 24 on standalone intra image (inter == false / unknown)
-neg_t2_f25_inter_false	Corrupt	58	filter 25 on standalone intra image (inter == false / unknown)
-neg_t2_f26_inter_false	Corrupt	58	filter 26 on standalone intra image (inter == false / unknown)
-neg_t2_unknown_filter_27	Corrupt	178	Unassigned filter 31
-neg_t1_k9_s0_opaque_inter_inner	Corrupt	460	Opaque wrapper with an inter-only inner filter
-neg_t2_f20_opaque_inter_inner	Corrupt	179	Opaque wrapper with an inter-only inner filter
-neg_setup_unknown_feat39	Unsupported	518	Unknown/unassigned outer feature 39
-neg_t1_unknown_kind_16	Corrupt	79	Unassigned filter 31
-neg_t1_k15_bad_flags_3	Corrupt	80	Unassigned filter 31
-neg_t1_k9_s0_opaque_on_cmyk8	Corrupt	483	filter 20 OpaqueRgb on alpha-less CMYK U8
-neg_t2_f22_span8_on_rgba16	Corrupt	96	filter 22 SPAN8_SKIP on RGBA16 (bpp=8 > 4)
-neg_t2_f20_opaque_on_cmyk8	Corrupt	202	filter 20 OPAQUE_RGBA_RGB on alpha-less CMYK U8
+neg_t1_unknown_kind_11	Corrupt	514	Filter 23 needs a reference
+neg_t1_unknown_kind_255	Corrupt	514	Unassigned filter 31
+neg_t1_gray8_bad_subkind_2	Corrupt	44	Unassigned filter 31
+neg_t1_rgba8_bad_subkind_4	Corrupt	44	Unassigned filter 31
+neg_t1_rgba8_opaque_old_block2d_k8	Corrupt	53	Opaque wrapper with unassigned inner filter
+neg_t2_unknown_filter_23	Corrupt	515	Filter 23 needs a reference
+neg_t2_unknown_filter_255	Corrupt	515	Unassigned filter 31
+neg_t2_unknown_codec_2	Corrupt	46	Disallowed method 1
+neg_t2_reserved_codec_bit7_0x80	Corrupt	515	Disallowed method 1
+neg_hyb_unknown_group_tag_3	Corrupt	517	Reserved method 5
+neg_hyb_unknown_group_tag_255	Corrupt	517	Reserved selector 255
+neg_hyb_disabled_group_tag_0	Corrupt	517	Baseline disabled by H_QUICK
+neg_hyb_missing_group_tag	Corrupt	43	Missing selector
+neg_t1_rgb_kind0_on_gray8	Corrupt	515	RGB-only filter 19 on image
+neg_t1_rgb_kind0_on_rgba8	Corrupt	515	RGB-only filter 5 on image
+neg_t1_wide16_sg_on_gray16	Corrupt	366	Wide16Split SubGreen on Gray16
+neg_t2_f1_rgb8_on_rgba8	Corrupt	657	RGB-only filter 5 on RGBA8
+neg_t2_f13_on_u8	Corrupt	515	filter 13 ORDERED_WIDE on U8
+neg_t2_f14_on_u8	Corrupt	515	filter 14 PLANAR_WIDE on U8
+neg_t2_f17_pal_on_rgba8	Corrupt	57	filter 17 PALETTE on RGBA8
+neg_t2_f19_rawplanes_on_gray8	Corrupt	217	filter 19 RAW_PLANES on Gray8
+neg_t2_f20_opaque_wrap_rgba_f2	Corrupt	658	filter 20 wrapping non-RGB8 filter 2
+neg_t2_f20_opaque_recursive_20	Corrupt	55	filter 20 recursive inner_id 20
+neg_t2_f22_span8_on_rgb16	Corrupt	57	filter 22 SPAN8_SKIP on RGB16
+neg_setup_t1_missing_feat34	Corrupt	511	H_GROUPS without outer feature 34
+neg_setup_t1_dict_without_bit5	Corrupt	2569	H_DICT without H_GROUPS
+neg_setup_t1_dict_missing_feat35	Corrupt	2568	H_DICT without outer feature 35
+neg_setup_t2_missing_feat36	Corrupt	511	H_FAST_LZ without outer feature 36
+neg_setup_t1_with_quick_bits	Corrupt	514	H_GROUPS combined with H_QUICK_BITS
+neg_setup_t2_with_quick_bits	Corrupt	515	H_FAST_LZ combined with H_QUICK_BITS
+neg_setup_quick_lanes_2	Corrupt	515	H_QUICK with lanes=2 (must be 1)
+neg_setup_unknown_present_bit9	Unsupported	515	Unknown/retired setup presence bit 9 (0x200)
+neg_t1_dict_flags_0	Corrupt	517	SharedZstdContext flags == 0
+neg_t1_dict_flags_reserved_0x02	Corrupt	526	SharedZstdContext reserved flag 0x02
+neg_t1_dict_bad_magic	Corrupt	2569	SharedZstdContext bad RFC 8878 dict magic
+neg_t1_dict_trailing_byte	Corrupt	2570	SharedZstdContext trailing byte
+neg_t1_empty_body	Corrupt	41	empty coder body
+neg_t1_truncated_frame	Corrupt	513	truncated Zstd frame
+neg_t1_trailing_byte_after_frame	Corrupt	515	trailing byte after Zstd frame
+neg_t1_concatenated_second_frame	Corrupt	983	concatenated second Zstd frame
+neg_t1_pal_c1_trailing_byte	Corrupt	56	filter 17 C=1 singleton palette with trailing byte
+neg_t1_rgba_pal_c1_trailing_byte	Corrupt	58	filter 21 C=1 singleton palette with trailing byte
+neg_t2_empty_body	Corrupt	43	empty coder body
+neg_t2_missing_codec_byte	Corrupt	44	Selector without a misa77 payload
+neg_t2_misa_truncated	Corrupt	514	misa77 truncated stream
+neg_t2_misa_trailing_byte	Corrupt	516	misa77 trailing byte
+neg_t2_minlz_classic_truncated	Corrupt	507	MinLZ Classic truncated block
+neg_t2_minlz_classic_trailing_byte	Corrupt	509	MinLZ Classic trailing byte
+neg_t2_minlz_simd_truncated	Corrupt	212	MinLZ SIMD truncated block
+neg_t2_f17_pal_c1_trailing_byte	Corrupt	57	filter 17 C=1 with extra byte in expanded body
+neg_t2_f21_pal_c1_trailing_byte	Corrupt	57	filter 21 C=1 with extra byte in expanded body
+neg_t1_fcs_mismatch	Corrupt	513	Zstd Frame_Content_Size != expected filtered length
+neg_t1_non_single_segment	Corrupt	515	Zstd frame with Single_Segment_flag = 0
+neg_t1_checksum_flag_set	Corrupt	518	Zstd frame with Content_Checksum_flag = 1
+neg_t1_reserved_block_type_3	Corrupt	514	Zstd frame with reserved block type 3
+neg_t1_dict_id_without_context	Corrupt	518	frame with nonzero dict_id_flag when no SharedZstdContext exists
+neg_t1_dict_id_zero_without_context	Corrupt	515	frame with explicit dict_id=0 (dict_id_flag=1) when no SharedZstdContext exists
+neg_t1_wrong_dict_id	Corrupt	2573	frame with dict_id mismatched against SharedZstdContext
+neg_t1_dict_id_zero_with_context	Corrupt	4665	frame with explicit dict_id=0 (dict_id_flag=1) even when SharedZstdContext exists
+neg_t1_dict_zero_id_in_shared_context	Corrupt	4664	SharedZstdContext formatted dictionary with Dictionary_ID == 0
+neg_t1_geometry_too_large	TooLarge	45	group geometry exceeding 524,288 pixels / 2 MiB-4 KiB cap
+neg_t2_geometry_pixels_too_large	TooLarge	48	group geometry exceeding 524,288 pixel cap
+neg_t2_geometry_bytes_too_large	TooLarge	49	group geometry exceeding 2,093,056 raw byte cap (<=524,288 px)
+neg_hyb_t1_t2_quick_t1_geom_too_large	TooLarge	62	256x2043 RGBA8 exceeds the shared filtered-body bound
+neg_hyb_t1_t2_quick_both_geom_too_large	TooLarge	61	256x2048 RGBA8 exceeds the shared filtered-body bound
+neg_t2_misa_oversized_header	Corrupt	515	misa77 header claiming decompressed_size > max_cap
+neg_t2_misa_wrong_fixed_len	Corrupt	514	misa77 valid stream whose length != fixed filter length
+neg_t2_minlz_wrong_fixed_len	Corrupt	507	MinLZ block whose decoded length != fixed filter length
+neg_t1_m2_row0_up	Corrupt	62	M2 row 0 vertical mode Up (2)
+neg_t1_m2_nonzero_tail	Corrupt	64	M2 nonzero unused tail bits
+neg_t1_edge_row0_up	Corrupt	60	Edge M2 row 0 uses Up (2)
+neg_t1_edge_row0_med	Corrupt	60	Edge M2 row 0 uses MED (3)
+neg_t1_edge_nonzero_tail	Corrupt	62	Edge M2 nonzero unused bits
+neg_t1_packed_rowmix_bad_flags_2	Corrupt	53	Unassigned filter 31
+neg_t1_wide16_bad_flags_2	Corrupt	54	Unassigned filter 31
+neg_t1_pal_packed_nonzero_tail	Corrupt	85	PalettePacked C=2 nonzero unused row-tail bit
+neg_t1_pal_packed_index_oob	Corrupt	106	PalettePacked C=3 index 3 out of bounds
+neg_t1_pal_rowmix_row0_xorup	Corrupt	217	PaletteRowMix row 0 vertical mode XorUp (1)
+neg_t1_pal_rowmix_index_oob	Corrupt	217	PaletteRowMix reconstructed index >= C
+neg_t2_planar_row0_north	Corrupt	182	planar_pred row 0 vertical mode N (2)
+neg_t2_planar_nonzero_tail	Corrupt	179	planar_pred nonzero unused tail bits
+neg_t2_span8_row0_copy	Corrupt	140	Span8Skip row_flags bit 0 set
+neg_t2_span8_row_flags_tail	Corrupt	151	Span8Skip row_flags nonzero unused tail bit
+neg_t2_span8_ops_tail	Corrupt	151	Span8Skip ops nonzero unused tail bits
+neg_t2_span8_copy_up1_row0	Corrupt	147	Span8Skip COPY_UP1 on row 0
+neg_t2_span8_copy_left8_x0	Corrupt	147	Span8Skip COPY_LEFT8 at x == 0
+neg_t2_span8_short_solids	Corrupt	150	Span8Skip truncated solids stream
+neg_t1_k11_inter_false	Corrupt	55	filter 23 on standalone intra image (inter == false / unknown)
+neg_t1_k12_inter_false	Corrupt	55	filter 24 on standalone intra image (inter == false / unknown)
+neg_t1_k13_inter_false	Corrupt	54	filter 25 on standalone intra image (inter == false / unknown)
+neg_t1_k14_inter_false	Corrupt	54	filter 26 on standalone intra image (inter == false / unknown)
+neg_t2_f23_inter_false	Corrupt	175	filter 23 on standalone intra image (inter == false / unknown)
+neg_t2_f24_inter_false	Corrupt	175	filter 24 on standalone intra image (inter == false / unknown)
+neg_t2_f25_inter_false	Corrupt	55	filter 25 on standalone intra image (inter == false / unknown)
+neg_t2_f26_inter_false	Corrupt	55	filter 26 on standalone intra image (inter == false / unknown)
+neg_t2_unknown_filter_27	Corrupt	175	Unassigned filter 31
+neg_t1_k9_s0_opaque_inter_inner	Corrupt	457	Opaque wrapper with an inter-only inner filter
+neg_t2_f20_opaque_inter_inner	Corrupt	176	Opaque wrapper with an inter-only inner filter
+neg_setup_unknown_feat39	Unsupported	517	Unknown/unassigned outer feature 39
+neg_t1_unknown_kind_16	Corrupt	76	Unassigned filter 31
+neg_t1_k15_bad_flags_3	Corrupt	77	Unassigned filter 31
+neg_t1_k9_s0_opaque_on_cmyk8	Corrupt	480	filter 20 OpaqueRgb on alpha-less CMYK U8
+neg_t2_f22_span8_on_rgba16	Corrupt	93	filter 22 SPAN8_SKIP on RGBA16 (bpp=8 > 4)
+neg_t2_f20_opaque_on_cmyk8	Corrupt	199	filter 20 OPAQUE_RGBA_RGB on alpha-less CMYK U8

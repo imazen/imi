@@ -260,7 +260,6 @@ error with fewer rows delivered than a row-by-row nested decode would
 | `kVAL` | typed item key/value attributes ([structured metadata](../STRUCTURED_DATA.md)) |
 | `sMDT` | structured metadata: schema id + text, JSON or CBOR (1.5), repeatable |
 | `cATG` | categories: value to color, name and description per channel (1.5) |
-| `pDAT` | flat plane tile or attachment record ([planes and regions](../PLANES_AND_ROI.md)) |
 | `pREC` | V4 native plane record with a local ordinal ([V4 §1.3](planes.md#13-paged-native-records-and-forward-publication)) |
 | `pIPG` | V4 page of native plane record lengths ([V4 §1.3](planes.md#13-paged-native-records-and-forward-publication)) |
 | `pIDX` | plane, level and attachment directory, with V4 image views and page references |

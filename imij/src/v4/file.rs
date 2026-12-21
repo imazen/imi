@@ -236,7 +236,7 @@ pub(crate) fn read_directory<'a, C: Fn() -> bool + Sync>(
     file: &crate::container::File<'a>,
     object_start: usize,
     layout: super::TileLayout,
-    integrity: super::ObjectIntegrity,
+    encoded_trailer_len: usize,
     storage: super::DirectoryPrefix<'a>,
     session: &DecodeSession<C>,
 ) -> Result<(&'a [u8], Option<Directory<'a>>), Error> {
@@ -269,11 +269,17 @@ pub(crate) fn read_directory<'a, C: Fn() -> bool + Sync>(
     let directory = index
         .map(|index| {
             let read = if placement == DirectoryPlacement::Front {
-                Directory::read_admitted
+                Directory::read_admitted_with_trailer_len
             } else {
-                Directory::read
+                Directory::read_with_trailer_len
             };
-            read(index, layout, integrity, objects.len() as u64, session)
+            read(
+                index,
+                layout,
+                encoded_trailer_len,
+                objects.len() as u64,
+                session,
+            )
         })
         .transpose()?;
     if file.data_open
@@ -342,7 +348,7 @@ impl<'a, 's, C: Fn() -> bool + Sync> NumericFile<'a, 's, C> {
             &file,
             object_start,
             decoder.layout(),
-            decoder.integrity(),
+            decoder.encoded_trailer_len(),
             storage,
             session,
         )?;
@@ -584,7 +590,8 @@ pub fn encode_numeric_checked(
         false,
     )?;
     let features = encoder.features();
-    let mut directory = super::DirectoryWriter::new(encoder.layout(), spatial.integrity);
+    let mut directory =
+        super::DirectoryWriter::with_trailer_len(encoder.layout(), encoder.encoded_trailer_len());
     let mut entries = Vec::new();
     let mut publish = |encoder: &mut super::NumericGroupEncoder,
                        entry: super::LocatedEntry|

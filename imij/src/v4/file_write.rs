@@ -154,7 +154,8 @@ impl<W: Write, S: Read + Write + Seek> NumericFileEncoder<W, S> {
         if initial > max_output_bytes {
             return Err(Error::TooLarge.into());
         }
-        let directory = DirectoryWriter::new(encoder.layout(), spatial.integrity);
+        let directory =
+            DirectoryWriter::with_trailer_len(encoder.layout(), encoder.encoded_trailer_len());
         let result = Self {
             encoder,
             directory,

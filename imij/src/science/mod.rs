@@ -723,11 +723,12 @@ impl ScienceRecords {
             out.push((CORD, b));
         }
         for s in &self.structured {
-            let version = if s.instance_key.is_some() { 2 } else { VERSION };
-            let mut b = alloc::vec![version, format_byte(s.format)];
+            let mut b = alloc::vec![VERSION, format_byte(s.format)];
             put_str(&mut b, &s.schema);
             if let Some(key) = &s.instance_key {
                 put_str(&mut b, key);
+            } else {
+                b.push(0);
             }
             b.extend_from_slice(&crate::metadata_pack::pack(&s.data)?);
             out.push((SMDT, b));

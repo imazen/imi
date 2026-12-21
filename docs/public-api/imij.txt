@@ -1086,6 +1086,7 @@ pub fn imij::stream_encode::encode_forward_rows_indexed<R: alloc::io::read::Read
 pub mod imij::v4
 pub enum imij::v4::CheckScope
 pub imij::v4::CheckScope::EncodedObject = 2
+pub imij::v4::CheckScope::EncodedTile = 3
 pub imij::v4::CheckScope::GroupPixels = 0
 pub imij::v4::CheckScope::TilePixels = 1
 #[non_exhaustive] pub enum imij::v4::CodingProfile
@@ -1172,10 +1173,6 @@ pub imij::v4::ObjectIntegrity::Objects
 pub imij::v4::ObjectIntegrity::ObjectsAndTiles
 impl imij::v4::ObjectIntegrity
 pub const fn imij::v4::ObjectIntegrity::trailer_len(self) -> usize
-pub const fn imij::v4::ObjectIntegrity::wire_value(self) -> u64
-impl core::convert::TryFrom<u64> for imij::v4::ObjectIntegrity
-pub type imij::v4::ObjectIntegrity::Error = imij::Error
-pub fn imij::v4::ObjectIntegrity::try_from(u64) -> core::result::Result<Self, Self::Error>
 pub enum imij::v4::TileEvent<'a>
 pub imij::v4::TileEvent::Begin
 pub imij::v4::TileEvent::Begin::exact_plan: &'a [u8]
@@ -1222,6 +1219,7 @@ pub imij::v4::CheckDescriptor::parameters: &'a [u8]
 pub imij::v4::CheckDescriptor::result_bytes: usize
 pub imij::v4::CheckDescriptor::suite_id: u64
 impl imij::v4::CheckDescriptor<'_>
+pub const fn imij::v4::CheckDescriptor<'_>::from_hash(imij::hash::HashAlgorithm) -> Self
 pub fn imij::v4::CheckDescriptor<'_>::verify_bytes(self, &[u8], &[u8]) -> core::result::Result<(), imij::Error>
 pub fn imij::v4::CheckDescriptor<'_>::xxh3(imij::hash::HashAlgorithm) -> core::result::Result<Self, imij::Error>
 #[non_exhaustive] pub struct imij::v4::CheckLimits
@@ -1242,7 +1240,7 @@ pub imij::v4::CheckResult::bytes: &'a [u8]
 pub imij::v4::CheckResult::check: imij::v4::CheckDescriptor<'a>
 pub struct imij::v4::Checks<'a>
 impl<'a> imij::v4::Checks<'a>
-pub fn imij::v4::Checks<'a>::append(&mut alloc::vec::Vec<u8>, [&[imij::v4::CheckDescriptor<'_>]; 3], imij::v4::CheckLimits) -> core::result::Result<(), imij::Error>
+pub fn imij::v4::Checks<'a>::append(&mut alloc::vec::Vec<u8>, [&[imij::v4::CheckDescriptor<'_>]; 4], imij::v4::CheckLimits) -> core::result::Result<(), imij::Error>
 pub const fn imij::v4::Checks<'a>::list(self, imij::v4::CheckScope) -> imij::v4::CheckList<'a>
 pub fn imij::v4::Checks<'a>::read(&'a [u8], imij::v4::CheckLimits) -> core::result::Result<(Self, usize), imij::Error>
 pub struct imij::v4::ChecksummedNumericFileEncoder<W, I, C>
@@ -1356,7 +1354,6 @@ pub const fn imij::v4::LossySetup::coder(&self) -> imij::LossyEntropy
 pub fn imij::v4::LossySetup::dc_for_group(&self, u64) -> core::result::Result<(u64, imij::planes::Rect), imij::Error>
 pub fn imij::v4::LossySetup::group_rect(&self, u64) -> core::result::Result<imij::planes::Rect, imij::Error>
 pub fn imij::v4::LossySetup::info(&self) -> &imij::ImageInfo
-pub const fn imij::v4::LossySetup::integrity(&self) -> imij::v4::ObjectIntegrity
 pub const fn imij::v4::LossySetup::layout(&self) -> imij::v4::TileLayout
 pub fn imij::v4::LossySetup::numeric_geometry(&self, u64) -> core::option::Option<&imij::v4::NumericGeometry>
 pub fn imij::v4::LossySetup::read<C: core::ops::function::Fn() -> bool + core::marker::Sync>(imij::ImageInfo, imij::LossyColor, imij::Features, &[u8], &imij::decode_resources::DecodeSession<C>) -> core::result::Result<Self, imij::Error>
@@ -1404,7 +1401,6 @@ impl<'s, C: core::ops::function::Fn() -> bool + core::marker::Sync> imij::v4::Nu
 pub fn imij::v4::NumericGroupDecoder<'s, C>::at_tile(self, u64, u64, u64) -> core::result::Result<Self, imij::Error>
 pub fn imij::v4::NumericGroupDecoder<'s, C>::finish_structure(&self) -> core::result::Result<(), imij::Error>
 pub fn imij::v4::NumericGroupDecoder<'s, C>::info(&self) -> &imij::ImageInfo
-pub const fn imij::v4::NumericGroupDecoder<'s, C>::integrity(&self) -> imij::v4::ObjectIntegrity
 pub const fn imij::v4::NumericGroupDecoder<'s, C>::layout(&self) -> imij::v4::TileLayout
 pub fn imij::v4::NumericGroupDecoder<'s, C>::new(imij::ImageInfo, imij::Features, &[u8], imij::v4::TileLimits, &'s imij::decode_resources::DecodeSession<C>) -> core::result::Result<(Self, usize), imij::Error>
 pub fn imij::v4::NumericGroupDecoder<'s, C>::read<'a>(&mut self, &'a [u8]) -> core::result::Result<imij::v4::NumericEvent<'a>, imij::Error>
@@ -1469,7 +1465,7 @@ pub fn imij::v4::PixelChecks<'a>::results(&mut self) -> core::result::Result<all
 pub fn imij::v4::PixelChecks<'a>::rows(&mut self, imij::ImageRef<'_>) -> core::result::Result<(), imij::Error>
 pub fn imij::v4::PixelChecks<'a>::rows_checked(&mut self, imij::ImageRef<'_>, impl core::ops::function::FnMut() -> core::result::Result<(), imij::Error>) -> core::result::Result<(), imij::Error>
 pub fn imij::v4::PixelChecks<'a>::verify(&mut self, &[u8]) -> core::result::Result<imij::v4::CheckCoverage, imij::Error>
-pub struct imij::v4::SetupContext(_, _)
+pub struct imij::v4::SetupContext(_, _, _)
 impl imij::v4::SetupContext
 pub const fn imij::v4::SetupContext::as_bytes(&self) -> &[u8; 16]
 pub fn imij::v4::SetupContext::from_declaration(&[u8]) -> Self
@@ -1644,42 +1640,36 @@ pub imij::FastLzPreset::Heavy
 pub imij::FastLzPreset::Light
 pub imij::FastLzPreset::UltraFast
 #[non_exhaustive] pub enum imij::Feature
-pub imij::Feature::AdaptiveColor = 32
-pub imij::Feature::AdaptiveModels = 33
-pub imij::Feature::AlphaInterpretation = 20
-pub imij::Feature::Bilevel = 13
+pub imij::Feature::AdaptiveColor = 18
+pub imij::Feature::AdaptiveModels = 19
+pub imij::Feature::AlphaInterpretation = 12
+pub imij::Feature::Bilevel = 8
 pub imij::Feature::ExactBlocks = 1
-pub imij::Feature::FastLz = 36
+pub imij::Feature::FastLz = 22
 pub imij::Feature::FloatShift = 5
-pub imij::Feature::Lossy = 16
-pub imij::Feature::MixedPages = 6
-pub imij::Feature::ModelReferences = 30
+pub imij::Feature::Lossy = 10
 pub imij::Feature::NearLossless = 4
-pub imij::Feature::OffsetMap = 11
-pub imij::Feature::ParametricCicp = 37
-pub imij::Feature::PixelModels = 21
-pub imij::Feature::Planar = 38
-pub imij::Feature::QuickBitSmarts = 23
-pub imij::Feature::QuickPixels = 22
-pub imij::Feature::Samples32 = 15
+pub imij::Feature::OffsetMap = 6
+pub imij::Feature::ParametricCicp = 23
+pub imij::Feature::PixelModels = 13
+pub imij::Feature::Planar = 24
+pub imij::Feature::QuickBitSmarts = 15
+pub imij::Feature::QuickPixels = 14
+pub imij::Feature::Samples32 = 9
 pub imij::Feature::SeedBank1 = 0
-pub imij::Feature::SeedBankIds = 28
-pub imij::Feature::SequenceItems = 19
 pub imij::Feature::SignedSamples = 2
-pub imij::Feature::SmallTransforms = 17
-pub imij::Feature::Superblocks = 12
-pub imij::Feature::TemplatePalettes = 24
-pub imij::Feature::UnitOrdinals = 26
-pub imij::Feature::ValueTables = 25
+pub imij::Feature::SmallTransforms = 11
+pub imij::Feature::Superblocks = 7
+pub imij::Feature::TemplatePalettes = 16
+pub imij::Feature::ValueTables = 17
 pub imij::Feature::WideSamples = 3
-pub imij::Feature::ZstdDict = 35
-pub imij::Feature::ZstdGroups = 34
+pub imij::Feature::ZstdDict = 21
+pub imij::Feature::ZstdGroups = 20
 impl imij::Feature
 pub const fn imij::Feature::id(self) -> u8
 pub const fn imij::Feature::name(self) -> &'static str
 #[non_exhaustive] pub enum imij::FrameKind
 pub imij::FrameKind::Animation
-pub imij::FrameKind::MixedPages
 pub imij::FrameKind::Pages
 pub imij::FrameKind::Still
 #[non_exhaustive] pub enum imij::GainMapColor<'a>
@@ -1759,13 +1749,6 @@ pub const fn imij::planar::PlanarRole::wire_kind(self) -> u8
 pub imij::PlaneMode::Inter = 1
 pub imij::PlaneMode::Intra = 0
 pub imij::PlaneMode::Skip = 2
-#[non_exhaustive] pub enum imij::Profile
-pub imij::Profile::Bilevel = 5
-pub imij::Profile::Compact = 3
-pub imij::Profile::Extended = 1
-pub imij::Profile::Lossless = 0
-pub imij::Profile::Lossy = 2
-pub imij::Profile::Scientific = 4
 #[non_exhaustive] pub enum imij::QuickBitSmarts
 pub imij::QuickBitSmarts::Off
 pub imij::QuickBitSmarts::Packed
@@ -1977,8 +1960,7 @@ pub struct imij::FrameEncoder
 impl imij::FrameEncoder
 pub fn imij::FrameEncoder::animation(imij::ImageInfo, imij::Metadata, imij::FrameConfig) -> imij::FrameEncoder
 pub fn imij::FrameEncoder::finish(self) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
-pub fn imij::FrameEncoder::mixed_pages(imij::FrameConfig) -> imij::FrameEncoder
-pub fn imij::FrameEncoder::pages(imij::ImageInfo, imij::Metadata, imij::FrameConfig) -> imij::FrameEncoder
+pub fn imij::FrameEncoder::pages(imij::FrameConfig) -> imij::FrameEncoder
 pub fn imij::FrameEncoder::push_frame(&mut self, &[u8], usize, imij::FrameDuration) -> core::result::Result<(), imij::Error>
 pub fn imij::FrameEncoder::push_page(&mut self, &[u8], usize, &imij::ImageInfo) -> core::result::Result<(), imij::Error>
 pub fn imij::FrameEncoder::push_page_with(&mut self, &[u8], usize, &imij::ImageInfo, &imij::Metadata, &imij::ImiEncoderConfig) -> core::result::Result<(), imij::Error>
@@ -2034,7 +2016,6 @@ pub imij::Header::info: imij::ImageInfo
 pub imij::Header::lossy_color: core::option::Option<imij::LossyColor>
 pub imij::Header::orientation: u8
 pub imij::Header::planar: core::option::Option<imij::planar::PlanarInfo>
-pub imij::Header::profiles: alloc::vec::Vec<imij::ProfileVersion>
 pub imij::Header::resource_hint: core::option::Option<imij::ResourceHint>
 pub imij::Header::version: u8
 impl imij::Header
@@ -2458,12 +2439,6 @@ pub const fn imij::planar::PlaneSpec::with_coding(self, imij::Coding) -> Self
 pub const fn imij::planar::PlaneSpec::with_lossy_color(self, imij::LossyColor) -> Self
 pub fn imij::planar::PlaneSpec::with_significant_bits(self, u8) -> Self
 pub const fn imij::planar::PlaneSpec::with_subsampling(self, u8, u8) -> Self
-pub struct imij::ProfileVersion
-pub imij::ProfileVersion::major: u8
-pub imij::ProfileVersion::minor: u8
-pub imij::ProfileVersion::profile: imij::Profile
-impl imij::ProfileVersion
-pub fn imij::ProfileVersion::features(self) -> core::option::Option<imij::Features>
 pub struct imij::QYbrParams
 impl imij::QYbrParams
 pub const imij::QYbrParams::BT2020: Self
@@ -2556,5 +2531,4 @@ pub fn imij::probe(&[u8]) -> core::result::Result<(imij::ImageInfo, imij::Metada
 pub fn imij::probe_indexed_nested(&[u8], &imij::Header) -> core::result::Result<(imij::ImageInfo, imij::Metadata), imij::Error>
 pub fn imij::probe_indexed_nested_summary(&mut dyn imij::planes::ReadAt, u64, &[u8], &imij::Header, imij::IndexedMetadataQuery<'_>, imij::decode_resources::DecodePolicy) -> core::result::Result<imij::IndexedMetadataSummary, imij::Error>
 pub fn imij::supported_features() -> imij::Features
-pub fn imij::supported_profiles() -> &'static [imij::ProfileVersion]
 pub fn imij::validate_planar_subrect(&imij::planar::PlanarInfo, &imij::planar::PlanarInfo, u32, u32) -> core::result::Result<alloc::vec::Vec<(u32, u32, u32, u32)>, imij::Error>

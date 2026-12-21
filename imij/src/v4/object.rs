@@ -6,43 +6,25 @@ use crate::{ByteReader, Error, HashAlgorithm, Hasher, put_varint, varint_len};
 const WIDTH: usize = 16;
 const HASH_CHUNK: usize = 64 * 1024;
 
-/// Integrity mode selected once in the V4 setup.
+/// Convenience preset for V4 encoded integrity checks.
+///
+/// On the wire, every V4 integrity declaration uses the unified [`super::Checks`]
+/// suffix in setup (`EncodedObject` and `EncodedTile` scopes).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ObjectIntegrity {
     /// No local digest; structural checks still apply.
     #[default]
     None,
-    /// XXH3-128 trailer on each encoded object.
+    /// XXH3-128 trailer on each encoded object (`EncodedObject = [Xxh3_128]`).
     Objects,
-    /// Object trailers plus an aggregate digest at spatial tile close.
+    /// Object trailers plus an aggregate digest at spatial tile close
+    /// (`EncodedObject = [Xxh3_128]`, `EncodedTile = [Xxh3_128]`).
     ObjectsAndTiles,
 }
 
-impl TryFrom<u64> for ObjectIntegrity {
-    type Error = Error;
-
-    fn try_from(value: u64) -> Result<Self, Self::Error> {
-        match value {
-            0 => Ok(Self::None),
-            1 => Ok(Self::Objects),
-            2 => Ok(Self::ObjectsAndTiles),
-            _ => Err(Error::Unsupported("V4 object integrity mode")),
-        }
-    }
-}
-
 impl ObjectIntegrity {
-    /// Canonical unsigned-varint value in the setup.
-    pub const fn wire_value(self) -> u64 {
-        match self {
-            Self::None => 0,
-            Self::Objects => 1,
-            Self::ObjectsAndTiles => 2,
-        }
-    }
-
-    /// Local digest bytes appended to each object.
+    /// Local XXH3-128 digest bytes appended to each object by this preset.
     pub const fn trailer_len(self) -> usize {
         match self {
             Self::None => 0,
@@ -57,7 +39,11 @@ impl ObjectIntegrity {
 /// physical offsets and padding. The V4 setup serializer owns that declaration;
 /// callers must not substitute the entire relocatable file header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SetupContext([u8; WIDTH], #[cfg(feature = "blake3")] [u8; 32]);
+pub struct SetupContext(
+    [u8; WIDTH],
+    #[cfg(feature = "blake3")] [u8; 32],
+    #[cfg(feature = "sha2")] [u8; 32],
+);
 
 impl SetupContext {
     /// Hash an already admitted canonical declaration without allocating.
@@ -71,23 +57,42 @@ impl SetupContext {
         hash.update(fields);
         hash.update(setup);
         #[cfg(feature = "blake3")]
-        let strong = {
+        let strong_blake3 = {
             let mut hash = blake3::Hasher::new();
             hash.update(b"IMI/v4/setup-blake3\0");
             hash.update(fields);
             hash.update(setup);
             *hash.finalize().as_bytes()
         };
+        #[cfg(feature = "sha2")]
+        let strong_sha2 = {
+            use sha2::Digest as _;
+            let mut hash = sha2::Sha256::new();
+            hash.update(b"IMI/v4/setup-sha2\0");
+            hash.update(fields);
+            hash.update(setup);
+            let out: [u8; 32] = hash.finalize().into();
+            out
+        };
         Self(
             hash.finish().as_bytes().try_into().unwrap(),
             #[cfg(feature = "blake3")]
-            strong,
+            strong_blake3,
+            #[cfg(feature = "sha2")]
+            strong_sha2,
         )
     }
 
     pub(super) fn for_encoded_suite(&self, _suite_id: u64) -> &[u8] {
         #[cfg(feature = "blake3")]
-        if matches!(_suite_id, 2 | 5) {
+        if matches!(_suite_id, 2 | 5 | 6) {
+            return &self.1;
+        }
+        #[cfg(feature = "sha2")]
+        if matches!(_suite_id, 3 | 4) {
+            #[cfg(feature = "blake3")]
+            return &self.2;
+            #[cfg(not(feature = "blake3"))]
             return &self.1;
         }
         &self.0
@@ -138,16 +143,9 @@ impl SetupContext {
         &self.0
     }
 
-    pub(crate) fn object_hash(self) -> Hasher {
+    pub(crate) fn encoded_xxh3_128_hash(self) -> Hasher {
         let mut hash = Hasher::new(HashAlgorithm::Xxh3_128);
-        hash.update(b"IMI/v4/object\0");
-        hash.update(&self.0);
-        hash
-    }
-
-    pub(super) fn tile_hash(self) -> Hasher {
-        let mut hash = Hasher::new(HashAlgorithm::Xxh3_128);
-        hash.update(b"IMI/v4/tile\0");
+        hash.update(b"IMI/v4/encoded-check\0");
         hash.update(&self.0);
         hash
     }
@@ -167,13 +165,13 @@ impl DeferredDigest<'_> {
         &self,
         session: &DecodeSession<C>,
     ) -> Result<(), Error> {
-        let mut hash = self.context.object_hash();
+        let mut hash = self.context.encoded_xxh3_128_hash();
         for chunk in self.payload.chunks(HASH_CHUNK) {
             session.adapter_work(chunk.len() as u128)?;
             hash.update(chunk);
         }
         if hash.finish().as_bytes() != self.expected {
-            return Err(Error::Corrupt("V4 object checksum mismatch"));
+            return Err(Error::Corrupt("V4 encoded check mismatch"));
         }
         Ok(())
     }
@@ -199,7 +197,6 @@ pub struct Object<'a> {
 /// operation. This parser verifies framing/local integrity, not directory,
 /// model, tile or pixel validity. A later object need not have arrived yet.
 pub struct ObjectReader<'s, C> {
-    mode: ObjectIntegrity,
     context: SetupContext,
     session: &'s DecodeSession<C>,
     max_object_bytes: u64,
@@ -215,11 +212,10 @@ impl<'s, C: Fn() -> bool + Sync> ObjectReader<'s, C> {
         max_object_bytes: u64,
     ) -> Self {
         Self {
-            mode,
             context,
             session,
             max_object_bytes,
-            checks: None,
+            checks: super::OwnedChecks::from_integrity(mode),
         }
     }
 
@@ -273,29 +269,19 @@ impl<'s, C: Fn() -> bool + Sync> ObjectReader<'s, C> {
         }
         let length = usize::try_from(length).map_err(|_| Error::TooLarge)?;
         let total = usize::try_from(total).map_err(|_| Error::TooLarge)?;
-        let digest_bytes = self.mode.trailer_len();
-        if length < digest_bytes {
-            return Err(Error::Corrupt("short V4 integrity trailer"));
+        let encoded_check_bytes = self
+            .checks
+            .as_ref()
+            .map_or(0, |checks| checks.width(super::CheckScope::EncodedObject));
+        if length < encoded_check_bytes {
+            return Err(Error::Corrupt("short V4 encoded check results"));
         }
+        #[cfg(all(feature = "lab", feature = "std"))]
         let body_mark = r.mark();
         let body = r.bytes(length)?;
         #[cfg(all(feature = "lab", feature = "std"))]
         if crate::trace::on() {
-            trace_body(
-                self.checks.as_deref(),
-                kind,
-                length - digest_bytes,
-                body_mark,
-            );
-        }
-        if digest_bytes != 0 {
-            crate::trace::trace_enter_addr(
-                "digest",
-                "V4:6.1",
-                "XXH3-128 object digest",
-                body_mark.plus(length - digest_bytes),
-            );
-            crate::trace::exit_addr(r.mark());
+            trace_body(self.checks.as_deref(), kind, length, body_mark);
         }
         let unit = matches!(
             kind,
@@ -310,66 +296,50 @@ impl<'s, C: Fn() -> bool + Sync> ObjectReader<'s, C> {
         } else {
             self.session.v4_object(total, unit)?;
         }
-        let payload_end = total - digest_bytes;
-        let deferred_digest = if digest_bytes != 0 {
+        let checked_end = total - encoded_check_bytes;
+        let (integrity_verified, deferred_digest) = if let Some(checks) = &self.checks {
             if defer_unit_digest
-                && matches!(
-                    self.mode,
-                    ObjectIntegrity::Objects | ObjectIntegrity::ObjectsAndTiles
-                )
-                && self.checks.is_none()
                 && unit
+                && self
+                    .session
+                    .v4_pixel_checks(super::CheckScope::EncodedObject)
+                && checks.is_single_xxh3_128_encoded()
             {
-                Some(DeferredDigest {
-                    context: self.context,
-                    payload: &data[..payload_end],
-                    expected: &data[payload_end..total],
-                })
+                (
+                    false,
+                    Some(DeferredDigest {
+                        context: self.context,
+                        payload: &data[..checked_end],
+                        expected: &data[checked_end..total],
+                    }),
+                )
             } else {
-                let mut hash = self.context.object_hash();
-                for chunk in data[..payload_end].chunks(HASH_CHUNK) {
-                    self.session.adapter_work(chunk.len() as u128)?;
-                    hash.update(chunk);
-                }
-                if hash.finish().as_bytes() != &data[payload_end..total] {
-                    return Err(Error::Corrupt("V4 object checksum mismatch"));
-                }
-                None
+                let verified = checks.verify_encoded(
+                    &self.context,
+                    &[&data[..checked_end]],
+                    &data[checked_end..total],
+                    self.session,
+                )?;
+                (verified, None)
             }
         } else {
-            None
+            (false, None)
         };
         crate::trace::tnote!(
             "local integrity",
-            if digest_bytes == 0 {
+            if encoded_check_bytes == 0 {
                 alloc::string::String::from("not declared")
             } else {
-                alloc::string::String::from("XXH3-128 verified")
+                alloc::string::String::from("encoded checks verified")
             }
         );
         crate::trace::exit_addr(r.mark());
-        let encoded_check_bytes = self
-            .checks
-            .as_ref()
-            .map_or(0, |checks| checks.width(super::CheckScope::EncodedObject));
-        let checked_end = payload_end
-            .checked_sub(encoded_check_bytes)
-            .filter(|&end| end >= r.pos - length)
-            .ok_or(Error::Corrupt("short V4 encoded check results"))?;
-        if let Some(checks) = &self.checks {
-            checks.verify_encoded(
-                &self.context,
-                &[&data[..checked_end]],
-                &data[checked_end..payload_end],
-                self.session,
-            )?;
-        }
         Ok((
             Object {
                 kind,
-                body: &body[..length - digest_bytes - encoded_check_bytes],
+                body: &body[..length - encoded_check_bytes],
                 encoded_len: total,
-                integrity_verified: digest_bytes != 0 && deferred_digest.is_none(),
+                integrity_verified,
             },
             deferred_digest,
         ))
@@ -429,7 +399,7 @@ pub(crate) fn append_object_parts(
         out.extend_from_slice(part);
     }
     if mode.trailer_len() != 0 {
-        let mut hash = context.object_hash();
+        let mut hash = context.encoded_xxh3_128_hash();
         hash.update(&out[start..]);
         out.extend_from_slice(hash.finish().as_bytes());
     }
@@ -515,7 +485,7 @@ mod tests {
         let bytes = frame(ObjectIntegrity::Objects);
         let end = bytes.len() - WIDTH;
         let ctx = SetupContext::from_declaration(b"setup");
-        let mut expected = b"IMI/v4/object\0".to_vec();
+        let mut expected = b"IMI/v4/encoded-check\0".to_vec();
         expected.extend_from_slice(ctx.as_bytes());
         expected.extend_from_slice(&bytes[..end]);
         assert_eq!(
@@ -696,6 +666,5 @@ mod tests {
                 .read(&[1, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 1])
                 .is_err()
         );
-        assert!(ObjectIntegrity::try_from(3).is_err());
     }
 }

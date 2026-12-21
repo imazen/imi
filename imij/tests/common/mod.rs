@@ -13,7 +13,7 @@ pub mod matrix;
 use imij::decode_resources::{DecodePolicy, DecodeSession};
 use std::ops::Range;
 
-use imij::{ImageInfo, Limits, Profile, ProfileVersion};
+use imij::{ImageInfo, Limits};
 
 /// Deterministic xorshift64 (seed nonzero).
 pub struct Rng(pub u64);
@@ -63,72 +63,27 @@ pub fn with_anim(file: &[u8], anim: &[u8]) -> Vec<u8> {
     out
 }
 
-pub const SCIENTIFIC_0_1: ProfileVersion = ProfileVersion {
-    profile: Profile::Scientific,
-    major: 0,
-    minor: 1,
-};
-
-pub const SCIENTIFIC_0_2: ProfileVersion = ProfileVersion {
-    profile: Profile::Scientific,
-    major: 0,
-    minor: 2,
-};
-
 /// Feature ids (SPEC 0.1) as mask bits.
 pub mod feature {
-    pub const SEED_BANK_1: u64 = 1;
-    pub const SEED_BANK_IDS: u64 = 1 << 28;
-    pub const EXACT_BLOCKS: u64 = 1 << 1;
-    pub const SIGNED_SAMPLES: u64 = 1 << 2;
-    pub const WIDE_SAMPLES: u64 = 1 << 3;
-    pub const NEAR_LOSSLESS: u64 = 1 << 4;
-    pub const FLOAT_SHIFT: u64 = 1 << 5;
-    pub const MIXED_PAGES: u64 = 1 << 6;
-    pub const DEQUANT_PRESETS: u64 = 1 << 7;
-    pub const EXPLICIT_TABLES: u64 = 1 << 8;
-    pub const COLOR_TRANSFORM: u64 = 1 << 10;
-    pub const OFFSET_MAP: u64 = 1 << 11;
-    pub const SUPERBLOCKS: u64 = 1 << 12;
-    pub const BILEVEL: u64 = 1 << 13;
-    pub const CHANNEL_LAYOUTS: u64 = 1 << 14;
-    pub const SAMPLES_32: u64 = 1 << 15;
-    pub const LOSSY: u64 = 1 << 16;
-    pub const TEMPLATE_PALETTES: u64 = 1 << 24;
-    /// Assigned capability: named through the library's variant.
+    pub const SEED_BANK_1: u64 = 1 << imij::Feature::SeedBank1.id() as u32;
+    pub const EXACT_BLOCKS: u64 = 1 << imij::Feature::ExactBlocks.id() as u32;
+    pub const SIGNED_SAMPLES: u64 = 1 << imij::Feature::SignedSamples.id() as u32;
+    pub const WIDE_SAMPLES: u64 = 1 << imij::Feature::WideSamples.id() as u32;
+    pub const NEAR_LOSSLESS: u64 = 1 << imij::Feature::NearLossless.id() as u32;
+    pub const FLOAT_SHIFT: u64 = 1 << imij::Feature::FloatShift.id() as u32;
+    pub const OFFSET_MAP: u64 = 1 << imij::Feature::OffsetMap.id() as u32;
+    pub const SUPERBLOCKS: u64 = 1 << imij::Feature::Superblocks.id() as u32;
+    pub const BILEVEL: u64 = 1 << imij::Feature::Bilevel.id() as u32;
+    pub const SAMPLES_32: u64 = 1 << imij::Feature::Samples32.id() as u32;
+    pub const LOSSY: u64 = 1 << imij::Feature::Lossy.id() as u32;
+    pub const TEMPLATE_PALETTES: u64 = 1 << imij::Feature::TemplatePalettes.id() as u32;
     pub const SMALL_TRANSFORMS: u64 = 1 << imij::Feature::SmallTransforms.id() as u32;
 }
 
-/// The profile versions `file` lists beyond the ones its header implies
-/// (Lossless, Extended and Lossy 0.1), read through the public header.
-pub fn listed_profiles(file: &[u8]) -> Vec<ProfileVersion> {
-    let implied = |p: &ProfileVersion| {
-        (p.major, p.minor) == (0, 1)
-            && matches!(
-                p.profile,
-                Profile::Lossless | Profile::Extended | Profile::Lossy
-            )
-    };
-    imij::header(file)
-        .unwrap()
-        .profiles
-        .into_iter()
-        .filter(|p| !implied(p))
-        .collect()
-}
-
-/// [`listed_profiles`] without Lossless 0.3, which a file lists for the unit
-/// table its payload has when it has two or more units (SPEC 2.7).
-pub fn listed_beyond_table(file: &[u8]) -> Vec<ProfileVersion> {
-    let table = ProfileVersion {
-        profile: Profile::Lossless,
-        major: 0,
-        minor: 3,
-    };
-    listed_profiles(file)
-        .into_iter()
-        .filter(|p| *p != table)
-        .collect()
+/// Returns whether `file` declares any scientific feature (`NearLossless` or `FloatShift`).
+pub fn has_scientific_feature(file: &[u8]) -> bool {
+    let f = imij::header(file).unwrap().features;
+    f.contains(imij::Feature::NearLossless) || f.contains(imij::Feature::FloatShift)
 }
 
 /// Decodes `file` through every whole-image entry point: `decode`,
@@ -186,6 +141,18 @@ pub type V4NumericParts = (
     Vec<(u64, std::ops::Range<usize>)>,
 );
 
+fn split_default_v4_checks(setup: &[u8]) -> (usize, usize) {
+    const OBJECTS_AND_TILES: [u8; 9] = [12, 1, 1, 16, 0, 1, 1, 16, 0];
+    const OBJECTS: [u8; 5] = [4, 1, 1, 16, 0];
+    if setup.ends_with(&OBJECTS_AND_TILES) {
+        (9, 16)
+    } else if setup.ends_with(&OBJECTS) {
+        (5, 16)
+    } else {
+        (0, 0)
+    }
+}
+
 pub fn v4_numeric_parts(data_payload: &[u8]) -> V4NumericParts {
     let mut at = 0;
     let setup_len = read_varint(data_payload, &mut at) as usize;
@@ -193,15 +160,15 @@ pub fn v4_numeric_parts(data_payload: &[u8]) -> V4NumericParts {
     let _tile_cols = read_varint(data_payload, &mut at);
     let _tile_rows = read_varint(data_payload, &mut at);
     let _tile_order = read_varint(data_payload, &mut at);
-    let integrity = read_varint(data_payload, &mut at);
-    let head = at..setup_end;
+    let (checks_len, digest) = split_default_v4_checks(&data_payload[at..setup_end]);
+    let integrity = u64::from(digest != 0);
+    let head = at..(setup_end - checks_len);
     at = setup_end;
     let placement = read_varint(data_payload, &mut at);
     if placement == 2 {
         let reserved = read_varint(data_payload, &mut at) as usize;
         at += reserved;
     }
-    let digest = if integrity == 0 { 0 } else { 16 };
     let mut stripes = Vec::new();
     while at < data_payload.len() {
         let kind = read_varint(data_payload, &mut at);
@@ -224,7 +191,7 @@ pub fn v4_numeric_head(data_payload: &[u8]) -> &[u8] {
     &data_payload[head]
 }
 
-/// Rewrites a V4 numeric `DATA` payload with `ObjectIntegrity::None` (`integrity = 0`)
+/// Rewrites a V4 numeric `DATA` payload with `ObjectIntegrity::None`
 /// and `DirectoryPlacement::None` (`placement = 0`), preserving the exact lossless
 /// setup head and every `UNIT_STRIPE` payload so tests can mutate coded bytes and
 /// exercise entropy/predictor/decorrelation validation directly.
@@ -235,18 +202,17 @@ pub fn v4_strip_numeric_data_integrity(data_payload: &[u8]) -> Vec<u8> {
     let tile_cols = read_varint(data_payload, &mut at);
     let tile_rows = read_varint(data_payload, &mut at);
     let tile_order = read_varint(data_payload, &mut at);
-    let integrity = read_varint(data_payload, &mut at);
-    let head = &data_payload[at..setup_end];
+    let (checks_len, digest) = split_default_v4_checks(&data_payload[at..setup_end]);
+    let head = &data_payload[at..setup_end - checks_len];
     at = setup_end;
     let placement = read_varint(data_payload, &mut at);
     if placement == 2 {
         let reserved = read_varint(data_payload, &mut at) as usize;
         at += reserved;
     }
-    let digest = if integrity == 0 { 0 } else { 16 };
 
     let mut setup = Vec::new();
-    for v in [tile_cols, tile_rows, tile_order, 0] {
+    for v in [tile_cols, tile_rows, tile_order] {
         put_varint(&mut setup, v);
     }
     setup.extend_from_slice(head);
@@ -1395,7 +1361,7 @@ pub fn gray8_file(width: u32, height: u32, present: u64, models: &[u8], stripe: 
     put_varint(&mut header, height.into());
 
     let mut setup = Vec::new();
-    for v in [1u64, 1, 0, 0] {
+    for v in [1u64, 1, 0] {
         put_varint(&mut setup, v);
     }
     put_varint(&mut setup, present);

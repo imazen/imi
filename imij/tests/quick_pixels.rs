@@ -371,8 +371,7 @@ fn animation_crops_empty_frames_and_pages_keep_exact_canvas() {
             assert_eq!(d.pixel_checksum_status(), PixelChecksumStatus::Verified);
         }
         assert!(d.next_frame().unwrap().is_none());
-        let mut pages =
-            FrameEncoder::pages(info.clone(), Metadata::default(), FrameConfig::new(cfg));
+        let mut pages = FrameEncoder::pages(FrameConfig::new(cfg));
         for frame in &frames {
             pages.push_page(frame, info.row_bytes(), &info).unwrap();
         }

@@ -276,7 +276,7 @@ fn malformed_plane_set_records_are_corrupt_but_tiles_decode() {
         ([good.clone(), good.clone()].concat(), false),
         (good[..good.len() - 1].to_vec(), false),
         (vec![1, b'c', b'A', b'L', b'B', 0], false),
-        (entry(1, b"cALB", &[1, 1, 0x80, 0x02, 0]), false),
+        (entry(1, b"cALB", &[1, 1, 0x80, 0x10, 0]), false),
         (entry(0, b"cORD", &[1, 1, 0]), false),
         // A malformed default is corrupt even where the plane overrides it.
         ([entry(0, b"cALB", &[1, 2]), good.clone()].concat(), false),
