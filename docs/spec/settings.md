@@ -34,7 +34,7 @@ bit 2 floor:f32, bit 3 three channel multipliers:f32.
 Bit 4 (`1 << 4`) carries explicit `QYbr` parameters (`g1, g2, k0, k2, alpha`: five
 little-endian `f32`, 20 bytes) and is valid only for `coding == 2` (`QYbr`);
 when bit 4 is clear on `QYbr`, the default sRGB/BT.709 parameter set applies.
-Defaults, bounds, matrix code points and operation order follow [the quantization rules](transforms.md#28-lossy-quantization-and-matrix-1)
+Defaults, bounds, matrix code points and operation order follow [the quantization rules](transforms.md#28-lossy-quantization-and-matrices-0-and-1)
 and [LOSSY.md](../LOSSY.md). Higher presence bits (bit 5 and up) are Unsupported.
 Color scales are always derived from the color space and sample type. There is
 no setup extension-record blob, packed seed field, global restart field or
@@ -51,9 +51,9 @@ small-transform, entropy, and alpha pipeline; they differ only in the header
 | Domain | Linear-light cube-root opsin `(Y, X, B−Y)` | Quadratic CL opponent `(Y_cl, By, Rg)` |
 | Admitted samples | `U8`, `U16`, `U32`, `F16`, `F32` (full & custom sig-bits) | `U8`, `U16`, `U32` (full & custom sig-bits) |
 | Transfer requirement (integers) | Known CICP transfer (`tc` 1/4/5/6/8/13/14/15/16/18 or `ParametricCicp::Gamma`) | None (works on code values for any CICP / `UNSPECIFIED`) |
-| Default wire matrix (bit 0 clear) | `0` (jpegli XYB) | `1` (chroma-capped jpegli distance law) |
+| Default wire matrix (bit 0 clear) | `0` (jpegli XYB, half-strength distance law) | `1` (chroma-capped jpegli distance law) |
 | Default DC step codes (`dc / 64`) | `[48, 48, 48]` | `[32, 32, 32]` |
-| Default channel multipliers | `[1.0, 1.0, 1.4]` | `[1.0, 1.4, 1.4]` |
+| Default channel multipliers | `[1.0, 1.15, 1.6]` | `[1.0, 1.4, 1.4]` |
 | Fixed color scales (U8 / U16) | `[300, 2400, 300]` / same | `[1, 0.5389094, 0.5]` / `÷ 257` |
 | Quantizer bit 4 (`1 << 4`) | Reserved (must be 0) | Explicit 20 B `QYbrParams` (omitted when `SRGB`) |
 | Decoder transfer LUT RAM | `0 B` (`sRGB`/`Linear`), else `22.5 KiB` | `0 B` |

@@ -21,6 +21,7 @@ pub(crate) enum GroupWork<'a> {
     Numeric(NumericWork<'a>),
     Lossy(LossyWork<'a>),
 }
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum ImageEvent<'a> {
     Group(GroupWork<'a>),
     Tile(super::TilePixelCheck<'a>),

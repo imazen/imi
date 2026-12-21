@@ -2,55 +2,73 @@
 
 [Format guide](../../SPEC.md)
 
-### 2.8 Lossy quantization and Matrix 1
+### 2.8 Lossy quantization and matrices 0 and 1
 
 V4 lossy payload setup, settings inheritance, model definitions, and unit
 framing are specified in [SPEC_V4 §§2.2–6](settings.md#22-lossy-setup).
 The shared lossy semantics below apply to V4 lossy payloads:
 
 - **Entropy modes:** `0` = run-level, `1` = split-Huffman (other values are Unsupported).
-- **Base matrices:** `0` = jpegli XYB (XYB default), `1` = chroma-capped jpegli distance-dependent tables (QYbr default, §2.8.1 below). Other values are Unsupported.
+- **Base matrices:** `0` = jpegli XYB with half-strength nonlinear distance law (`XYB` default, §2.8.1 below), `1` = chroma-capped jpegli YCbCr with full nonlinear distance law (`QYbr` default, §2.8.1 below). Other values are Unsupported.
 - **DC value clamping:** a block's DC value (`u16 - 32768`, or `i32` for 32-bit DC) is clamped to `[-2^22, 2^22]` before dequantization in 8x8 and merged blocks alike.
 
-#### 2.8.1 Matrix 1: chroma-capped distance-dependent tables (`QYbr` default)
+#### 2.8.1 Matrix 0 and Matrix 1: deterministic distance-dependent tables
 
-Matrix id 1 (core, no extra feature bit) computes its base tables from the
-file's own `quant_scale`, following jpegli's nonlinear distance law
+Both normative matrices (`0` = `Xyb` default, `1` = `QYbr` default; core, no
+extra feature bit) compute their base tables from the file's own `quant_scale`
+using jpegli's nonlinear distance law
 ([jpegli](https://github.com/google/jpegli); the constants are jpegli's
-`kBaseQuantMatrixYCbCr` and `kFrequencyExponent`, the same values as
-zenjpeg's `BASE_QUANT_MATRIX_YCBCR` and `FREQUENCY_EXPONENT`), with chroma
-base entries (`c > 0`) capped at `7.0` (`0x40E00000`) before multiplying by
-`F`. Every implementation must produce the same f32 values; this section
-fixes the constants and the operation order.
+`kBaseQuantMatrixXYB`, `kBaseQuantMatrixYCbCr`, and `kFrequencyExponent`, the
+same values as zenjpeg's `BASE_QUANT_MATRIX_XYB`, `BASE_QUANT_MATRIX_YCBCR`,
+and `FREQUENCY_EXPONENT`). Every implementation must produce the same f32
+values; this section fixes the constants and the operation order.
 
 All arithmetic is IEEE: f32 operations and f64 operations each rounded to
 nearest, ties to even, one operation at a time in the order written (no
 fused multiply-add, no reassociation). `B_c[i]`, `F` and `e[i]` are the f32
 values nearest the decimals listed below (`F = 8.6983005` is `0x410B2C3D`,
-`e = 0.51` is `0x3F028F5C`). With `s` the file's `quant_scale` (f32), the
-channel's base table `t_c` (raster order) is:
+`e = 0.51` is `0x3F028F5C`). With `s` the file's `quant_scale` (f32), let
+`d = max(5 * s, 0.1)` (`f32` multiply; `0.1` is `0x3DCCCCCD`).
+
+For **Matrix 0 (`Xyb` default)**, each channel's `JPEGLI_XYB[c]` table is first
+anchored so `t_c[1] = first_ac` (`11.0` for `c == 0`, `18.0` for `c > 0`,
+`f = first_ac / JPEGLI_XYB[c][1]`), then reshaped with half-strength exponents
+(`half = true`, `E' = 0.5 + 0.5 * E`):
 
 ```
-d = max(5 * s, 0.1)                              f32 multiply; 0.1 is the f32 0x3DCCCCCD
+t_c[0] = JPEGLI_XYB[c][0] * f                    f32 multiply
+for i in 1..=63:
+  b = JPEGLI_XYB[c][i] * f                       f32 multiply
+  r = dts(d, i, true)                            f32 (below)
+  q = r / d                                      f32 divide (exactly 1 when d < 1.5)
+  t_c[i] = b * q                                 f32 multiply
+```
+
+For **Matrix 1 (`QYbr` default)**, chroma base entries (`c > 0`) are capped at
+`7.0` (`0x40E00000`) before multiplying by `F`, then reshaped with full
+exponents (`half = false`, `E' = E`):
+
+```
 t_c[0] = 16 (Y) or 17 (Cb, Cr)                   Annex K's DC entry
 for i in 1..=63:
   v = B_c[i] if c == 0 else min(B_c[i], 7.0)     7.0 is 0x40E00000
   b = v * F                                      f32 multiply (0x42738d6b when capped)
-  r = dts(d, i)                                  f32 (below)
+  r = dts(d, i, false)                           f32 (below)
   q = r / d                                      f32 divide (exactly 1 when d < 1.5)
   t_c[i] = b * q                                 f32 multiply
 ```
 
 and the distance-to-scale `dts` of raster frequency `i` is, with `D` the
-f32 `d` and `E` the f32 `e[i]` both widened exactly to f64:
+f32 `d` and `E` the f32 `e[i]` both widened exactly to f64, and
+`E' = 0.5 + 0.5 * E` (f64) when `half` is true else `E`:
 
 ```
-dts(d, i) = d                                when D < 1.5
-          = f32(max(0.5 * D, P1 * P2))       otherwise, where
-            P1 = pow(1.5, 1 - E)             f64 (1 - E an f64 subtract)
-            P2 = pow(D, E)                   f64
-            0.5 * D and P1 * P2 are f64 multiplies, max an f64 max,
-            f32(x) the one rounding to f32
+dts(d, i, half) = d                                when D < 1.5
+                = f32(max(0.5 * D, P1 * P2))       otherwise, where
+                  P1 = pow(1.5, 1 - E')            f64 (1 - E' an f64 subtract)
+                  P2 = pow(D, E')                  f64
+                  0.5 * D and P1 * P2 are f64 multiplies, max an f64 max,
+                  f32(x) the one rounding to f32
 ```
 
 Grouping matters: `(b * r) / d` is a different f32 program and gives other
@@ -122,9 +140,28 @@ Exponents `e[]` (raster order):
 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00,
 ```
 
-Conformance vectors (the f32 bit patterns of `t_c[i]` and of `step[2][63]`
-with `QYbr` default `mul = [1.0, 1.4, 1.4]`, `floor = 1`, `dc = [32, 32, 32]`;
-`0x41800000` is 16.0, `0x41880000` is 17.0):
+Conformance vectors — **Matrix 0** (the f32 bit patterns of `t_c[i]` and of
+`step[2][63]` with `Xyb` default `mul = [1.0, 1.15, 1.6]`, `floor = 1`,
+`dc = [48, 48, 48]`):
+
+| scale (quality) | channel | `t[0]` | `t[1]` | `t[8]` | `t[63]` | `step[2][63]` |
+|---|---|---|---|---|---|---|
+| 0.2 (q90) | Y | 40b1c66f | 41300000 | 41300000 | 41bd15a8 | 42118bdc |
+| 0.2 (q90) | X | 40dbbd45 | 41900000 | 41900000 | 42112587 | |
+| 0.2 (q90) | B−Y | 40bcffb9 | 41900000 | 41900000 | 42e36a87 | |
+| 1.0 (q50) | Y | 40b1c66f | 41030a82 | 41030a82 | 41bd15a8 | 4335eed3 |
+| 1.0 (q50) | X | 40dbbd45 | 41566e4a | 41566e4a | 42112587 | |
+| 1.0 (q50) | B−Y | 40bcffb9 | 41566e4a | 41566e4a | 42e36a87 | |
+| 5.0 (q10) | Y | 40b1c66f | 40b0ae53 | 40b0ae53 | 41bd15a8 | 44636a87 |
+| 5.0 (q10) | X | 40dbbd45 | 41108ea1 | 41108ea1 | 42112587 | |
+| 5.0 (q10) | B−Y | 40bcffb9 | 41108ea1 | 41108ea1 | 42e36a87 | |
+
+`imij/src/lossy/tests.rs::matrix_0_follows_the_scale_and_matches_base_steps`
+and `matrix_0_conformance_vectors` pin these values.
+
+Conformance vectors — **Matrix 1** (the f32 bit patterns of `t_c[i]` and of
+`step[2][63]` with `QYbr` default `mul = [1.0, 1.4, 1.4]`, `floor = 1`,
+`dc = [32, 32, 32]`; `0x41800000` is 16.0, `0x41880000` is 17.0):
 
 | scale (quality) | channel | `t[0]` | `t[1]` | `t[8]` | `t[63]` | `step[2][63]` |
 |---|---|---|---|---|---|---|

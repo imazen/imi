@@ -652,10 +652,15 @@ rejects the file at the header with `Unsupported`.
   at 7.0 before multiplying by 8.6983005 (SPEC 2.8.2): it removes jpegli's
   4:2:0 bottom-right chroma cliffs (`63..115`) and brings `By` AC steps in
   line with `Rg`, staying inside the 65536 bound down to q1, and ships as
-  the `QYbr` default. XYB keeps matrix 2. Lab builds also carry study probes
-  7-10, matrix-5 variants the tablemath study measured and rejected; a
-  default build rejects those ids as unknown. The table math, the measured
-  TRAIN statistics and the ranked follow-up proposals are
+  the `QYbr` default (compacted to Matrix `1` on the pre-freeze V4 wire).
+  Matrix `0` (`XYB` default) applies the same deterministic `jpegli` frequency
+  exponents at half strength (`e' = 0.5 + 0.5 * e`) over `JPEGLI_XYB` with
+  default multipliers `[1.0, 1.15, 1.6]`, improving frozen `imazen-26` TEST
+  5-metric BD-rate by `-1.74%` SH / `-1.65%` RL / `-0.94%` e9.0 trellis with
+  tighter worst-case Butteraugli max (`docs/METRIC_DECISIONS.md`). Lab builds
+  also carry study probes 7-10, matrix-5 variants the tablemath study measured
+  and rejected; a default build rejects those ids as unknown. The table math,
+  the measured TRAIN statistics and the ranked follow-up proposals are
   [QUANT_TABLES.md](archive/QUANT_TABLES.md).
 * **Explicit tables** (id 63, record 13): a header byte (bits 0-1 share mode:
   0 three tables, 1 channel 2 shares channel 1's, 2 one table; bits 2-4

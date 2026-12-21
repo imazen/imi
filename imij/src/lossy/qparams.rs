@@ -1,12 +1,14 @@
 //! Base quantization matrices and header quantization parameters (`QParams`).
 //!
-//! Two normative matrices exist on the V4 wire:
+//! Two normative matrices exist on the V4 wire, both sharing jpegli's
+//! deterministic nonlinear distance law (`JPEGLI_FREQUENCY_EXPONENT` at
+//! `d = max(5 * scale, 0.1)`):
 //! - Matrix `0` (XYB default): jpegli's XYB shapes anchored at `[11, 18, 18]`
-//!   first AC entry.
+//!   first AC entry, reshaped with half-strength frequency exponents
+//!   `e' = 0.5 + 0.5 * e`.
 //! - Matrix `1` (QYbr default): jpegli's YCbCr shapes with chroma base entries
-//!   capped at `7.0`, scaled by `JPEGLI_YCBCR_FACTOR`, and reshaped by
-//!   jpegli's nonlinear distance law at `d = max(5 * scale, 0.1)`, with DC
-//!   `[16, 17, 17]`.
+//!   capped at `7.0`, scaled by `JPEGLI_YCBCR_FACTOR`, reshaped with full
+//!   frequency exponents `e`, and DC `[16, 17, 17]`.
 
 use super::{LossyColor, transfer};
 #[cfg(feature = "encode")]
@@ -101,13 +103,18 @@ const JPEGLI_FREQUENCY_EXPONENT: [f32; 64] = [
 
 /// jpegli's nonlinear distance-to-scale at raster index `i`, computed with the
 /// deterministic `transfer` ln/exp so every decoder tier and platform agrees.
-pub(crate) fn jpegli_distance_to_scale(distance: f32, i: usize) -> f32 {
+///
+/// `half_exp = true` uses half-strength exponents `e' = 0.5 + 0.5 * e`
+/// (Matrix `0`, XYB default); `half_exp = false` uses full exponents `e`
+/// (Matrix `1`, QYbr default).
+pub(crate) fn jpegli_distance_to_scale(distance: f32, i: usize, half_exp: bool) -> f32 {
     const DIST_THRESHOLD: f64 = 1.5;
     let d = distance as f64;
     if d < DIST_THRESHOLD {
         return distance;
     }
-    let e = JPEGLI_FREQUENCY_EXPONENT[i] as f64;
+    let raw_e = JPEGLI_FREQUENCY_EXPONENT[i] as f64;
+    let e = if half_exp { 0.5 + 0.5 * raw_e } else { raw_e };
     (0.5 * d).max(transfer::pow(DIST_THRESHOLD, 1.0 - e) * transfer::pow(d, e)) as f32
 }
 
@@ -159,26 +166,32 @@ impl QParams {
 
     /// Base table of channel `c`:
     /// - `0` (XYB default): jpegli XYB shapes; each channel's first AC entry
-    ///   anchored at `[11.0, 18.0, 18.0][c]`.
+    ///   anchored at `[11.0, 18.0, 18.0][c]`, reshaped by the half-strength
+    ///   nonlinear distance law (`e' = 0.5 + 0.5 * e`) at `d = max(5 * scale, 0.1)`.
     /// - `1` (QYbr default): jpegli YCbCr shapes with chroma base entries
-    ///   capped at `7.0`, times `JPEGLI_YCBCR_FACTOR`, reshaped by the
+    ///   capped at `7.0`, times `JPEGLI_YCBCR_FACTOR`, reshaped by the full
     ///   nonlinear distance law at `d = max(5 * scale, 0.1)`, DC `[16, 17, 17]`.
+    #[cfg(any(test, feature = "lab"))]
     pub(in crate::lossy) fn base(&self, c: usize) -> [f32; 64] {
+        let d = (5.0 * self.scale).max(0.1);
         match self.matrix {
             0 => {
                 let first_ac = if c == 0 { 11.0f32 } else { 18.0f32 };
                 let f = first_ac / JPEGLI_XYB[c][1];
-                JPEGLI_XYB[c].map(|v| v * f)
+                let mut t = JPEGLI_XYB[c].map(|v| v * f);
+                for (i, v) in t.iter_mut().enumerate().skip(1) {
+                    *v *= jpegli_distance_to_scale(d, i, true) / d;
+                }
+                t
             }
             _ => {
-                let d = (5.0 * self.scale).max(0.1);
                 let mut t = JPEGLI_YCBCR[c].map(|v| {
                     let capped = if c > 0 { v.min(7.0) } else { v };
                     capped * JPEGLI_YCBCR_FACTOR
                 });
                 t[0] = if c == 0 { 16.0 } else { 17.0 };
                 for (i, v) in t.iter_mut().enumerate().skip(1) {
-                    *v *= jpegli_distance_to_scale(d, i) / d;
+                    *v *= jpegli_distance_to_scale(d, i, false) / d;
                 }
                 t
             }
@@ -187,29 +200,41 @@ impl QParams {
 
     /// Step table before the DC multipliers, `[channel][raster position]`.
     pub(in crate::lossy) fn base_steps(&self) -> [[f32; 64]; 3] {
-        if self.matrix == 1 {
-            // Compute each of the 11 distinct frequency exponents once.
-            let d = (5.0 * self.scale).max(0.1);
-            let mut ratios = [1.0f32; 64];
-            if (d as f64) >= 1.5 {
-                let mut seen = [(0u32, 0.0f32); 16];
-                let mut n_seen = 0usize;
+        // Both Matrix 0 (half-strength exponents) and Matrix 1 (full exponents)
+        // share the same 11 distinct frequency exponents, computed once per header.
+        let half_exp = self.matrix == 0;
+        let d = (5.0 * self.scale).max(0.1);
+        let mut ratios = [1.0f32; 64];
+        if (d as f64) >= 1.5 {
+            let mut seen = [(0u32, 0.0f32); 16];
+            let mut n_seen = 0usize;
+            for i in 1..64 {
+                let ebits = JPEGLI_FREQUENCY_EXPONENT[i].to_bits();
+                let r = if let Some(&(_, cached)) =
+                    seen[..n_seen].iter().find(|&&(eb, _)| eb == ebits)
+                {
+                    cached
+                } else {
+                    let v = jpegli_distance_to_scale(d, i, half_exp) / d;
+                    seen[n_seen] = (ebits, v);
+                    n_seen += 1;
+                    v
+                };
+                ratios[i] = r;
+            }
+        }
+        let mut s = [[0.0f32; 64]; 3];
+        if self.matrix == 0 {
+            for (c, sc) in s.iter_mut().enumerate() {
+                let first_ac = if c == 0 { 11.0f32 } else { 18.0f32 };
+                let f = first_ac / JPEGLI_XYB[c][1];
+                sc[0] = ((JPEGLI_XYB[c][0] * f) * self.scale).max(self.floor) * self.mul[c];
                 for i in 1..64 {
-                    let ebits = JPEGLI_FREQUENCY_EXPONENT[i].to_bits();
-                    let r = if let Some(&(_, cached)) =
-                        seen[..n_seen].iter().find(|&&(eb, _)| eb == ebits)
-                    {
-                        cached
-                    } else {
-                        let v = jpegli_distance_to_scale(d, i) / d;
-                        seen[n_seen] = (ebits, v);
-                        n_seen += 1;
-                        v
-                    };
-                    ratios[i] = r;
+                    let b = (JPEGLI_XYB[c][i] * f) * ratios[i];
+                    sc[i] = (b * self.scale).max(self.floor) * self.mul[c];
                 }
             }
-            let mut s = [[0.0f32; 64]; 3];
+        } else {
             for (c, sc) in s.iter_mut().enumerate() {
                 let dc_ak = if c == 0 { 16.0f32 } else { 17.0f32 };
                 sc[0] = (dc_ak * self.scale).max(self.floor) * self.mul[c];
@@ -219,14 +244,6 @@ impl QParams {
                     let b = (capped * JPEGLI_YCBCR_FACTOR) * ratios[i];
                     sc[i] = (b * self.scale).max(self.floor) * self.mul[c];
                 }
-            }
-            return s;
-        }
-        let mut s = [[0.0f32; 64]; 3];
-        for (c, sc) in s.iter_mut().enumerate() {
-            let base = self.base(c);
-            for i in 0..64 {
-                sc[i] = (base[i] * self.scale).max(self.floor) * self.mul[c];
             }
         }
         s
