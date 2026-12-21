@@ -653,7 +653,7 @@ fn strided_animation_matches_packed_bit_for_bit_across_coders() {
         (
             Channels::Rgba,
             SampleType::U8,
-            imij::ImiEncoderConfig::quick(),
+            imij::ImiEncoderConfig::lossless(),
         ),
         (
             Channels::Rgb,
@@ -724,7 +724,7 @@ fn full_canvas_non_reference_coders_emit_keyframes_while_subrects_stay_inter() {
     for (ch, coding) in [
         (Channels::Rgba, imij::ImiEncoderConfig::lossy(80.0)),
         (Channels::Gray, imij::ImiEncoderConfig::lossy(80.0)),
-        (Channels::Rgba, imij::ImiEncoderConfig::quick()),
+        (Channels::Rgba, imij::ImiEncoderConfig::lossless()),
     ] {
         let info = ImageInfo::new(w, h, ch, SampleType::U8);
         let rb = info.row_bytes();

@@ -107,8 +107,6 @@ impl EncodeArgs {
         let mut decode_speed = None;
         let mut seen_lossless = false;
         let mut seen_lossy = false;
-        let mut seen_quick = false;
-        let mut quick_bits = imij::QuickBitSmarts::Off;
 
         let mut it = argv.iter();
         macro_rules! val {
@@ -181,17 +179,6 @@ impl EncodeArgs {
                             None => true,
                         },
                     });
-                }
-                "--quick-bits" => {
-                    quick_bits = match val!("--quick-bits") {
-                        "off" => imij::QuickBitSmarts::Off,
-                        "packed" => imij::QuickBitSmarts::Packed,
-                        "packets" => imij::QuickBitSmarts::Packets,
-                        _ => return Err("--quick-bits expects off, packed or packets".into()),
-                    };
-                }
-                "--quick" => {
-                    seen_quick = true;
                 }
                 "--lossless" => {
                     if seen_lossy {
@@ -395,31 +382,18 @@ impl EncodeArgs {
             }
         }
 
-        if seen_quick && (seen_lossless || seen_lossy) {
-            return Err("--quick, --lossless and --lossy are exclusive".into());
-        }
-        if !seen_quick && quick_bits != imij::QuickBitSmarts::Off {
-            return Err("--quick-bits requires --quick".into());
-        }
-        let mut mode = if seen_quick {
-            ImiEncoderConfig::quick()
-                .with_quick(quick_bits)
-                .tune_lossless(|t| t.set_stripe_rows(Some(ll.stripe_rows().unwrap_or(64))))
-                .with_column_groups(column_groups.flatten().unwrap_or(0))
-        } else {
-            match (seen_lossless, seen_lossy) {
-                (true, false) => ImiEncoderConfig::lossless()
-                    .with_decode_speed(decode_speed)
-                    .with_lossless_tuning(ll),
-                (false, true) => ImiEncoderConfig::lossy(quality.unwrap_or(90.0))
-                    .with_decode_speed(decode_speed)
-                    .with_lossy_tuning(ly),
-                _ => {
-                    return Err("encode needs exactly one of --quick, --lossless or --lossy".into());
-                }
+        let mut mode = match (seen_lossless, seen_lossy) {
+            (true, false) => ImiEncoderConfig::lossless()
+                .with_decode_speed(decode_speed)
+                .with_lossless_tuning(ll),
+            (false, true) => ImiEncoderConfig::lossy(quality.unwrap_or(90.0))
+                .with_decode_speed(decode_speed)
+                .with_lossy_tuning(ly),
+            _ => {
+                return Err("encode needs exactly one of --lossless or --lossy".into());
             }
-            .with_column_groups(column_groups.flatten())
-        };
+        }
+        .with_column_groups(column_groups.flatten());
         if let Some(e) = effort {
             mode = mode.with_effort(e);
         }
@@ -438,29 +412,8 @@ impl EncodeArgs {
 }
 
 #[cfg(test)]
-mod quick_bits_tests {
+mod cli_arg_tests {
     use super::*;
-    #[test]
-    fn policies_parse_and_invalid_combinations_fail() {
-        let parse = |args: &[&str]| {
-            EncodeArgs::parse(&args.iter().map(|v| v.to_string()).collect::<Vec<_>>())
-        };
-        for (name, expected) in [
-            ("off", imij::QuickBitSmarts::Off),
-            ("packed", imij::QuickBitSmarts::Packed),
-            ("packets", imij::QuickBitSmarts::Packets),
-        ] {
-            let parsed = parse(&["--quick", "--quick-bits", name]).unwrap();
-            assert!(matches!(parsed.mode.coder(), imij::Coder::Quick(b) if b == expected));
-        }
-        for args in [
-            &["--lossless", "--quick-bits", "packed"][..],
-            &["--quick", "--quick-bits", "unknown"],
-            &["--quick", "--quick-bits"],
-        ] {
-            assert!(parse(args).is_err());
-        }
-    }
 
     #[test]
     fn v4_lossless_and_lossy_flags_parse_and_reject_invalid() {

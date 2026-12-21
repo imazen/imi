@@ -143,7 +143,7 @@ fn sparse_checksum_pieces_cover_used_metadata_and_tile_without_refetching_it() {
         for mode in [ObjectIntegrity::None, ObjectIntegrity::ObjectsAndTiles] {
             let spatial = spatial(mode, TileOrder::Morton);
             let config = if quick {
-                ImiEncoderConfig::quick()
+                ImiEncoderConfig::lossless()
             } else {
                 ImiEncoderConfig::lossless()
             }

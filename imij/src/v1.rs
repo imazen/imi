@@ -35,19 +35,20 @@ use crate::tokens::TokenCfg;
 use crate::{ByteReader, Error, ImageInfo, Metadata, SampleType};
 
 /// Lossless head presence bits (SPEC 2).
-pub(crate) const H_PALETTE: u64 = 1;
-pub(crate) const H_QUICK: u64 = 1 << 3;
-pub(crate) const H_QUICK_BITS: u64 = 1 << 4;
-/// V4 lossless setup presence bits for Tier-1 lossless alternatives.
-pub(crate) const H_ZSTD_GROUPS: u64 = 1 << 5;
-pub(crate) const H_ZSTD_DICT: u64 = 1 << 6;
-pub(crate) const H_ADAPTIVE_MODELS: u64 = 1 << 7;
-pub(crate) const H_FAST_LZ: u64 = 1 << 8;
+pub(crate) const H_PALETTE: u64 = 1 << 0;
 pub(crate) const H_RECORDS: u64 = 1 << 1;
+/// V4 rANS-free byte-filter setup (requires `H_ZSTD_GROUPS` or `H_FAST_LZ`,
+/// `lanes = 1`, omits channel maps and rANS models).
+pub(crate) const H_NO_RANS: u64 = 1 << 2;
+/// V4 lossless setup presence bits for Tier-1 lossless alternatives.
+pub(crate) const H_ZSTD_GROUPS: u64 = 1 << 3;
+pub(crate) const H_ZSTD_DICT: u64 = 1 << 4;
+pub(crate) const H_ADAPTIVE_MODELS: u64 = 1 << 5;
+pub(crate) const H_FAST_LZ: u64 = 1 << 6;
 /// Lab builds only: the head names its standalone-seeds bank (a bank byte
-/// follows `present`). Conforming decoders find the bit undefined
+/// follows `present`). Conforming decoders find bit 7 undefined
 /// (`Unsupported`).
-pub(crate) const H_LAB_BANK: u64 = 1 << 2;
+pub(crate) const H_LAB_BANK: u64 = 1 << 7;
 /// Lossless head record ids (SPEC 2): the unit table hint and the
 /// near-lossless bounds.
 #[cfg(feature = "encode")]
@@ -88,14 +89,7 @@ pub(crate) fn head_features(info: &ImageInfo, head: &[u8]) -> crate::parse::head
         if present & H_FAST_LZ != 0 {
             tier1 = tier1.with(Feature::FastLz);
         }
-        if present & H_QUICK != 0 {
-            if tier1.is_empty() {
-                return Ok(crate::quick::features(if present & H_QUICK_BITS == 0 {
-                    crate::QuickBitSmarts::Off
-                } else {
-                    crate::QuickBitSmarts::Packed
-                }));
-            }
+        if present & H_NO_RANS != 0 {
             return Ok(tier1);
         }
         if present & H_LAB_BANK != 0 {
@@ -178,7 +172,7 @@ fn adaptive_select_prefix_len(info: &ImageInfo, head: &[u8]) -> usize {
     let walk = || -> Result<usize, Error> {
         let mut r = ByteReader::new(head);
         let present = r.varint()?;
-        if present & H_ADAPTIVE_MODELS == 0 || present & H_QUICK != 0 {
+        if present & H_ADAPTIVE_MODELS == 0 || present & H_NO_RANS != 0 {
             return Ok(0);
         }
         if present & H_LAB_BANK != 0 {
@@ -2816,8 +2810,7 @@ pub fn previews(data: &[u8]) -> Result<Vec<&[u8]>, Error> {
 // ---- decoding -------------------------------------------------------------------
 
 pub(crate) struct Parsed<'a> {
-    pub quick: bool,
-    pub quick_bits: bool,
+    pub no_rans: bool,
     pub zstd_groups: bool,
     pub fast_lz_groups: bool,
     pub zstd_shared: Option<alloc::sync::Arc<crate::v4::zstd_filter::SharedZstdContext>>,
@@ -3062,15 +3055,16 @@ macro_rules! parse_head_body {
         // A field this decoder does not know has no known length.
         let known = H_PALETTE
             | H_RECORDS
-            | H_QUICK
-            | H_QUICK_BITS
             | if cfg!(feature = "lab") { H_LAB_BANK } else { 0 }
-            | if $v4 { H_ADAPTIVE_MODELS | H_ZSTD_GROUPS | H_ZSTD_DICT | H_FAST_LZ } else { 0 };
+            | if $v4 {
+                H_NO_RANS | H_ADAPTIVE_MODELS | H_ZSTD_GROUPS | H_ZSTD_DICT | H_FAST_LZ
+            } else {
+                0
+            };
         if present & !known != 0 {
             return Err(Error::Unsupported("unknown lossless head field"));
         }
-        let quick = present & H_QUICK != 0;
-        let quick_bits = present & H_QUICK_BITS != 0;
+        let no_rans = present & H_NO_RANS != 0;
         let adaptive_flag = present & H_ADAPTIVE_MODELS != 0;
         let zstd_groups = present & H_ZSTD_GROUPS != 0;
         let zstd_dict = present & H_ZSTD_DICT != 0;
@@ -3082,9 +3076,9 @@ macro_rules! parse_head_body {
                     "V4 adaptive models without the feature adaptive_models",
                 ));
             }
-            if quick || quick_bits || nested || (present & H_LAB_BANK != 0) || bank.is_some() {
+            if no_rans || nested || (present & H_LAB_BANK != 0) || bank.is_some() {
                 return Err(Error::Corrupt(
-                    "V4 adaptive models require independent non-quick lossless setup",
+                    "V4 adaptive models require independent rANS lossless setup",
                 ));
             }
         }
@@ -3097,8 +3091,7 @@ macro_rules! parse_head_body {
         }
         if (zstd_dict && !zstd_groups)
             || (zstd_groups
-                && (quick_bits
-                    || nested
+                && (nested
                     || !crate::v4::zstd_filter::supports_filter_format(info.channels, info.sample)))
         {
             return Err(Error::Corrupt("V4 Zstd groups need an independent numeric model"));
@@ -3107,29 +3100,17 @@ macro_rules! parse_head_body {
             return Err(Error::Corrupt("V4 fast-LZ groups without the feature fast_lz"));
         }
         if fast_lz_groups
-            && (quick_bits
-                || nested
-                || !crate::v4::fast_lz::supports_format(info.channels, info.sample))
+            && (nested || !crate::v4::fast_lz::supports_format(info.channels, info.sample))
         {
             return Err(Error::Corrupt("V4 fast-LZ groups need an independent numeric model"));
         }
-        if quick_bits && !quick {
-            return Err(Error::Corrupt("quick bit smarts without quick pixels"));
-        }
-        if quick_bits && !declared.allows(Feature::QuickBitSmarts) {
-            return Err(Error::Corrupt("quick bit smarts without feature"));
-        }
-        if quick
-            && !zstd_groups
-            && !fast_lz_groups
-            && !declared.allows(Feature::QuickPixels)
-        {
+        if no_rans && (!zstd_groups && !fast_lz_groups) {
             return Err(Error::Corrupt(
-                "quick pixels without the feature quick_pixels",
+                "H_NO_RANS requires Zstd or fast-LZ groups",
             ));
         }
-        if quick && (present & (H_PALETTE | H_LAB_BANK) != 0 || bank.is_some()) {
-            return Err(Error::Corrupt("quick pixels with palette or seed bank"));
+        if no_rans && (nested || present & (H_PALETTE | H_LAB_BANK) != 0 || bank.is_some()) {
+            return Err(Error::Corrupt("H_NO_RANS with incompatible head fields"));
         }
         let has_pal = present & H_PALETTE != 0;
         // Lab: the experimental standalone-seeds format names its bank (a
@@ -3149,7 +3130,7 @@ macro_rules! parse_head_body {
                 "{v} interleaved rANS lanes: each group splits into {v} column bands decoded in lockstep"
             )
         }) as usize;
-        if !(1..=NL).contains(&lanes) || (quick && lanes != 1) {
+        if !(1..=NL).contains(&lanes) || (no_rans && lanes != 1) {
             return Err(Error::Corrupt("bad lane count"));
         }
         let hs = tfd!("stripe height", r, head_io!($mode, r.var_usize()), |v: &usize| {
@@ -3184,7 +3165,7 @@ macro_rules! parse_head_body {
         // Value tables by coded channel; allocated only when a map has one.
         let mut tables: Vec<Vec<u32>> = Vec::new();
         for cc in 0..nch * words {
-            if quick {
+            if no_rans {
                 maps.push(ChannelMap::identity(depth));
                 continue;
             }
@@ -3272,8 +3253,8 @@ macro_rules! parse_head_body {
             layout = layout.with_tables(tables);
         }
         let ns = layout.slot_channel.len();
-        if quick {
-            admission.quick(&info, hs, gcols, quick_bits)?;
+        if no_rans {
+            admission.no_rans(&info, hs, gcols)?;
         } else if adaptive_flag {
             let lut: u128 = layout
                 .maps
@@ -3290,8 +3271,8 @@ macro_rules! parse_head_body {
         } else {
             admission.lossless(&info, &layout, lanes, hs, gcols, has_pal)?;
         }
-        let skip_v3_main = quick || adaptive_flag;
-        let skip_v3_blob = quick || (adaptive_flag && !has_pal);
+        let skip_v3_main = no_rans || adaptive_flag;
+        let skip_v3_blob = no_rans || (adaptive_flag && !has_pal);
         let mlen = if skip_v3_blob {
             0
         } else {
@@ -3375,9 +3356,9 @@ macro_rules! parse_head_body {
                     if nested {
                         return Err(Error::Corrupt("template tables in a nested image head"));
                     }
-                    if quick {
+                    if no_rans {
                         return Err(Error::Corrupt(
-                            "quick pixels with transformed sample coding",
+                            "H_NO_RANS with transformed sample coding",
                         ));
                     }
                     admission.template(&info, &layout, lanes, hs, gcols, has_pal)?;
@@ -3390,9 +3371,9 @@ macro_rules! parse_head_body {
         }
         #[cfg(feature = "near-lossless")]
         if let Some(near) = near {
-            if quick {
+            if no_rans {
                 return Err(Error::Corrupt(
-                    "quick pixels with transformed sample coding",
+                    "H_NO_RANS with transformed sample coding",
                 ));
             }
             layout = layout.with_near(&near);
@@ -3467,8 +3448,7 @@ macro_rules! parse_head_body {
             None
         };
         Ok(Parsed {
-            quick,
-            quick_bits,
+            no_rans,
             zstd_groups,
             fast_lz_groups,
             zstd_shared,

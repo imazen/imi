@@ -190,7 +190,6 @@ pub use planar::{
 pub mod planes;
 mod predict;
 mod progress;
-mod quick;
 mod template;
 #[cfg(feature = "std")]
 mod traversal;
@@ -200,7 +199,6 @@ pub mod validation;
 pub(crate) use lossy::LossyConfig;
 #[cfg(all(test, feature = "encode"))]
 pub(crate) use lossy::encode_lossy;
-pub use quick::QuickBitSmarts;
 #[cfg(feature = "encode")]
 pub(crate) use v1::EncodeConfig;
 #[cfg(all(test, feature = "encode"))]

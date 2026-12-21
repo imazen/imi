@@ -300,7 +300,7 @@ fn bounded_groups_support_near_lossless_within_exact_bounds() {
             }
         }
     }
-    // Float samples and quick groups reject near-lossless cleanly.
+    // Float samples reject near-lossless cleanly.
     let f32_info = ImageInfo::new(8, 8, Channels::Gray, SampleType::F32);
     let near_cfg = imij::ImiEncoderConfig::lossless()
         .tune_lossless(|t| t.set_max_error([2; 4]))
@@ -308,14 +308,6 @@ fn bounded_groups_support_near_lossless_within_exact_bounds() {
     assert!(matches!(
         GroupEncodeSession::new(f32_info, &Metadata::default(), &near_cfg),
         Err(Error::InvalidInput(_))
-    ));
-    let u8_info = ImageInfo::new(8, 8, Channels::Gray, SampleType::U8);
-    let quick_near = imij::ImiEncoderConfig::quick()
-        .tune_lossless(|t| t.set_max_error([2; 4]))
-        .with_row_groups(imij::RowGroups::new(8, 8, 16 << 20));
-    assert!(matches!(
-        GroupEncodeSession::new(u8_info, &Metadata::default(), &quick_near),
-        Err(Error::Unsupported(_))
     ));
 }
 

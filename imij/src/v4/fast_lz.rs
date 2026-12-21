@@ -17,7 +17,7 @@ use super::{METHOD_MASK, MINLZ, MISA};
 #[cfg(feature = "encode")]
 use crate::adapt_color::DECOR_ADAPT_PIX;
 #[cfg(feature = "encode")]
-use crate::v1::{EncodeConfig, H_FAST_LZ, H_QUICK};
+use crate::v1::{EncodeConfig, H_FAST_LZ, H_NO_RANS};
 use crate::{Channels, Error, SampleType};
 #[cfg(feature = "encode")]
 use crate::{ImageInfo, ImageRef, Metadata, put_varint};
@@ -113,7 +113,8 @@ pub enum FastLzPreset {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum FastLzBackend {
-    /// Automatic backend selection: `misa77` for fast-encode / LZ-only tiers,
+    /// Automatic backend selection: MinLZ for `UltraFast`/`CompactFast`
+    /// (fastest encode), `misa77` for `Light`/`Heavy` (peak zero-alloc decode),
     /// and per-group smallest between `misa77` and MinLZ on `Compact`.
     #[default]
     Auto,
@@ -165,6 +166,11 @@ impl FastLzPreset {
 
     const fn minlz_adaptive(self) -> bool {
         matches!(self, Self::Heavy)
+    }
+
+    /// Whether `Auto` backend routes directly to MinLZ for peak encode speed.
+    const fn auto_prefers_minlz(self) -> bool {
+        matches!(self, Self::UltraFast | Self::CompactFast)
     }
 
     /// Whether `Auto` backend compares both `misa77` and MinLZ per group.
@@ -2708,6 +2714,7 @@ fn forward_selected_filter(
     trial: &mut Vec<u8>,
     winner: &mut Vec<u8>,
     probe_comp: Option<&mut misa77::Compressor>,
+    probe_minlz: Option<&mut super::minlz::encode::Encoder>,
     probe_buf: &mut Vec<u8>,
 ) -> Result<u8, Error> {
     let allow_zstd = mode != FilterSelectionMode::Single;
@@ -2734,6 +2741,7 @@ fn forward_selected_filter(
         let sample_pixels = &pixels[y0 * stride + x0 * bpp..];
         let stop = PulseStop(pulse);
         let mut probe_comp = probe_comp;
+        let mut probe_minlz = probe_minlz;
         let mut score_strip = |buf: &[u8]| -> Result<u64, Error> {
             if let Some(comp) = probe_comp.as_deref_mut() {
                 let bound = comp.bound(buf.len());
@@ -2752,6 +2760,24 @@ fn forward_selected_filter(
                         | misa77::CompressionError::InputTooLarge => Error::TooLarge,
                         _ => Error::InvalidInput("V4 fast-LZ strip probe failed"),
                     })? as u64)
+            } else if let Some(enc) = probe_minlz.as_deref_mut() {
+                let reserve =
+                    super::minlz::encode::encoded_reserve_len(buf.len()).ok_or(Error::TooLarge)?;
+                probe_buf.clear();
+                if probe_buf.capacity() < reserve {
+                    *probe_buf = Vec::new();
+                    probe_buf
+                        .try_reserve_exact(reserve)
+                        .map_err(|_| Error::TooLarge)?;
+                }
+                encode_minlz_block(
+                    enc,
+                    probe_buf,
+                    buf,
+                    super::minlz::encode::Level::SuperFast,
+                    pulse,
+                )?;
+                Ok(probe_buf.len() as u64)
             } else {
                 Ok(estimated_filter_cost(buf))
             }
@@ -3305,17 +3331,23 @@ fn compress_fast_lz_packet(
             compress_minlz_packet(filtered, filter, preset, minlz, minlz_simd, pulse, pkt)
         }
         FastLzBackend::Auto => {
-            let c = comp
-                .as_mut()
-                .ok_or(Error::InvalidInput("V4 fast-LZ codec selection"))?;
-            compress_misa_packet(c, filtered, filter, stop, pkt)?;
-            if preset.auto_compare_both() {
-                compress_minlz_packet(filtered, filter, preset, minlz, minlz_simd, pulse, alt_pkt)?;
-                if alt_pkt.len() < pkt.len() {
-                    core::mem::swap(pkt, alt_pkt);
+            if preset.auto_prefers_minlz() {
+                compress_minlz_packet(filtered, filter, preset, minlz, minlz_simd, pulse, pkt)
+            } else {
+                let c = comp
+                    .as_mut()
+                    .ok_or(Error::InvalidInput("V4 fast-LZ codec selection"))?;
+                compress_misa_packet(c, filtered, filter, stop, pkt)?;
+                if preset.auto_compare_both() {
+                    compress_minlz_packet(
+                        filtered, filter, preset, minlz, minlz_simd, pulse, alt_pkt,
+                    )?;
+                    if alt_pkt.len() < pkt.len() {
+                        core::mem::swap(pkt, alt_pkt);
+                    }
                 }
+                Ok(())
             }
-            Ok(())
         }
     }
 }
@@ -3412,8 +3444,12 @@ pub(crate) fn encode_direct_inter(
     let encoded_chunks = crate::par::par_map(jobs, threads, |_, slice| {
         let planar_filters = preset.planar_filters();
         let selection_mode = preset.filter_selection(filters);
-        let mut comp =
-            (backend != FastLzBackend::Minlz).then(|| misa77::Compressor::new().with_mode(mode));
+        let needs_misa = match backend {
+            FastLzBackend::Misa77 => true,
+            FastLzBackend::Minlz => false,
+            FastLzBackend::Auto => !preset.auto_prefers_minlz(),
+        };
+        let mut comp = needs_misa.then(|| misa77::Compressor::new().with_mode(mode));
         let mut screen_comp = (reference.is_some()
             && selection_mode == FilterSelectionMode::ExactSearch
             && comp.is_some())
@@ -3627,6 +3663,7 @@ pub(crate) fn encode_direct_inter(
                         &mut filter_trial,
                         &mut probe_buf,
                         Some(screen),
+                        None,
                         &mut inter_trial_pkt,
                     )?;
                     compress_misa_packet(
@@ -3784,6 +3821,7 @@ pub(crate) fn encode_direct_inter(
                     &mut filter_trial,
                     &mut filter_winner,
                     comp.as_mut(),
+                    Some(&mut minlz),
                     &mut probe_buf,
                 )?;
                 let mut pkt = Vec::new();
@@ -3988,7 +4026,7 @@ pub(crate) fn encode_direct_inter(
         nctx::build_nctx_head(info, stripe_rows, gcols, H_FAST_LZ)
     } else {
         let mut h = Vec::with_capacity(16);
-        put_varint(&mut h, H_QUICK | H_FAST_LZ);
+        put_varint(&mut h, H_NO_RANS | H_FAST_LZ);
         h.push(1);
         put_varint(&mut h, stripe_rows as u64);
         put_varint(&mut h, gcols as u64);
@@ -4134,6 +4172,7 @@ mod tests {
             &mut trial,
             &mut winner,
             None,
+            None,
             &mut probe_buf,
         )
         .unwrap();
@@ -4159,6 +4198,7 @@ mod tests {
             &mut trial,
             &mut winner,
             None,
+            None,
             &mut probe_buf,
         )
         .unwrap();
@@ -4176,6 +4216,7 @@ mod tests {
             &mut filtered,
             &mut trial,
             &mut winner,
+            None,
             None,
             &mut probe_buf,
         )
@@ -4235,6 +4276,7 @@ mod tests {
                 &mut filtered,
                 &mut trial,
                 &mut winner,
+                None,
                 None,
                 &mut probe_buf,
             )
@@ -4313,6 +4355,7 @@ mod tests {
             &mut trial,
             &mut winner,
             None,
+            None,
             &mut probe_buf,
         )
         .unwrap();
@@ -4339,6 +4382,7 @@ mod tests {
                 &mut trial,
                 &mut winner,
                 Some(&mut probe_comp),
+                None,
                 &mut probe_buf,
             )
             .unwrap();
@@ -4367,6 +4411,7 @@ mod tests {
                 &mut trial,
                 &mut winner,
                 Some(&mut probe_comp),
+                None,
                 &mut probe_buf,
             )
             .unwrap();
@@ -4388,6 +4433,7 @@ mod tests {
                 &mut trial,
                 &mut winner,
                 Some(&mut probe_comp),
+                None,
                 &mut probe_buf,
             )
             .unwrap();
@@ -4879,6 +4925,7 @@ mod tests {
             &mut trial,
             &mut winner,
             Some(&mut probe_comp),
+            None,
             &mut probe_buf,
         )
         .unwrap();
@@ -4951,6 +4998,7 @@ mod tests {
             &mut trial,
             &mut winner,
             Some(&mut probe_comp),
+            None,
             &mut probe_buf,
         )
         .unwrap();
@@ -5234,6 +5282,7 @@ mod tests {
                 &mut trial,
                 &mut winner,
                 Some(&mut probe_comp),
+                None,
                 &mut probe_buf,
             )
             .unwrap();

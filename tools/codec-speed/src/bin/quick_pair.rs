@@ -110,15 +110,15 @@ fn encode(codec: &str, raw: &[u8], stride: usize, s: Shape, rows: usize) -> Resu
     if codec.starts_with("imij") {
         let info = image_info(s);
         let rows = if rows == 0 { s.height } else { rows };
-        return if codec.starts_with("imij-quick") {
-            let bits = match codec {
-                "imij-quick" => imij::QuickBitSmarts::Off,
-                "imij-quick-packed" => imij::QuickBitSmarts::Packed,
-                "imij-quick-bits" => imij::QuickBitSmarts::Packets,
-                _ => return Err("quick codec".into()),
+        return if codec.starts_with("imij-quick") || codec.starts_with("imij-fastlz") {
+            let preset = match codec {
+                "imij-quick" | "imij-fastlz-uf" => imij::FastLzPreset::UltraFast,
+                "imij-quick-packed" | "imij-fastlz-cfast" => imij::FastLzPreset::CompactFast,
+                "imij-quick-bits" | "imij-fastlz-comp" => imij::FastLzPreset::Compact,
+                _ => return Err("fastlz codec".into()),
             };
-            imij::ImiEncoderConfig::quick()
-                .with_quick(bits)
+            imij::ImiEncoderConfig::lossless()
+                .tune_lossless(|t| t.set_fast_lz(Some(preset)))
                 .with_threads(rayon::current_num_threads())
                 .tune_lossless(|t| t.set_stripe_rows(Some(rows as u32)))
                 .encode_samples(

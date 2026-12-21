@@ -116,7 +116,7 @@ fn parse_legacy_head_models(
 ) -> (Layout, usize, usize, usize, Vec<Model>) {
     let mut r = ByteReader::new(head);
     let present = r.varint().unwrap();
-    assert_eq!(present & crate::v1::H_QUICK, 0);
+    assert_eq!(present & crate::v1::H_NO_RANS, 0);
     let lanes = r.u8().unwrap() as usize;
     let hs = r.var_usize().unwrap();
     let gcols = r.var_usize().unwrap();
@@ -2355,13 +2355,13 @@ fn cres_gating_unadmitted_profiles_inter_refusal_mixed_l8_l9_and_terminal_checks
         ));
     }
 
-    // 6. H_ADAPTIVE_MODELS + H_QUICK or in V3 header must fail closed;
+    // 6. H_ADAPTIVE_MODELS + H_NO_RANS or in V3 header must fail closed;
     //    opaque-alpha MapMode::Const + H_PALETTE/template special stripes under
     //    H_ADAPTIVE_MODELS must roundtrip cleanly and reject non-zero model_id on special stripes.
     {
         for (v4, present) in [
             (false, crate::v1::H_ADAPTIVE_MODELS),
-            (true, crate::v1::H_QUICK | crate::v1::H_ADAPTIVE_MODELS),
+            (true, crate::v1::H_NO_RANS | crate::v1::H_ADAPTIVE_MODELS),
         ] {
             let mut head = Vec::new();
             put_varint(&mut head, present);

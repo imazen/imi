@@ -655,17 +655,17 @@ fn unknown_v4_head_bits_and_missing_tier1_features_are_rejected() {
             crate::Feature::AdaptiveModels,
         ),
         (
-            crate::v1::H_QUICK | crate::v1::H_ZSTD_GROUPS,
+            crate::v1::H_NO_RANS | crate::v1::H_ZSTD_GROUPS,
             1,
             crate::Feature::ZstdGroups,
         ),
         (
-            crate::v1::H_QUICK | crate::v1::H_ZSTD_GROUPS | crate::v1::H_ZSTD_DICT,
+            crate::v1::H_NO_RANS | crate::v1::H_ZSTD_GROUPS | crate::v1::H_ZSTD_DICT,
             1,
             crate::Feature::ZstdDict,
         ),
         (
-            crate::v1::H_QUICK | crate::v1::H_FAST_LZ,
+            crate::v1::H_NO_RANS | crate::v1::H_FAST_LZ,
             1,
             crate::Feature::FastLz,
         ),

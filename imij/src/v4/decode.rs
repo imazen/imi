@@ -1354,7 +1354,7 @@ mod tests {
         let pixels: Vec<u8> = (0..info.checked_buffer_len().unwrap())
             .map(|i| (i * 73) as u8)
             .collect();
-        let config = ImiEncoderConfig::quick()
+        let config = ImiEncoderConfig::lossless()
             .with_row_groups(crate::RowGroups::new(9, 7, 8 << 20))
             .with_checksum(true);
         let spatial = crate::v4::SpatialConfig {

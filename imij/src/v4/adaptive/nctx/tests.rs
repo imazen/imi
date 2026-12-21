@@ -539,7 +539,7 @@ fn group_bodies(file: &[u8]) -> Vec<&[u8]> {
 
 #[test]
 fn mixed_writer_keeps_the_smaller_body_in_each_group() {
-    use crate::v4::{FastLzPreset, GROUP_TAG_BASELINE, MISA};
+    use crate::v4::{FastLzPreset, GROUP_TAG_BASELINE, MINLZ};
 
     let (width, rows) = (128, 128);
     let stride = width * 3;
@@ -593,7 +593,7 @@ fn mixed_writer_keeps_the_smaller_body_in_each_group() {
         }
         tags.push(got[0] & 7);
     }
-    assert_eq!(tags, [MISA, GROUP_TAG_BASELINE]);
+    assert_eq!(tags, [MINLZ, GROUP_TAG_BASELINE]);
     let header = crate::v1::header(&mixed).unwrap();
     assert!(header.features.contains(crate::Feature::AdaptiveModels));
     assert!(header.features.contains(crate::Feature::FastLz));

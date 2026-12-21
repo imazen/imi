@@ -82,7 +82,7 @@ fn numeric_rows_restore_tile_order_and_preserve_all_native_bits() {
                 .collect();
             for quick in [false, true] {
                 let config = if quick {
-                    ImiEncoderConfig::quick()
+                    ImiEncoderConfig::lossless()
                 } else {
                     ImiEncoderConfig::lossless()
                 }
@@ -347,7 +347,7 @@ fn public_slice_stream_preserves_v4_rows_native_bits_and_checksum_completion() {
             .collect();
         for quick in [false, true] {
             let config = if quick {
-                ImiEncoderConfig::quick()
+                ImiEncoderConfig::lossless()
             } else {
                 ImiEncoderConfig::lossless()
             };

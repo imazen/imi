@@ -2,7 +2,7 @@ use super::*;
 use crate::ByteReader;
 #[cfg(any(feature = "lab", test))]
 use crate::v1::EncodeConfig;
-use crate::v1::{H_LAB_BANK, H_QUICK, H_ZSTD_DICT, H_ZSTD_GROUPS};
+use crate::v1::{H_LAB_BANK, H_NO_RANS, H_ZSTD_DICT, H_ZSTD_GROUPS};
 #[cfg(any(feature = "lab", test))]
 use crate::v4::baseline_packet;
 
@@ -27,7 +27,7 @@ impl BaselineGroups {
     ) -> Result<Self, Error> {
         let mut reader = ByteReader::new(&head);
         let present = reader.varint()?;
-        if present & (H_QUICK | H_LAB_BANK) != 0 {
+        if present & (H_NO_RANS | H_LAB_BANK) != 0 {
             return Err(Error::InvalidInput(
                 "hybrid Zstd requires an ordinary lossless base",
             ));
@@ -188,7 +188,7 @@ pub(crate) fn emit_compact(
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
     let mut head = Vec::new();
-    let present = H_QUICK | H_ZSTD_GROUPS | if dictionary.is_some() { H_ZSTD_DICT } else { 0 };
+    let present = H_NO_RANS | H_ZSTD_GROUPS | if dictionary.is_some() { H_ZSTD_DICT } else { 0 };
     put_varint(&mut head, present);
     head.push(1);
     put_varint(&mut head, rows as u64);

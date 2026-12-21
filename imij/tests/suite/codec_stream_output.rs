@@ -79,7 +79,7 @@ fn row_groups_stream_byte_identical_to_one_shot() {
                 .with_row_groups(Some(imij::RowGroups::new(5, 1, WORKING))),
             imij::ImiEncoderConfig::default()
                 .with_row_groups(Some(imij::RowGroups::new(64, 1, WORKING))),
-            imij::ImiEncoderConfig::quick()
+            imij::ImiEncoderConfig::lossless()
                 .with_row_groups(Some(imij::RowGroups::new(16, 1, WORKING))),
         ] {
             for (w, h) in [(1u32, 1u32), (19, 7), (64, 33)] {

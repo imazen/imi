@@ -58,7 +58,7 @@ fn numeric_files_preserve_native_bits_metadata_and_strides() {
                 ] {
                     for order in [TileOrder::Raster, TileOrder::Morton] {
                         let cfg = if quick {
-                            ImiEncoderConfig::quick()
+                            ImiEncoderConfig::lossless()
                         } else {
                             ImiEncoderConfig::lossless()
                         }

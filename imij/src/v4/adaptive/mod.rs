@@ -1177,7 +1177,7 @@ pub(crate) struct BaselineU8Head {
 
 /// Extract U8 baseline head components when the head uses 16 lanes, identity
 /// 8-bit color maps (optionally `MapMode::Const` on RGBA alpha), and no
-/// `H_QUICK` / `H_LAB_BANK` / `H_NEAR` bounds.
+/// `H_NO_RANS` / `H_LAB_BANK` / `H_NEAR` bounds.
 #[cfg(feature = "encode")]
 pub(crate) fn extract_baseline_u8_head(
     info: &ImageInfo,

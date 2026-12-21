@@ -1447,7 +1447,7 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
         self.session.memory(bytes)
     }
 
-    fn quick(&self, info: &ImageInfo, rows: usize, group: usize, bits: bool) -> Result<(), Error> {
+    fn no_rans(&self, info: &ImageInfo, rows: usize, group: usize) -> Result<(), Error> {
         self.check()?;
         if self.profile == ExecutionProfile::Models {
             return Ok(());
@@ -1457,33 +1457,10 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
         let gw = if group == 0 { w } else { group as u128 };
         let groups = w.div_ceil(gw);
         let units = groups * h.div_ceil((rows as u128).min(h));
-        let states = if self.profile == ExecutionProfile::Rows {
-            groups
-        } else if bits {
-            // The header hook does not know the requested worker ceiling.
-            // Charging every unit is conservative for any parallel schedule.
-            units
-        } else {
-            1
-        };
-        let quick_descriptors = 0u128;
-        self.session.memory(
-            states
-                * (crate::quick::state_bytes(info, gw, bits)?
-                    + gw * info.bytes_per_pixel() as u128)
-                + 32 * units
-                + quick_descriptors,
-        )?;
+        self.session.memory(32 * units)?;
         self.session.units(units)?;
-        self.session.work(
-            w * h * (1 + info.bytes_per_pixel() as u128)
-                + if bits {
-                    w * h * info.bytes_per_pixel() as u128 * 16
-                        + units * info.bytes_per_pixel() as u128 * 2048
-                } else {
-                    0
-                },
-        )
+        self.session
+            .work(w * h * (1 + info.bytes_per_pixel() as u128))
     }
 
     fn lossless(

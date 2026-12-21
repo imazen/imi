@@ -13,8 +13,6 @@ mod extra;
 #[path = "parity/pixelsum.rs"]
 mod pixelsum;
 #[cfg(feature = "encode")]
-#[path = "parity/quick.rs"]
-mod quick;
 #[cfg(feature = "lab")]
 #[path = "parity/small.rs"]
 mod small;
@@ -403,9 +401,7 @@ fn main() {
         #[cfg(feature = "encode")]
         "generate-pixelsum" => pixelsum::generate(dir),
         #[cfg(feature = "encode")]
-        "generate-quick" => quick::generate(dir),
         #[cfg(feature = "encode")]
-        "generate-quick-bits" => quick::generate_bits(dir),
         #[cfg(feature = "encode")]
         "generate-tier1" => tier1::generate(dir),
         #[cfg(feature = "lab")]

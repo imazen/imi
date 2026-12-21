@@ -34,7 +34,6 @@ bitness):
   --cicp P,T[,R]    color primaries + transfer (+ full_range 0|1); PNG
         cICP overrides the sRGB default when present
 
-Quick (--quick): --stripe-rows N --column-groups N --quick-bits off|packed|packets
 Lossless (--lossless): --effort F --decode-speed compact|balanced|fast|fastest
   --stripe-rows N --lanes N --column-groups auto|none|N --palette on|off
   --decor-mask N --predictor-mask N

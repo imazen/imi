@@ -52,7 +52,7 @@ fn forward_file_matches_allocating_file_and_preserves_scratch_prefix() {
             .map(|i| (i * 73 + i / 7 * 41) as u8)
             .collect();
         let cfg = if quick {
-            ImiEncoderConfig::quick().with_row_groups(RowGroups::new(9, 7, 8 << 20))
+            ImiEncoderConfig::lossless().with_row_groups(RowGroups::new(9, 7, 8 << 20))
         } else {
             config()
         };
@@ -371,7 +371,7 @@ fn checked_forward_files_preserve_pixels_scratch_prefixes_and_sparse_checksums()
                     .flat_map(|row| row[..info.row_bytes()].iter().copied())
                     .collect();
                 let cfg = if quick {
-                    ImiEncoderConfig::quick().with_row_groups(config().row_groups())
+                    ImiEncoderConfig::lossless().with_row_groups(config().row_groups())
                 } else {
                     config()
                 }

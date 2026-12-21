@@ -255,7 +255,6 @@ fn encode_cmd(argv: &[String]) -> Result<(), String> {
         out.len(),
         out.len() as f64 / c.src_len.max(1) as f64,
         match a.mode.coder() {
-            imij::Coder::Quick(_) => "quick",
             imij::Coder::Lossless => "lossless",
             imij::Coder::Lossy(_) => "lossy",
             _ => "unknown",
@@ -275,10 +274,7 @@ fn trace_cmd() -> Result<(), String> {
 fn convert_raw_cmd(argv: &[String]) -> Result<(), String> {
     // Same conversion flags; --lossless/--lossy/--quick is parsed and ignored.
     let mut argv = argv.to_vec();
-    if !argv
-        .iter()
-        .any(|a| a == "--lossless" || a == "--lossy" || a == "--quick")
-    {
+    if !argv.iter().any(|a| a == "--lossless" || a == "--lossy") {
         argv.push("--lossless".into());
     }
     let a = args::EncodeArgs::parse(&argv)?;

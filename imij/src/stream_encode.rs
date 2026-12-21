@@ -67,29 +67,17 @@ pub(crate) struct GroupEncodeConfig {
     /// Codec working-storage allowance, excluding source/sink buffers and
     /// allocator overhead. Admission is conservative, not a measured RSS cap.
     pub max_working_bytes: usize,
-    /// Use exact quick-pixel packets instead of fixed MED/rANS groups.
-    pub quick_pixels: bool,
-    /// Exact byte-plane preprocessing for quick groups.
-    pub quick_bit_smarts: crate::QuickBitSmarts,
     /// Per-channel error bound in sample units (`[0; 4]` = exact lossless).
     pub max_error: [u32; 4],
 }
 
 impl GroupEncodeConfig {
-    /// Select quick groups with explicit exact bit preprocessing.
-    pub(crate) const fn with_quick_bit_smarts(mut self, bits: crate::QuickBitSmarts) -> Self {
-        self.quick_pixels = true;
-        self.quick_bit_smarts = bits;
-        self
-    }
     /// Construct an explicit memory and geometry policy.
     pub(crate) const fn new(columns: u32, rows: u32, max_working_bytes: usize) -> Self {
         Self {
             columns,
             rows,
             max_working_bytes,
-            quick_pixels: false,
-            quick_bit_smarts: crate::QuickBitSmarts::Off,
             max_error: [0; 4],
         }
     }
@@ -105,8 +93,7 @@ impl GroupEncodeConfig {
         Self::from_config(cfg, groups)
     }
 
-    /// The group settings of a public configuration: its [`RowGroups`] with
-    /// the quick coder when the coding is `Quick`.
+    /// The group settings of a public configuration.
     pub(crate) fn from_config(
         cfg: &crate::ImiEncoderConfig,
         groups: crate::RowGroups,
@@ -117,7 +104,6 @@ impl GroupEncodeConfig {
         }
         match cfg.coder() {
             crate::Coder::Lossless => {}
-            crate::Coder::Quick(bits) => out = out.with_quick_bit_smarts(bits),
             crate::Coder::Lossy(_) => {
                 return Err(Error::Unsupported(
                     "row groups code losslessly; lossy streaming is the bounded job",
@@ -401,25 +387,15 @@ impl NativeGroupEncodeSession {
             return Err(Error::InvalidInput("group geometry must be nonzero"));
         }
         info.validate_precision()?;
-        if !cfg.quick_pixels && cfg.quick_bit_smarts != crate::QuickBitSmarts::Off {
-            return Err(Error::InvalidInput("bit smarts require quick groups"));
-        }
         let near_requested = cfg.max_error[..info.channels.count()]
             .iter()
             .any(|&d| d != 0);
-        if near_requested {
-            if cfg.quick_pixels {
-                return Err(Error::Unsupported(
-                    "near-lossless is not supported with quick groups",
-                ));
-            }
-            if !crate::near::defined_for(info.sample) {
-                return Err(Error::InvalidInput(if info.sample.is_float() {
-                    "near-lossless needs integer samples (quantize floats to integers first)"
-                } else {
-                    "near-lossless coding is defined for u8, u16, u32 and i32 samples"
-                }));
-            }
+        if near_requested && !crate::near::defined_for(info.sample) {
+            return Err(Error::InvalidInput(if info.sample.is_float() {
+                "near-lossless needs integer samples (quantize floats to integers first)"
+            } else {
+                "near-lossless coding is defined for u8, u16, u32 and i32 samples"
+            }));
         }
         let columns = cfg.columns.min(info.width) as usize;
         let rows = cfg.rows.min(info.height) as usize;
@@ -430,19 +406,7 @@ impl NativeGroupEncodeSession {
         // streams, assembled body) plus one slot-reused symbol/rANS scratch
         // pass (does not multiply by slots) and fixed model/header space.
         // No term depends on total image height or the number of units.
-        let group = if cfg.quick_pixels {
-            columns
-                .checked_mul(rows)
-                .and_then(|n| n.checked_mul(info.bytes_per_pixel() + 1))
-                .and_then(|n| {
-                    n.checked_mul(if cfg.quick_bit_smarts == crate::QuickBitSmarts::Off {
-                        4
-                    } else {
-                        12
-                    })
-                })
-                .ok_or(Error::TooLarge)?
-        } else {
+        let group = {
             let samples = columns
                 .checked_add(15)
                 .and_then(|w| w.checked_mul(rows))
@@ -509,10 +473,9 @@ impl NativeGroupEncodeSession {
             info.channels.count() * info.sample.words()
         ];
         let mut near = vec![0u32; maps.len()];
-        let near_requested = !cfg.quick_pixels
-            && cfg.max_error[..info.channels.count()]
-                .iter()
-                .any(|&d| d != 0);
+        let near_requested = cfg.max_error[..info.channels.count()]
+            .iter()
+            .any(|&d| d != 0);
         if near_requested {
             let depth = info.sample.depth();
             for c in 0..info.channels.count() {
@@ -522,15 +485,9 @@ impl NativeGroupEncodeSession {
         let layout = Layout::new(info.channels, maps).with_near(&near);
         let near_used = layout.is_near();
         let has_records = indexed || near_used;
-        let model = if cfg.quick_pixels {
-            None
-        } else {
-            Some(fixed_group_model(&info)?)
-        };
+        let model = Some(fixed_group_model(&info)?);
         let mut head = Vec::new();
-        let features = if cfg.quick_pixels {
-            crate::quick::features(cfg.quick_bit_smarts)
-        } else if near_used {
+        let features = if near_used {
             crate::parse::header::Features::EMPTY.with(crate::Feature::NearLossless)
         } else {
             crate::parse::header::Features::EMPTY
@@ -549,19 +506,9 @@ impl NativeGroupEncodeSession {
         let data_at = head.len();
         put_varint(
             &mut head,
-            (if has_records { crate::v1::H_RECORDS } else { 0 })
-                | if cfg.quick_pixels {
-                    crate::v1::H_QUICK
-                        | if cfg.quick_bit_smarts == crate::QuickBitSmarts::Off {
-                            0
-                        } else {
-                            crate::v1::H_QUICK_BITS
-                        }
-                } else {
-                    0
-                },
+            if has_records { crate::v1::H_RECORDS } else { 0 },
         );
-        head.push(if cfg.quick_pixels { 1 } else { 16 });
+        head.push(16);
         put_varint(&mut head, head_rows as u64);
         put_varint(
             &mut head,
@@ -571,27 +518,25 @@ impl NativeGroupEncodeSession {
                 cfg.columns as u64
             },
         );
-        if !cfg.quick_pixels {
-            for m in &layout.maps {
-                head.extend_from_slice(&[m.mode as u8, m.bits, 0, 0]);
-                if info.sample.bytes() >= 4 {
-                    head.extend_from_slice(&[0, 0]);
-                }
+        for m in &layout.maps {
+            head.extend_from_slice(&[m.mode as u8, m.bits, 0, 0]);
+            if info.sample.bytes() >= 4 {
+                head.extend_from_slice(&[0, 0]);
             }
-            let mut bits = BitWriter::new();
-            for s in 0..layout.slot_channel.len() {
-                match &slot_models {
-                    Some(m) => m[s].write(&mut bits, None),
-                    None => model
-                        .as_ref()
-                        .expect("rANS group model")
-                        .write(&mut bits, None),
-                }
-            }
-            let bytes = bits.finish();
-            put_varint(&mut head, bytes.len() as u64);
-            head.extend_from_slice(&bytes);
         }
+        let mut bits = BitWriter::new();
+        for s in 0..layout.slot_channel.len() {
+            match &slot_models {
+                Some(m) => m[s].write(&mut bits, None),
+                None => model
+                    .as_ref()
+                    .expect("rANS group model")
+                    .write(&mut bits, None),
+            }
+        }
+        let bytes = bits.finish();
+        put_varint(&mut head, bytes.len() as u64);
+        head.extend_from_slice(&bytes);
         if has_records {
             let mut records = Vec::new();
             if indexed {
@@ -612,9 +557,7 @@ impl NativeGroupEncodeSession {
             head.extend_from_slice(&records);
         }
         let data_len = (head.len() - data_at) as u64;
-        let tables = if cfg.quick_pixels {
-            Vec::new()
-        } else {
+        let tables = {
             // The fixed model is identical across slots; learned nested DC
             // models retain their individual tables.
             let count = if slot_models.is_some() {
@@ -749,20 +692,6 @@ impl NativeGroupEncodeSession {
             .ok_or(Error::TooLarge)?;
         if stride < row || pixels.len() < extent {
             return Err(Error::InvalidInput("group input extent"));
-        }
-        if self.cfg.quick_pixels {
-            let payload = crate::quick::unit_encode(
-                pixels,
-                stride,
-                crate::quick::shape(&self.info, w, h),
-                self.cfg.quick_bit_smarts,
-                &how_far::NoPulse,
-            )?;
-            let mut body = Vec::new();
-            body.try_reserve_exact(payload.len().checked_add(20).ok_or(Error::TooLarge)?)
-                .map_err(|_| Error::TooLarge)?;
-            crate::parse::records::put_record(&mut body, crate::v1::R_STRIPE, &payload);
-            return Ok((body, 0));
         }
         let (decor, preds, lw) = self.analyze_into(w, h, pixels, stride, scratch);
         let widths = crate::v1::lane_widths(w, lw);

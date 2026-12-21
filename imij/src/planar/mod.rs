@@ -1454,14 +1454,6 @@ pub(crate) fn encode_subplane(
                         )?
                     }
                 }
-                Lowered::Quick(c) => crate::quick::encode_v4_frame(
-                    src.data,
-                    src.stride,
-                    sub_info,
-                    &none_meta,
-                    c,
-                    &how_far::NoPulse,
-                )?,
                 Lowered::Lossy(_) => {
                     let c = crate::ImiEncoderConfig::lossless().lower();
                     let Lowered::Lossless(c) = &c else {

@@ -63,7 +63,7 @@ fn still_records_preserve_indexes_pixels_checksums_and_owned_thread_transfer() {
     let source = pixels(&info);
     for coding in [
         ImiEncoderConfig::lossless(),
-        ImiEncoderConfig::quick(),
+        ImiEncoderConfig::lossless(),
         ImiEncoderConfig::lossy(73.0),
     ] {
         let base = coding
@@ -133,7 +133,7 @@ fn v4_pages_and_reference_frames_preserve_pixels_and_primary_sparse_reads() {
     for checksum in [false, true] {
         for coding in [
             ImiEncoderConfig::lossless(),
-            ImiEncoderConfig::quick(),
+            ImiEncoderConfig::lossless(),
             ImiEncoderConfig::lossy(73.0),
         ] {
             let config =

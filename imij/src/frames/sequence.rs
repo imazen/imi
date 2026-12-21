@@ -183,7 +183,6 @@ impl SequenceEncoder {
                             .all(|&v| v == 0)
                 }
                 Lowered::Lossy(_) => item.info.sample.depth() <= 16,
-                Lowered::Quick(_) => false,
             };
             if eligible {
                 if let Lowered::Lossless(c) = coding
@@ -261,9 +260,6 @@ impl SequenceEncoder {
                         pulse,
                     )?;
                     let encoded = match coding {
-                        Lowered::Quick(_) => {
-                            unreachable!("quick units do not use reference predictors")
-                        }
                         Lowered::Lossless(c) => {
                             let allow_inter_zstd = !c.allow_zstd_groups
                                 || crate::v4::inter_delta::probe_inter_frame(
@@ -324,7 +320,6 @@ impl SequenceEncoder {
             .try_reserve_exact(bytes)
             .map_err(|_| Error::TooLarge)?;
         let exact_lossless = match coding {
-            Lowered::Quick(_) => true,
             Lowered::Lossless(c) => c.max_error[..item.info.channels.count()]
                 .iter()
                 .all(|&v| v == 0),

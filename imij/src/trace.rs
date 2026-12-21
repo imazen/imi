@@ -301,198 +301,6 @@ mod imp {
         exit_addr(at(list.len()));
     }
 
-    /// A quick-pixel unit body (SPEC 2.13): the mode byte, then the raw
-    /// samples, the packet stream with a census of its packet families, or
-    /// the byte planes of a bit-smart unit (SPEC 2.13.1).
-    pub(crate) fn quick_unit(b: &[u8], ch: crate::Channels, sample_bytes: usize, pixels: usize) {
-        if !on() || b.is_empty() {
-            return;
-        }
-        let a = b.as_ptr() as usize;
-        let at = |i: usize| super::Mark::Addr(a + i);
-        enter_addr("payload", "2.13", String::from("quick unit"), at(0));
-        let mode = match b[0] {
-            0 => "0: raw samples",
-            1 => "1: packets (QOI families)",
-            2 => "2: bit-smart byte planes",
-            _ => "unknown mode",
-        };
-        field_addr("unit mode", String::from(mode), at(0), at(1));
-        match b[0] {
-            0 => field_addr(
-                "raw samples (row-major, little-endian)",
-                alloc::format!("{} bytes", b.len() - 1),
-                at(1),
-                at(b.len()),
-            ),
-            1 => field_addr(
-                "packet stream",
-                packet_census(&b[1..], ch.count(), sample_bytes, pixels),
-                at(1),
-                at(b.len()),
-            ),
-            2 => quick_planes(b, ch, sample_bytes, pixels),
-            _ => {}
-        }
-        exit_addr(at(b.len()));
-    }
-
-    /// Counts the 2.13 packet families until `pixels` are covered.
-    fn packet_census(b: &[u8], channels: usize, word: usize, pixels: usize) -> String {
-        let colors = if channels <= 2 { 1 } else { 3 };
-        let (mut i, mut px) = (0usize, 0usize);
-        let mut n = [0usize; 6]; // literal, literal+alpha, index, diff, luma, run
-        let mut run_px = 0;
-        while px < pixels && i < b.len() {
-            let t = b[i];
-            let (len, k, cover) = match t {
-                0xFE => (1 + colors * word, 0, 1),
-                0xFF => (1 + (colors + 1) * word, 1, 1),
-                _ => match t >> 6 {
-                    0 => (1, 2, 1),
-                    1 => (1, 3, 1),
-                    2 => (2, 4, 1),
-                    _ => (1, 5, (t & 0x3F) as usize + 1),
-                },
-            };
-            n[k] += 1;
-            if k == 5 {
-                run_px += cover;
-            }
-            px += cover;
-            i += len;
-        }
-        let total: usize = n.iter().sum();
-        let mut s = alloc::format!(
-            "{total} packets for {px} pixels: {} literal, {} literal with alpha, {} index, {} diff, {} luma, {} run ({run_px} pixels)",
-            n[0],
-            n[1],
-            n[2],
-            n[3],
-            n[4],
-            n[5]
-        );
-        if px < pixels {
-            s.push_str(&alloc::format!(
-                "; stream ends after {px} of {pixels} pixels"
-            ));
-        }
-        s
-    }
-
-    fn quick_planes(b: &[u8], ch: crate::Channels, sample_bytes: usize, pixels: usize) {
-        let a = b.as_ptr() as usize;
-        let at = |i: usize| super::Mark::Addr(a + i);
-        let n = ch.count() * sample_bytes;
-        let mut pos = 1;
-        let mut lens = Vec::with_capacity(n);
-        for _ in 0..n {
-            let (mut v, mut shift) = (0usize, 0u32);
-            loop {
-                let Some(&x) = b.get(pos) else {
-                    return;
-                };
-                pos += 1;
-                v |= ((x & 0x7F) as usize).checked_shl(shift).unwrap_or(0);
-                shift += 7;
-                if x & 0x80 == 0 || shift > 63 {
-                    break;
-                }
-            }
-            lens.push(v);
-        }
-        field_addr(
-            "plane lengths (LEB128)",
-            alloc::format!("{lens:?}"),
-            at(1),
-            at(pos),
-        );
-        for (i, &len) in lens.iter().enumerate() {
-            let Some(d) = b
-                .get(pos..pos.saturating_add(len))
-                .filter(|d| !d.is_empty())
-            else {
-                return;
-            };
-            let p = |j: usize| at(pos + j);
-            let label = alloc::format!(
-                "plane {i}: {} byte {}",
-                channel_label(ch, i / sample_bytes),
-                i % sample_bytes
-            );
-            enter_addr("stream", "2.13.1", label, p(0));
-            let kind = match d[0] {
-                0 => "0: raw bytes",
-                1 => "1: packets",
-                2 => "2: constant",
-                3 => "3: masked bits, packed",
-                4 => "4: masked bits, packets",
-                5 => "5: dictionary, packed indices",
-                6 => "6: dictionary, packets",
-                7 => "7: repeat of an earlier plane",
-                _ => "unknown kind",
-            };
-            field_addr("kind", String::from(kind), p(0), p(1));
-            let rest = |from: usize, name: &'static str, value: String| {
-                if from < len {
-                    field_addr(name, value, p(from), p(len));
-                }
-            };
-            match d[0] {
-                0 => rest(1, "bytes", alloc::format!("{} bytes", len - 1)),
-                1 => rest(1, "packet stream", packet_census(&d[1..], 1, 1, pixels)),
-                2 if len >= 2 => {
-                    field_addr("constant", alloc::format!("{:#04x}", d[1]), p(1), p(2))
-                }
-                3 | 4 if len >= 3 => {
-                    field_addr("base", alloc::format!("{:#010b}", d[1]), p(1), p(2));
-                    let bits = d[2].count_ones();
-                    field_addr(
-                        "mask",
-                        alloc::format!("{:#010b} ({bits} varying bits)", d[2]),
-                        p(2),
-                        p(3),
-                    );
-                    if d[0] == 3 {
-                        rest(3, "packed values", alloc::format!("{bits} bits per pixel"));
-                    } else {
-                        rest(3, "packet stream", packet_census(&d[3..], 1, 1, pixels));
-                    }
-                }
-                5 | 6 if len >= 2 => {
-                    let count = d[1] as usize + 1;
-                    let end = (2 + count).min(len);
-                    let shown: Vec<_> = d[2..end].iter().take(16).collect();
-                    field_addr(
-                        "dictionary",
-                        alloc::format!(
-                            "{count} entries {shown:?}{}",
-                            if count > 16 { " ..." } else { "" }
-                        ),
-                        p(1),
-                        p(end),
-                    );
-                    if d[0] == 5 {
-                        let width = usize::BITS - (count - 1).leading_zeros();
-                        rest(
-                            end,
-                            "packed indices",
-                            alloc::format!("{width} bits per pixel"),
-                        );
-                    } else {
-                        rest(end, "packet stream", packet_census(&d[end..], 1, 1, pixels));
-                    }
-                }
-                7 if len >= 2 => {
-                    field_addr("repeats plane", alloc::format!("{}", d[1]), p(1), p(2))
-                }
-                _ => {}
-            }
-            exit_addr(p(len));
-            pos += len;
-        }
-    }
-
     pub(crate) fn region(x: u64, y: u64, w: u64, h: u64) {
         with(|r| r.events.push(Ev::Region { x, y, w, h }));
     }
@@ -734,20 +542,14 @@ pub(crate) mod describe {
     /// The lossless head's presence mask (SPEC 2).
     pub(crate) fn lossless_present(v: u64) -> String {
         let mut p: Vec<&str> = Vec::new();
-        if v & 1 != 0 {
+        if v & crate::v1::H_PALETTE != 0 {
             p.push("palette stripes may occur (index model follows)");
         }
-        if v & 2 != 0 {
+        if v & crate::v1::H_RECORDS != 0 {
             p.push("a head record list follows the models");
         }
-        if v & 4 != 0 {
-            p.push("lab: the head names its seed bank");
-        }
-        if v & 8 != 0 {
-            p.push("compact numeric head: no ordinary maps or entropy models");
-        }
-        if v & crate::v1::H_ADAPTIVE_MODELS != 0 {
-            p.push("V4 adaptive rANS model table follows");
+        if v & crate::v1::H_NO_RANS != 0 {
+            p.push("rANS-free byte-filter head: no channel maps or rANS models");
         }
         if v & crate::v1::H_ZSTD_GROUPS != 0 {
             p.push("bounded Zstd filter groups");
@@ -755,8 +557,14 @@ pub(crate) mod describe {
         if v & crate::v1::H_ZSTD_DICT != 0 {
             p.push("shared Zstd dictionary bytes follow");
         }
+        if v & crate::v1::H_ADAPTIVE_MODELS != 0 {
+            p.push("V4 adaptive rANS model table follows");
+        }
         if v & crate::v1::H_FAST_LZ != 0 {
-            p.push("bounded Planar Green-Delta fast-LZ groups");
+            p.push("bounded fast-LZ filter groups");
+        }
+        if v & crate::v1::H_LAB_BANK != 0 {
+            p.push("lab: the head names its seed bank");
         }
         if p.is_empty() {
             format!("{v:#x}: no palette stripes, no head records")
@@ -1092,15 +900,6 @@ const GLOSSARY: &[(&str, &str)] = &[
          in a context of which nearby pixels equal that neighbor (sliding directly on binary \
          2-entry stripes), then tries up to five neighboring indices before coding the index \
          directly (SPEC 2.14).",
-    ),
-    (
-        "quick",
-        "A quick-pixel unit (SPEC 2.13): exact samples stored raw or as packets of the QOI \
-         families (a literal, an index into a 64-entry cache of recent pixels, a small or \
-         luma-guided difference, or a run), with no channel maps, models or predictors. A \
-         bit-smart unit (2.13.1) splits the samples into byte planes, each raw, packets, \
-         constant, masked to its varying bits, coded through a dictionary, or a repeat of \
-         an earlier plane.",
     ),
     (
         "typical row",

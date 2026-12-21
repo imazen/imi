@@ -53,17 +53,15 @@ feature_ids! {
     FEATURE_SMALL_TRANSFORMS = 10, "small_transforms";
     FEATURE_ALPHA_INTERPRETATION = 11, "alpha_interpretation";
     FEATURE_PIXEL_MODELS = 12, "pixel_models";
-    FEATURE_QUICK_PIXELS = 13, "quick_pixels";
-    FEATURE_QUICK_BIT_SMARTS = 14, "quick_bit_smarts";
-    FEATURE_TEMPLATE_PALETTES = 15, "template_palettes";
-    FEATURE_VALUE_TABLES = 16, "value_tables";
-    FEATURE_ADAPTIVE_COLOR = 17, "adaptive_color";
-    FEATURE_ADAPTIVE_MODELS = 18, "adaptive_models";
-    FEATURE_ZSTD_GROUPS = 19, "zstd_groups";
-    FEATURE_ZSTD_DICT = 20, "zstd_dict";
-    FEATURE_FAST_LZ = 21, "fast_lz";
-    FEATURE_PARAMETRIC_CICP = 22, "parametric_cicp";
-    FEATURE_PLANAR = 23, "planar";
+    FEATURE_TEMPLATE_PALETTES = 13, "template_palettes";
+    FEATURE_VALUE_TABLES = 14, "value_tables";
+    FEATURE_ADAPTIVE_COLOR = 15, "adaptive_color";
+    FEATURE_ADAPTIVE_MODELS = 16, "adaptive_models";
+    FEATURE_ZSTD_GROUPS = 17, "zstd_groups";
+    FEATURE_ZSTD_DICT = 18, "zstd_dict";
+    FEATURE_FAST_LZ = 19, "fast_lz";
+    FEATURE_PARAMETRIC_CICP = 20, "parametric_cicp";
+    FEATURE_PLANAR = 21, "planar";
 }
 
 record_ids! {

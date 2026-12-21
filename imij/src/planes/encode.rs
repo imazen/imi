@@ -441,9 +441,6 @@ impl PlaneSetBuilder {
                             Lowered::Lossy(c) => crate::lossy::encode_lossy_v4_frame(
                                 &tile, row, &info, &none, c, None,
                             )?,
-                            Lowered::Quick(_) => {
-                                return Err(Error::Unsupported("quick coder in plane levels"));
-                            }
                         }
                     } else {
                         return Err(Error::Unsupported("V3 plane tiles require the v3 feature"));

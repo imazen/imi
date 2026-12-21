@@ -89,12 +89,12 @@ pub fn generate(dir: &Path) {
         (Channels::Rgb, SampleType::U64),
     ] {
         let info = ImageInfo::new(33, 17, channels, sample);
-        for policy in [
-            imij::QuickBitSmarts::Off,
-            imij::QuickBitSmarts::Packed,
-            imij::QuickBitSmarts::Packets,
+        for (tag, sparse, preset) in [
+            ("fastlz-uf", false, imij::FastLzPreset::UltraFast),
+            ("fastlz-smart", true, imij::FastLzPreset::UltraFast),
+            ("fastlz-compact", true, imij::FastLzPreset::Compact),
         ] {
-            let pixels = if policy == imij::QuickBitSmarts::Off {
+            let pixels = if !sparse {
                 raw(&info)
             } else {
                 (0..info.checked_buffer_len().unwrap())
@@ -107,26 +107,25 @@ pub fn generate(dir: &Path) {
                     })
                     .collect()
             };
-            let mut quick = imij::ImiEncoderConfig::quick();
-            quick = quick.with_quick(policy);
-            quick = quick.tune_lossless(|t| {
-                t.set_stripe_rows(Some(5));
-            });
-            quick = quick.with_column_groups(Some(13));
+            let cfg = imij::ImiEncoderConfig::lossless()
+                .tune_lossless(|t| {
+                    t.set_stripe_rows(Some(5));
+                    t.set_fast_lz(Some(preset));
+                })
+                .with_column_groups(Some(13));
             let file = imij::add_pixel_checksum(
-                quick
-                    .encode_samples(
-                        imij::ImageRef::new(&pixels, info.row_bytes(), &info),
-                        &Metadata::default(),
-                    )
-                    .unwrap(),
+                cfg.encode_samples(
+                    imij::ImageRef::new(&pixels, info.row_bytes(), &info),
+                    &Metadata::default(),
+                )
+                .unwrap(),
             )
             .unwrap();
             assert_eq!(imij::decode(&file).unwrap().1, pixels);
             save(
                 dir,
                 &mut rows,
-                &format!("quick-{policy:?}-{channels:?}-{sample:?}"),
+                &format!("{tag}-{channels:?}-{sample:?}"),
                 &info,
                 &file,
                 &pixels,

@@ -159,10 +159,6 @@ pub enum Feature {
     AlphaInterpretation = crate::registry::FEATURE_ALPHA_INTERPRETATION as isize,
     /// Native CMYK and Oklab channel identities, without RGB conversion.
     PixelModels = crate::registry::FEATURE_PIXEL_MODELS as isize,
-    /// Exact sample-word packets and raw units without entropy models.
-    QuickPixels = crate::registry::FEATURE_QUICK_PIXELS as isize,
-    /// Exact byte-plane bit packing and optional pixel-packet coding.
-    QuickBitSmarts = crate::registry::FEATURE_QUICK_BIT_SMARTS as isize,
     /// Template palette stripes: palette indices coded from equality
     /// contexts of nearby pixels, with typical rows (SPEC 2.14).
     TemplatePalettes = crate::registry::FEATURE_TEMPLATE_PALETTES as isize,
@@ -187,7 +183,7 @@ pub enum Feature {
 
 /// Number of implemented feature ids; higher reservations are unsupported until
 /// their syntax is implemented.
-const FEATURE_COUNT: usize = 24;
+const FEATURE_COUNT: usize = 22;
 /// Every assigned feature's bit.
 const FEATURES_ALL: u64 = {
     let mut bits = 0u64;
@@ -215,8 +211,6 @@ impl Feature {
         Feature::SmallTransforms,
         Feature::AlphaInterpretation,
         Feature::PixelModels,
-        Feature::QuickPixels,
-        Feature::QuickBitSmarts,
         Feature::TemplatePalettes,
         Feature::ValueTables,
         Feature::AdaptiveColor,
@@ -249,8 +243,6 @@ impl Feature {
             Feature::SmallTransforms => "small_transforms",
             Feature::AlphaInterpretation => "alpha_interpretation",
             Feature::PixelModels => "pixel_models",
-            Feature::QuickPixels => "quick_pixels",
-            Feature::QuickBitSmarts => "quick_bit_smarts",
             Feature::TemplatePalettes => "template_palettes",
             Feature::ValueTables => "value_tables",
             Feature::AdaptiveColor => "adaptive_color",
@@ -279,8 +271,6 @@ impl Feature {
             Feature::SmallTransforms => "feature small_transforms (Compact)",
             Feature::AlphaInterpretation => "feature alpha_interpretation",
             Feature::PixelModels => "feature pixel_models",
-            Feature::QuickPixels => "feature quick_pixels",
-            Feature::QuickBitSmarts => "feature quick_bit_smarts",
             Feature::TemplatePalettes => "feature template_palettes (Bilevel 0.2)",
             Feature::ValueTables => "feature value_tables (Scientific 0.2)",
             Feature::AdaptiveColor => "feature adaptive_color",

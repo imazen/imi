@@ -74,7 +74,7 @@ fn ordinary_numeric_regions_cover_native_bits_and_morton_clipped_tiles() {
                 .collect();
             for quick in [false, true] {
                 let config = if quick {
-                    ImiEncoderConfig::quick()
+                    ImiEncoderConfig::lossless()
                 } else {
                     ImiEncoderConfig::lossless()
                 }
@@ -132,7 +132,7 @@ fn ordinary_region_fetches_one_complete_tile() {
         .collect();
     for quick in [false, true] {
         let config = if quick {
-            ImiEncoderConfig::quick()
+            ImiEncoderConfig::lossless()
         } else {
             ImiEncoderConfig::lossless()
         }
@@ -448,7 +448,7 @@ fn unindexed_and_indexed_regions_share_pixels_models_and_late_checksums() {
                 0 => ImiEncoderConfig::lossless()
                     .with_column_groups(Some(9))
                     .tune_lossless(|t| t.stripe_rows = Some(7)),
-                1 => ImiEncoderConfig::quick()
+                1 => ImiEncoderConfig::lossless()
                     .with_column_groups(Some(9))
                     .tune_lossless(|t| t.stripe_rows = Some(7)),
                 _ => ImiEncoderConfig::lossy(73.0)
@@ -536,7 +536,7 @@ fn completed_numeric_images_keep_tiny_regions_in_one_native_unit() {
         .collect();
     for quick in [false, true] {
         let config = if quick {
-            ImiEncoderConfig::quick()
+            ImiEncoderConfig::lossless()
         } else {
             ImiEncoderConfig::lossless()
         }

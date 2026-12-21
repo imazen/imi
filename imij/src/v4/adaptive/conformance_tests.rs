@@ -523,8 +523,8 @@ fn section8_neg_v3_bit7_missing_features_and_retired_bit9_feat37() {
 
     // 3. neg_retired_bit9: presence bit 9 (0x200) is unallocated -> Unsupported.
     let mut bit9_head = Vec::new();
-    put_varint(&mut bit9_head, crate::v1::H_QUICK | (1u64 << 9));
-    bit9_head.push(16);
+    put_varint(&mut bit9_head, crate::v1::H_NO_RANS | (1u64 << 9));
+    bit9_head.push(1);
     put_varint(&mut bit9_head, 32);
     put_varint(&mut bit9_head, 0);
     let mut r = ByteReader::new(&bit9_head);
@@ -533,7 +533,7 @@ fn section8_neg_v3_bit7_missing_features_and_retired_bit9_feat37() {
             info.clone(),
             &mut r,
             &Unrestricted,
-            Features::EMPTY.with(Feature::QuickPixels),
+            Features::EMPTY.with(Feature::FastLz),
             true,
         ),
         Err(Error::Unsupported(_))

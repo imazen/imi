@@ -60,9 +60,11 @@ fn quick(raw: &Path, w: u32, h: u32, out: &Path) -> Result<()> {
     let mut encoder = NumericFileEncoder::new(
         info(w, h),
         &Metadata::default(),
-        &imij::ImiEncoderConfig::default()
-            .with_row_groups(Some(imij::RowGroups::new(TW, TH, 16 << 20)))
-            .with_quick(imij::QuickBitSmarts::Off),
+        &imij::ImiEncoderConfig::default().with_row_groups(Some(imij::RowGroups::new(
+            TW,
+            TH,
+            16 << 20,
+        ))),
         SpatialConfig {
             tile_columns: 2,
             tile_rows: 9,
