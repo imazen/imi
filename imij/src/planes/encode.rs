@@ -553,12 +553,13 @@ impl PlaneSetBuilder {
                     "lossy float planes require linear-light CICP transfer 8",
                 ));
             }
-            if let Lowered::Lossy(config) = coding.lower()
-                && plane.sample == SampleType::U8
-                && config.color == crate::LossyColor::Xyb
-                && plane.cicp.transfer_characteristics != 13
-            {
-                return Err(Error::Unsupported("lossy U8 XYB requires sRGB transfer"));
+            if let Lowered::Lossy(config) = coding.lower() {
+                crate::lossy::validate_plane_lossy_config(
+                    plane.sample,
+                    plane.cicp,
+                    plane.parametric_cicp,
+                    &config,
+                )?;
             }
         }
         let (_, _, count) = level.tiles()?;

@@ -379,8 +379,7 @@ fn write_head_form(
     };
     let coding_byte = match (coding, color) {
         (Coding::Lossless, None) => 0u8,
-        (Coding::Lossy, Some(crate::LossyColor::Xyb)) => 1,
-        (Coding::Lossy, Some(crate::LossyColor::YCoCg)) => 2,
+        (Coding::Lossy, Some(c)) => c.wire_coding(),
         _ => {
             return Err(Error::InvalidInput(
                 "lossy color must be given exactly for lossy coding",

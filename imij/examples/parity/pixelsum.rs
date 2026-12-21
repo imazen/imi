@@ -97,8 +97,8 @@ pub(super) fn generate(dir: &Path) {
         SampleType::F32,
     ] {
         for channels in CHANNELS {
-            for color in [LossyColor::Xyb, LossyColor::YCoCg] {
-                if sample.is_float() && color == LossyColor::YCoCg {
+            for color in [LossyColor::Xyb, LossyColor::QYbr] {
+                if sample.is_float() && color == LossyColor::QYbr {
                     continue;
                 } // Undefined lossy input combination.
                 for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {

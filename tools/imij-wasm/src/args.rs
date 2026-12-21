@@ -337,16 +337,11 @@ impl EncodeArgs {
                     match val!("--color") {
                         "xyb" => {
                             ly.set_color(LossyColor::Xyb);
-                            ly.set_color_transform(None);
                         }
-                        "ycocg" => {
-                            ly.set_color(LossyColor::YCoCg);
-                            ly.set_color_transform(None);
+                        "qybr" => {
+                            ly.set_color(LossyColor::QYbr);
                         }
-                        "identity" | "raw" | "none" => {
-                            ly = ly.with_color_transform(Some(imij::ColorTransform::Identity));
-                        }
-                        c => return Err(format!("bad color {c:?} (xyb|ycocg|identity)")),
+                        c => return Err(format!("bad color {c:?} (xyb|qybr)")),
                     };
                 }
                 "--entropy" => {

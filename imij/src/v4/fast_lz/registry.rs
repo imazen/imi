@@ -45,6 +45,21 @@ pub(crate) struct FilterScratch {
 }
 
 impl FilterScratch {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        #[allow(unused_mut)]
+        let mut total = self
+            .prev8
+            .capacity()
+            .saturating_add(self.prev16.capacity().saturating_mul(2));
+        #[cfg(feature = "extended")]
+        {
+            total = total
+                .saturating_add(self.prev32.capacity().saturating_mul(4))
+                .saturating_add(self.prev64.capacity().saturating_mul(8));
+        }
+        total
+    }
+
     /// Drops scratch owned by other word widths before this filter allocates.
     /// Keeping one live family prevents a reused decoder from exceeding the
     /// row-scratch admission when a stream changes filter width.

@@ -322,7 +322,7 @@ fn seeded_files_decode_to_the_same_pixels() {
                 rgb
             };
             for q in [3.0, 20.0, 60.0, 95.0] {
-                for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+                for color in [LossyColor::Xyb, LossyColor::QYbr] {
                     for mode in 0..3 {
                         let cfg = LossyConfig::new(q).with_color(color);
                         let cfg = match mode {
@@ -497,7 +497,7 @@ fn slots_without_bank_seeds_stay_explicit() {
     let mut seeded = 0;
     for px in [&lowcon, &text] {
         for q in [1.0, 5.0, 12.0, 30.0, 60.0, 90.0, 100.0] {
-            for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+            for color in [LossyColor::Xyb, LossyColor::QYbr] {
                 for sh in [false, true] {
                     let mut cfg = LossyConfig::new(q).with_color(color);
                     if sh {

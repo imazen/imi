@@ -324,6 +324,13 @@ impl SessionPlan {
     }
 
     pub(crate) fn start(self) -> Result<Session, crate::stream_encode::StreamEncodeError> {
+        self.start_checked(|| Ok(()))
+    }
+
+    pub(crate) fn start_checked(
+        self,
+        check: impl FnMut() -> Result<(), Error>,
+    ) -> Result<Session, crate::stream_encode::StreamEncodeError> {
         Session::start_planned(
             self.info,
             self.meta,
@@ -331,7 +338,7 @@ impl SessionPlan {
             self.index,
             self.max_index_bytes,
             self.mode,
-            self.preparation.materialize()?,
+            self.preparation.materialize_checked(check)?,
             self.passes,
         )
     }

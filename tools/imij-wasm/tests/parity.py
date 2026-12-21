@@ -74,7 +74,7 @@ CASES = [
     # --- lossy option sweep ---
     ("ly-q30", "rgb8.png", "--lossy --quality 30"),
     ("ly-q100", "rgb8.png", "--lossy --quality 100"),
-    ("ly-ycocg", "rgb8.png", "--lossy --quality 85 --color ycocg"),
+    ("ly-qybr", "rgb8.png", "--lossy --quality 85 --color qybr"),
     # Retired entropy modes: identical rejection on both tiers.
     ("ly-ent-pk", "rgb8.png", "--lossy --quality 85 --entropy packed"),
     ("ly-ent-sp", "rgb8.png", "--lossy --quality 85 --entropy split"),
@@ -89,7 +89,7 @@ CASES = [
     ("ly-layout", "rgb8.png",
      "--lossy --quality 85 --layout-2 dct4,h --layout-3 dct2,both"),
     ("ly-adaptive", "rgb8.png", "--lossy --quality 85 --layout-1 adaptive4"),
-    ("ly-matrix", "rgb8.png", "--lossy --quality 85 --color ycocg --matrix 0"),
+    ("ly-matrix", "rgb8.png", "--lossy --quality 85 --color qybr --matrix 0"),
     ("ly-chanmul", "rgb8.png", "--lossy --quality 85 --channel-mul 1,1,1"),
     ("ly-round", "rgb8.png", "--lossy --quality 85 --round 0.5"),
     ("ly-16bit", "gray16.png", "--lossy --quality 85"),

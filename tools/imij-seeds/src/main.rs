@@ -110,7 +110,7 @@ fn grid(args: &[String]) -> Grid {
                 g.color = list
                     .map(|s| match s {
                         "xyb" => LossyColor::Xyb,
-                        "ycocg" => LossyColor::YCoCg,
+                        "qybr" => LossyColor::QYbr,
                         _ => panic!("color {s}"),
                     })
                     .collect()
@@ -134,7 +134,7 @@ fn grid(args: &[String]) -> Grid {
 fn color_name(c: LossyColor) -> &'static str {
     match c {
         LossyColor::Xyb => "xyb",
-        LossyColor::YCoCg => "ycocg",
+        LossyColor::QYbr => "qybr",
         _ => "other",
     }
 }

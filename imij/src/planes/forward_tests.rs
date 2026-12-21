@@ -749,3 +749,190 @@ fn native_tile_pixel_checksum_failure_keeps_that_tiles_pixels_private() {
         ]
     );
 }
+
+#[test]
+fn forward_native_writer_enforces_integer_xyb_plane_transfer_contract() {
+    use crate::{Cicp, ImiEncoderConfig, LossyColor};
+
+    let (w, h) = (16u32, 16u32);
+    let src: Vec<u8> = (0..(w * h * 3) as usize)
+        .map(|i| ((i * 37 + 19) & 0xff) as u8)
+        .collect();
+    let meta = Metadata::default();
+    let p = primary(false);
+
+    let encode_tile = |cicp: Cicp, cfg: ImiEncoderConfig| {
+        let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8).with_cicp(cicp);
+        cfg.encode_samples_raw(ImageRef::packed(&src, &info), &meta)
+            .unwrap()
+    };
+
+    let known_xyb = encode_tile(
+        Cicp::SRGB,
+        ImiEncoderConfig::lossy(84.0).tune_lossy(|t| t.set_color(LossyColor::Xyb)),
+    );
+    let qybr = encode_tile(
+        Cicp::UNSPECIFIED,
+        ImiEncoderConfig::lossy(84.0).tune_lossy(|t| t.set_color(LossyColor::QYbr)),
+    );
+
+    // Forge a raw-wire U8 tile declaring Cicp::UNSPECIFIED + coding = 1 (XYB)
+    // by patching the header coding byte of the valid unspecified QYbr tile (2 -> 1).
+    let mut r = crate::ByteReader::new(&qybr[8..]);
+    let hlen = r.var_usize().unwrap();
+    let hend = 8 + r.pos + hlen;
+    let ambiguous_xyb = (8..hend)
+        .find_map(|i| {
+            if qybr[i] != 2 {
+                return None;
+            }
+            let mut patched = qybr.clone();
+            patched[i] = 1;
+            let hdr = crate::v1::header(&patched).ok()?;
+            (hdr.lossy_color == Some(LossyColor::Xyb) && hdr.info.cicp == Cicp::UNSPECIFIED)
+                .then_some(patched)
+        })
+        .expect("locate header coding byte 2 -> 1");
+
+    // 1. Negative case: unknown-transfer U8 XYB fails before writing record bytes and poisons writer.
+    let destination = Destination::default();
+    let mut writer = PlaneSetWriter::new(
+        &p,
+        destination.clone(),
+        Cursor::new(Vec::new()),
+        PlaneSetLimits::default(),
+        64,
+        1 << 20,
+    )
+    .unwrap();
+    let ids = [
+        writer
+            .add_plane(PlaneDescriptor::new("R", SampleType::U8).with_cicp(Cicp::UNSPECIFIED))
+            .unwrap(),
+        writer
+            .add_plane(PlaneDescriptor::new("G", SampleType::U8).with_cicp(Cicp::UNSPECIFIED))
+            .unwrap(),
+        writer
+            .add_plane(PlaneDescriptor::new("B", SampleType::U8).with_cicp(Cicp::UNSPECIFIED))
+            .unwrap(),
+    ];
+    let level = writer
+        .declare_color_level(
+            &ids,
+            LevelDescriptor::new(w, h, w, h),
+            Channels::Rgb,
+            Coding::Lossy,
+        )
+        .unwrap()[0];
+    writer
+        .set_image_directory(
+            ImageDirectory::new(
+                0,
+                vec![ImageView::new(
+                    0,
+                    "tile",
+                    ImageViewRole::Original,
+                    ViewBacking::Level {
+                        plane: ids[0],
+                        level,
+                    },
+                )],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let rec = writer.record_range(ids[0], level).unwrap().start;
+    let before = destination.0.borrow().0.len();
+    let err = writer.write_tile(rec, &ambiguous_xyb).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            crate::stream_encode::StreamEncodeError::Codec(Error::Corrupt(
+                "lossy integer XYB plane requires a known CICP transfer"
+            ))
+        ),
+        "unexpected error: {err:?}"
+    );
+    assert_eq!(
+        destination.0.borrow().0.len(),
+        before,
+        "rejected tile must not write record bytes"
+    );
+    // Writer must remain poisoned after failure.
+    assert!(writer.write_tile(rec, &qybr).is_err());
+    assert!(writer.finish().is_err());
+
+    // 2. Positive controls: known-transfer (sRGB) XYB and unspecified-transfer QYbr
+    //    both succeed and round-trip through PlaneSetReader.
+    for (label, cicp, tile) in [
+        ("srgb_xyb", Cicp::SRGB, &known_xyb),
+        ("unspecified_qybr", Cicp::UNSPECIFIED, &qybr),
+    ] {
+        let mut out = Vec::new();
+        let mut wtr = PlaneSetWriter::new(
+            &p,
+            &mut out,
+            Cursor::new(Vec::new()),
+            PlaneSetLimits::default(),
+            64,
+            1 << 20,
+        )
+        .unwrap();
+        let c_ids = [
+            wtr.add_plane(PlaneDescriptor::new("R", SampleType::U8).with_cicp(cicp))
+                .unwrap(),
+            wtr.add_plane(PlaneDescriptor::new("G", SampleType::U8).with_cicp(cicp))
+                .unwrap(),
+            wtr.add_plane(PlaneDescriptor::new("B", SampleType::U8).with_cicp(cicp))
+                .unwrap(),
+        ];
+        let lvl = wtr
+            .declare_color_level(
+                &c_ids,
+                LevelDescriptor::new(w, h, w, h),
+                Channels::Rgb,
+                Coding::Lossy,
+            )
+            .unwrap()[0];
+        wtr.set_image_directory(
+            ImageDirectory::new(
+                0,
+                vec![ImageView::new(
+                    0,
+                    "tile",
+                    ImageViewRole::Original,
+                    ViewBacking::Level {
+                        plane: c_ids[0],
+                        level: lvl,
+                    },
+                )],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let r_id = wtr.record_range(c_ids[0], lvl).unwrap().start;
+        wtr.write_tile(r_id, tile)
+            .unwrap_or_else(|e| panic!("{label} write_tile failed: {e:?}"));
+        wtr.finish()
+            .unwrap_or_else(|e| panic!("{label} finish failed: {e:?}"));
+
+        let (_, expected_rgb) = crate::v1::decode(tile).unwrap();
+        let mut rdr =
+            PlaneSetReader::open(SliceReader::new(&out), PlaneSetLimits::default()).unwrap();
+        let mut rgb = vec![0u8; (w * h * 3) as usize];
+        rdr.decode_view_region(0, Rect::new(0, 0, w, h), &mut rgb, w as usize * 3)
+            .unwrap_or_else(|e| panic!("{label} decode_view_region failed: {e:?}"));
+        assert_eq!(rgb, expected_rgb, "{label} RGB round-trip mismatch");
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        rdr.decode_view_region_rgba(0, Rect::new(0, 0, w, h), &mut rgba, w as usize * 4)
+            .unwrap_or_else(|e| panic!("{label} decode_view_region_rgba failed: {e:?}"));
+        for (px, s) in rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(expected_rgb.as_chunks::<3>().0)
+        {
+            assert_eq!(*px, [s[0], s[1], s[2], 255], "{label} RGBA mismatch");
+        }
+    }
+}

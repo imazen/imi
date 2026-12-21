@@ -411,7 +411,8 @@ pub(crate) fn encode_cell(
             let pixels: &[u8] = widened.as_deref().unwrap_or(raw);
             let color = match cfg["color"].as_str() {
                 Some("xyb") => imij::LossyColor::Xyb,
-                Some("ycocg") => imij::LossyColor::YCoCg,
+                Some("qybr") => imij::LossyColor::QYbr,
+                Some("ycocg") => return Err("color ycocg is retired".into()),
                 _ => return Err("invalid color".into()),
             };
             let entropy = match cfg["entropy"].as_str() {
@@ -704,9 +705,9 @@ fn aq_knobs_check(cfg: &Value, mut c: Option<&mut LossyCell>) -> Result<()> {
         return Err("entropy \"tier\" goes with decode_speed".into());
     }
     if let Some(t) = tier {
-        let ycocg = t == imij::DecodeSpeed::Fastest;
-        if (cfg["color"] == "ycocg") != ycocg {
-            return Err("the color must be the tier's (YCoCg for fastest only)".into());
+        let qybr = t == imij::DecodeSpeed::Fastest;
+        if (cfg["color"] == "qybr") != qybr {
+            return Err("the color must be the tier's (QYbr for fastest only)".into());
         }
         if let Some(c) = c.as_deref_mut() {
             c.config = c.config.clone().with_decode_speed(t);
@@ -907,56 +908,13 @@ fn aq_knobs_check(cfg: &Value, mut c: Option<&mut LossyCell>) -> Result<()> {
     }
     if let Some(v) = cfg.get("u16") {
         let on = v.as_bool().ok_or("u16 must be a boolean")?;
-        if on && cfg["color"] != "ycocg" {
-            return Err("u16 requires color ycocg".into());
+        if on && !matches!(cfg["color"].as_str(), Some("qybr" | "xyb")) {
+            return Err("u16 requires color qybr or xyb".into());
         }
     }
-    // Lossy 0.4 signalled color transform (R5 study): a preset name or
-    // `{"explicit": [[4],[4],[4]]}` (the decode matrix, YCoCg family only).
-    if let Some(v) = cfg.get("color_transform") {
-        let t = match v {
-            Value::String(s) => match s.as_str() {
-                "identity" => imij::ColorTransform::Identity,
-                "bt601" => imij::ColorTransform::Bt601,
-                "bt709" => imij::ColorTransform::Bt709,
-                "ycocg" => imij::ColorTransform::YCoCg,
-                _ => return Err("unknown color_transform".into()),
-            },
-            Value::Object(o) => {
-                let rows = o
-                    .get("explicit")
-                    .and_then(Value::as_array)
-                    .filter(|a| a.len() == 3)
-                    .ok_or("color_transform explicit needs 3 rows")?;
-                let mut m = [[0f32; 4]; 3];
-                for (dst, row) in m.iter_mut().zip(rows) {
-                    let r = row
-                        .as_array()
-                        .filter(|a| a.len() == 4)
-                        .ok_or("color_transform explicit rows need 4 numbers")?;
-                    for (d, x) in dst.iter_mut().zip(r) {
-                        let x = x.as_f64().ok_or("color_transform values must be numbers")?;
-                        if !x.is_finite() || x.abs() > 65536.0 || x as f32 as f64 != x {
-                            return Err(
-                                "color_transform value out of range or not f32-exact".into()
-                            );
-                        }
-                        *d = x as f32;
-                    }
-                }
-                imij::ColorTransform::Explicit(m)
-            }
-            _ => return Err("color_transform must be a name or an object".into()),
-        };
-        if cfg["color"] != "ycocg" {
-            return Err("color_transform requires color ycocg".into());
-        }
-        if cfg["u16"].as_bool() == Some(true) {
-            return Err("color_transform excludes u16".into());
-        }
-        if let Some(c) = c {
-            c.tuning.lab_mut().switches.color_transform = Some(t);
-        }
+    // Signalled color_transform (HEAD_TRANSFORM / record 17) is retired pre-freeze.
+    if cfg.get("color_transform").is_some() {
+        return Err("color_transform is retired".into());
     }
     Ok(())
 }
@@ -1298,7 +1256,10 @@ pub(crate) fn validate_config(cfg: &Value) -> Result<()> {
     }
     let variable: &[&str] = match codec {
         "imij" => {
-            if !matches!(cfg["color"].as_str(), Some("xyb" | "ycocg"))
+            if cfg["color"].as_str() == Some("ycocg") {
+                return Err("color ycocg is retired".into());
+            }
+            if !matches!(cfg["color"].as_str(), Some("xyb" | "qybr"))
                 || !matches!(
                     cfg["entropy"].as_str(),
                     Some("runlevel" | "splithuf" | "tier")
@@ -1761,8 +1722,15 @@ mod preset_tests {
                 ("entropy", json!("tier"))
             ]))
             .is_err(),
-            "fastest is YCoCg"
+            "fastest is QYbr"
         );
+        validate_config(&with(&[
+            ("color", json!("qybr")),
+            ("decode_speed", json!("fastest")),
+            ("entropy", json!("tier")),
+            ("stripe_block_rows", json!(0)),
+        ]))
+        .unwrap();
         validate_config(&with(&[("exact_blocks", json!(0))])).unwrap();
         let huf = [
             ("trellis_rate", json!("huf")),
@@ -1949,11 +1917,11 @@ mod preset_tests {
         assert!(validate_config(&cfg).is_err());
     }
 
-    /// Lossy 0.4 dequantization knobs: validation and a real encode/decode
-    /// round trip for each (matrix ids, explicit catalog, bias, u16).
+    /// Lossy dequantization knobs: validation and a real encode/decode
+    /// round trip for each (matrix ids, explicit catalog, u16, QYbr fastest tier).
     #[test]
     fn dequant_knobs_validate_and_encode() {
-        let base = json!({"codec":"imij","quality":60,"color":"ycocg","entropy":"runlevel","stripe_block_rows":8,"rdoq_lambda":0,"effort":7.5,"threads":6,"experiment":"encoder-ablation","dc_step":[0,0],"dering":true,"dc_nearest":true});
+        let base = json!({"codec":"imij","quality":60,"color":"qybr","entropy":"runlevel","stripe_block_rows":8,"rdoq_lambda":0,"effort":7.5,"threads":6,"experiment":"encoder-ablation","dc_step":[0,0],"dering":true,"dc_nearest":true});
         let with = |pairs: &[(&str, Value)]| {
             let mut c = base.clone();
             for (k, v) in pairs {
@@ -1972,10 +1940,18 @@ mod preset_tests {
             with(&[("explicit_matrix", json!("jpegli_xyb_on_ycocg"))]),
             with(&[("explicit_matrix", json!("jpegli_dist"))]),
             with(&[("u16", json!(true))]),
+            with(&[("color", json!("xyb")), ("u16", json!(true))]),
+            with(&[
+                ("decode_speed", json!("fastest")),
+                ("entropy", json!("tier")),
+                ("stripe_block_rows", json!(0)),
+            ]),
         ] {
             validate_config(&ok).unwrap();
         }
         for bad in [
+            with(&[("color", json!("ycocg"))]),
+            with(&[("color_transform", json!("bt709"))]),
             with(&[("matrix", json!(300))]),
             with(&[("channel_mul", json!([1.0, 2.0]))]),
             with(&[("channel_mul", json!([1.0, 0.0, 2.0]))]),
@@ -1985,10 +1961,6 @@ mod preset_tests {
         ] {
             assert!(validate_config(&bad).is_err(), "{bad}");
         }
-        let mut xyb_u16 = base.clone();
-        xyb_u16["u16"] = json!(true);
-        xyb_u16["color"] = json!("xyb");
-        assert!(validate_config(&xyb_u16).is_err(), "u16 needs ycocg");
         // A real encode/decode of each knob through the cell path.
         let (w, h) = (24u32, 18u32);
         let raw: Vec<u8> = (0..(w * h) as usize)
@@ -2003,6 +1975,11 @@ mod preset_tests {
             with(&[("matrix", json!(4))]),
             with(&[("explicit_matrix", json!("jpegli_dist"))]),
             with(&[("u16", json!(true))]),
+            with(&[
+                ("decode_speed", json!("fastest")),
+                ("entropy", json!("tier")),
+                ("stripe_block_rows", json!(0)),
+            ]),
         ] {
             let (data, _) = encode_cell(&cfg, &raw, w, h, 1).unwrap();
             let out = decode_rgb(decode_codec(&cfg).unwrap(), &data, w, h).unwrap();

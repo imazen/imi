@@ -368,3 +368,219 @@ fn unknown_registry_values_are_unsupported() {
         Err(Error::Unsupported("unknown plane sample type"))
     );
 }
+
+#[test]
+fn planeset_qybr_and_p3_srgb_power_roundtrip_and_preflight() {
+    use crate::Cicp;
+
+    let p3 = Cicp {
+        color_primaries: 12,
+        transfer_characteristics: 13,
+        matrix_coefficients: 0,
+        full_range: true,
+    };
+    let bt709 = Cicp {
+        color_primaries: 1,
+        transfer_characteristics: 1,
+        matrix_coefficients: 0,
+        full_range: true,
+    };
+
+    // 1. Multi-plane RGB QYbr across U8 sRGB, U8 Display P3, U16 PQ, and U16 12-bit.
+    let (w, h) = (21u32, 17u32);
+    for (label, sample, precision, cicp) in [
+        ("qybr_u8_srgb", SampleType::U8, None, Cicp::SRGB),
+        ("qybr_u8_p3", SampleType::U8, None, p3),
+        ("qybr_u16_pq", SampleType::U16, None, Cicp::BT2100_PQ),
+        (
+            "qybr_u16_12b",
+            SampleType::U16,
+            Some(12u8),
+            Cicp::BT2100_HLG,
+        ),
+    ] {
+        let mut builder = PlaneSetBuilder::new(&primary()).unwrap();
+        let ids: Vec<_> = ["R", "G", "B"]
+            .into_iter()
+            .map(|name| {
+                let mut desc = PlaneDescriptor::new(name, sample).with_cicp(cicp);
+                if let Some(bits) = precision {
+                    desc = desc.with_precision(bits);
+                }
+                builder.add_plane(desc).unwrap()
+            })
+            .collect();
+        let max_code = match (sample, precision) {
+            (SampleType::U8, _) => 255u32,
+            (SampleType::U16, Some(b)) => (1u32 << b) - 1,
+            (SampleType::U16, None) => 65535u32,
+            _ => unreachable!(),
+        };
+        let pixels: Vec<u8> = (0..(w * h) as usize)
+            .flat_map(|i| {
+                let r = ((i * 37) as u32) % (max_code + 1);
+                let g = ((i * 73 + 11) as u32) % (max_code + 1);
+                let b = ((i * 113 + 29) as u32) % (max_code + 1);
+                let mut out = Vec::new();
+                for c in [r, g, b] {
+                    if sample == SampleType::U8 {
+                        out.push(c as u8);
+                    } else {
+                        out.extend_from_slice(&(c as u16).to_ne_bytes());
+                    }
+                }
+                out
+            })
+            .collect();
+        let stride = w as usize * 3 * sample.bytes();
+        let cfg = crate::ImiEncoderConfig::lossy(92.0)
+            .with_effort(0.0)
+            .tune_lossy(|t| t.set_color(LossyColor::QYbr));
+        builder
+            .add_color_level(
+                &ids,
+                LevelDescriptor::new(w, h, 16, 16),
+                &pixels,
+                stride,
+                Channels::Rgb,
+                cfg,
+            )
+            .unwrap_or_else(|e| panic!("{label} encode failed: {e:?}"));
+        let file = builder.finish().unwrap();
+        let mut reader =
+            PlaneSetReader::open(SliceReader::new(&file), PlaneSetLimits::default()).unwrap();
+        let mut decoded = vec![0u8; pixels.len()];
+        reader
+            .decode_color_region(&ids, 0, Rect::new(0, 0, w, h), &mut decoded, stride)
+            .unwrap_or_else(|e| panic!("{label} decode failed: {e:?}"));
+        if sample == SampleType::U16 {
+            for s in decoded.as_chunks::<2>().0 {
+                assert!(u16::from_ne_bytes(*s) as u32 <= max_code, "{label} range");
+            }
+        }
+        // Single-plane crop read on green channel must match color region decode.
+        let g_stride = 7 * sample.bytes();
+        let mut crop = vec![0u8; 5 * g_stride];
+        reader
+            .decode_region(ids[1], 0, Rect::new(4, 3, 7, 5), &mut crop, g_stride)
+            .unwrap();
+        for y in 0..5 {
+            for x in 0..7 {
+                let bps = sample.bytes();
+                let dst_off = y * g_stride + x * bps;
+                let src_off = ((y + 3) * w as usize + (x + 4)) * 3 * bps + bps;
+                assert_eq!(
+                    &crop[dst_off..dst_off + bps],
+                    &decoded[src_off..src_off + bps]
+                );
+            }
+        }
+    }
+
+    // 2. Generalized SrgbPower works on Display P3 U8 & U16 XYB planes,
+    //    and QYbr works on non-sRGB / UNSPECIFIED U8 & U16 planes.
+    for (sample, cicp, color) in [
+        (SampleType::U8, bt709, LossyColor::Xyb),
+        (SampleType::U8, Cicp::UNSPECIFIED, LossyColor::QYbr),
+        (SampleType::U16, Cicp::UNSPECIFIED, LossyColor::QYbr),
+        (SampleType::U8, p3, LossyColor::Xyb),
+        (SampleType::U16, p3, LossyColor::Xyb),
+    ] {
+        let mut builder = PlaneSetBuilder::new(&primary()).unwrap();
+        let ids: Vec<_> = ["R", "G", "B"]
+            .into_iter()
+            .map(|name| {
+                builder
+                    .add_plane(PlaneDescriptor::new(name, sample).with_cicp(cicp))
+                    .unwrap()
+            })
+            .collect();
+        let stride = w as usize * 3 * sample.bytes();
+        let pixels = vec![128u8; h as usize * stride];
+        let cfg = crate::ImiEncoderConfig::lossy(90.0)
+            .with_effort(0.0)
+            .tune_lossy(|t| t.set_color(color));
+        builder
+            .add_color_level(
+                &ids,
+                LevelDescriptor::new(w, h, 16, 16),
+                &pixels,
+                stride,
+                Channels::Rgb,
+                cfg,
+            )
+            .unwrap();
+        let file = builder.finish().unwrap();
+        let mut reader =
+            PlaneSetReader::open(SliceReader::new(&file), PlaneSetLimits::default()).unwrap();
+        let mut decoded = vec![0u8; pixels.len()];
+        reader
+            .decode_color_region(&ids, 0, Rect::new(0, 0, w, h), &mut decoded, stride)
+            .unwrap();
+    }
+
+    // 3. Preflight rejects explicit XYB on unknown transfers, defaults Auto to QYbr
+    //    on unknown transfers, rejects QYbr on float planes before allocation, and
+    //    accepts known non-sRGB transfers (BT.709, Linear) on U8 XYB.
+    {
+        let mut builder = PlaneSetBuilder::new(&primary()).unwrap();
+        let u8_unspec = builder
+            .add_plane(PlaneDescriptor::new("g", SampleType::U8).with_cicp(Cicp::UNSPECIFIED))
+            .unwrap();
+        let u8_bt709 = builder
+            .add_plane(PlaneDescriptor::new("b709", SampleType::U8).with_cicp(bt709))
+            .unwrap();
+        let f32_lin = builder
+            .add_plane(PlaneDescriptor::new("f", SampleType::F32).with_cicp(Cicp {
+                color_primaries: 1,
+                transfer_characteristics: 8,
+                matrix_coefficients: 0,
+                full_range: true,
+            }))
+            .unwrap();
+        let px8 = vec![64u8; 8 * 8];
+        let pxf = vec![0u8; 8 * 8 * 4];
+        assert!(matches!(
+            builder.add_level(
+                u8_unspec,
+                LevelDescriptor::new(8, 8, 8, 8),
+                &px8,
+                8,
+                crate::ImiEncoderConfig::lossy(90.0)
+                    .with_effort(0.0)
+                    .tune_lossy(|t| t.set_color(LossyColor::Xyb)),
+            ),
+            Err(Error::Unsupported(_))
+        ));
+        builder
+            .add_level(
+                u8_unspec,
+                LevelDescriptor::new(8, 8, 8, 8),
+                &px8,
+                8,
+                crate::ImiEncoderConfig::lossy(90.0).with_effort(0.0),
+            )
+            .unwrap();
+        builder
+            .add_level(
+                u8_bt709,
+                LevelDescriptor::new(8, 8, 8, 8),
+                &px8,
+                8,
+                crate::ImiEncoderConfig::lossy(90.0).with_effort(0.0),
+            )
+            .unwrap();
+        assert!(matches!(
+            builder.add_level(
+                f32_lin,
+                LevelDescriptor::new(8, 8, 8, 8),
+                &pxf,
+                32,
+                crate::ImiEncoderConfig::lossy(90.0)
+                    .with_effort(0.0)
+                    .tune_lossy(|t| t.set_color(LossyColor::QYbr)),
+            ),
+            Err(Error::Unsupported(_))
+        ));
+    }
+}

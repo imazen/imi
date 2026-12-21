@@ -11,7 +11,7 @@ use super::{
     Geom, LossyChannelLayout, LossyConfig, LossyEntropy, RowPlanes, StripeCoefs, adaptive_enabled,
     adaptive_rdo, lossy_group_cols, small, superblock, trellis,
 };
-use crate::{Error, ImageInfo, SampleType};
+use crate::{Error, ImageInfo};
 
 /// Smallest longer side the `Compact` tier merges blocks on: merges lost at
 /// 64 px and gained from 128 px up on imazen-26 VALIDATE
@@ -40,7 +40,6 @@ pub(in crate::lossy) fn superblocks_on(
         return on;
     }
     (cfg.adaptive_partitions || cfg.decode_speed == Some(crate::DecodeSpeed::Compact))
-        && info.sample == SampleType::U8
         && info.width.max(info.height) >= SUPERBLOCK_MIN_SIDE
 }
 
@@ -71,10 +70,9 @@ pub(in crate::lossy) fn small_on(
         return on;
     }
     cfg.small_transforms
-        || (cfg.adaptive_partitions && info.sample == SampleType::U8)
+        || cfg.adaptive_partitions
         || (cfg.decode_speed == Some(crate::DecodeSpeed::Compact)
             && effort.trellis_passes() >= 1
-            && info.sample == SampleType::U8
             && info.width.max(info.height) >= SUPERBLOCK_MIN_SIDE)
 }
 

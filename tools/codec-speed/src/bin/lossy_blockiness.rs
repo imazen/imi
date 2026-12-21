@@ -154,9 +154,9 @@ fn settings(set: &str) -> Result<Vec<Setting>> {
             v.push(s.named("tile-q70-compact"));
             let mut s = base();
             s.tier = None;
-            s.color = Some(LossyColor::YCoCg);
+            s.color = Some(LossyColor::QYbr);
             s.effort = 7.5;
-            v.push(s.named("tile-q70-ycocg-effort7.5"));
+            v.push(s.named("tile-q70-qybr-effort7.5"));
             let mut s = base();
             s.dering = Some(false);
             v.push(s.named("tile-q70-dering-off"));

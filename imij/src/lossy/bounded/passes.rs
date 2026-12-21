@@ -751,15 +751,15 @@ pub(super) async fn pass1<I: PassIo>(
     // The current DC stripe's DC images (three channels; four with block
     // codes) and whether its DCs fit U16.
     let (mut dc3_acc, mut dc4_acc, mut stripe_fits) = (Vec::new(), Vec::new(), true);
-    // With exact blocks the DC image carries block codes, unless no block
-    // qualifies: both layouts' counts are collected.
-    let dc4_measure = match &sel {
-        Some(_) => Some(
+    // With exact blocks or AQ the DC image carries block codes.
+    let dc4_measure = if sel.is_some() || p.aq_on() {
+        Some(
             GroupEncodeSession::nested(p.dc_layout(true, true).0, dc_cfg)?
                 .0
                 .with_analysis(masks.0, masks.1),
-        ),
-        None => None,
+        )
+    } else {
+        None
     };
     let mut dc4_hists = dc4_measure.as_ref().map(|m| m.empty_histograms());
     // The packed exact image's token counts, for its measured tables.
@@ -1120,7 +1120,7 @@ pub(super) async fn pass1<I: PassIo>(
     };
     // The nested DC image: lossless groups with tables measured in this pass
     // (fixed tables when a DC needs I32, whose counts were not collected).
-    let codes = sel.is_some();
+    let codes = sel.is_some() || p.aq_on();
     let (dc_info, dc_cfg) = p.dc_layout(fits16, codes);
     let (dc_session, dc_head) = if fits16 {
         let hists = match &dc4_hists {
@@ -1354,7 +1354,7 @@ pub(super) async fn pass2<I: PassIo>(
     let split = p.split_dc();
     let k = p.dc_rows / p.sb as usize;
     let dcs = if prep.fits16 { 2 } else { 4 };
-    let codes = prep.exact.is_some();
+    let codes = prep.exact.is_some() || p.aq_on();
     let dch = if codes { 4 } else { NCH };
     if let Some(e) = &mut prep.exact {
         e.sel.begin();

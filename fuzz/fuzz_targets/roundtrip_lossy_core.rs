@@ -119,9 +119,10 @@ pub fn run(input: &[u8]) {
     let quality = 1.0 + (case.flags & 0x7f) as f32 % 116.0;
     let mut cfg = imij::ImiEncoderConfig::lossy(quality);
     cfg = cfg.with_effort(EFFORTS[((case.flags >> 7) & 3) as usize]);
+    let is_float = matches!(sample, SampleType::F16 | SampleType::F32);
     cfg = cfg.tune_lossy(|t| {
-        t.set_color(if case.flags & (1 << 9) != 0 {
-            LossyColor::YCoCg
+        t.set_color(if !is_float && case.flags & (1 << 9) != 0 {
+            LossyColor::QYbr
         } else {
             LossyColor::Xyb
         });

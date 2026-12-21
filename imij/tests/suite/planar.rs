@@ -1271,3 +1271,204 @@ fn planar_exhaustive_negative_header_data_and_inter_tests() {
     d4.next_frame().unwrap().unwrap();
     assert!(matches!(d4.decode_into(&mut c), Err(Error::Corrupt(_))));
 }
+
+#[test]
+fn planar_lossy_rejects_unspecified_transfer_and_qybr_across_still_and_inter() {
+    use imij::{DecodeSpeed, LossyColor, QYbrParams};
+
+    let meta = Metadata::default();
+    let lossy_auto = ImiEncoderConfig::lossy(85.0);
+    let lossy_fastest = ImiEncoderConfig::lossy(85.0).with_decode_speed(DecodeSpeed::Fastest);
+    let lossy_qybr = ImiEncoderConfig::lossy(85.0).tune_lossy(|t| t.set_color(LossyColor::QYbr));
+    let lossy_p3 = ImiEncoderConfig::lossy(85.0)
+        .tune_lossy(|t| t.set_qybr_params(Some(QYbrParams::DISPLAY_P3)));
+
+    let y_unk = PlanarInfo::new(8, 8, vec![PlaneSpec::new(PlanarRole::Y, SampleType::U8)])
+        .with_cicp(Cicp::UNSPECIFIED);
+    let rgb_unk = PlanarInfo::new(
+        8,
+        8,
+        vec![
+            PlaneSpec::new(PlanarRole::R, SampleType::U8),
+            PlaneSpec::new(PlanarRole::G, SampleType::U8),
+            PlaneSpec::new(PlanarRole::B, SampleType::U8),
+        ],
+    )
+    .with_cicp(Cicp::UNSPECIFIED);
+    let cmyk_default = PlanarInfo::new(
+        8,
+        8,
+        vec![
+            PlaneSpec::new(PlanarRole::Cyan, SampleType::U8),
+            PlaneSpec::new(PlanarRole::Magenta, SampleType::U8),
+            PlaneSpec::new(PlanarRole::Yellow, SampleType::U8),
+            PlaneSpec::new(PlanarRole::Key, SampleType::U8),
+        ],
+    );
+
+    // 1. Still + inter callers: unspecified-transfer integer planar lossy MUST fail
+    // closed with Unsupported (never strip a QYbr inner header behind an XYB outer header).
+    for (label, info) in [
+        ("Y_unk", &y_unk),
+        ("RGB_unk", &rgb_unk),
+        ("CMYK_default", &cmyk_default),
+    ] {
+        let bufs: Vec<Vec<u8>> = (0..info.plane_count()).map(|_| vec![42u8; 64]).collect();
+        let slices = as_slices(info, &bufs);
+
+        let err = encode_planar(info, &slices, &meta, &lossy_auto)
+            .unwrap_err()
+            .decompose()
+            .0;
+        assert!(
+            matches!(err, Error::Unsupported(_)),
+            "{label} still Auto expected Unsupported, got {err:?}"
+        );
+
+        let cfgs = vec![lossy_auto.clone(); info.plane_count()];
+        let err_wc = encode_planar_with_configs(
+            info,
+            &slices,
+            &meta,
+            &cfgs,
+            DirectoryPlacement::None,
+            false,
+        )
+        .unwrap_err()
+        .decompose()
+        .0;
+        assert!(
+            matches!(err_wc, Error::Unsupported(_)),
+            "{label} with_configs Auto expected Unsupported, got {err_wc:?}"
+        );
+
+        let mut fenc = PlanarFrameEncoder::new(
+            info.clone(),
+            meta.clone(),
+            FrameConfig::new(lossy_auto.clone()),
+        )
+        .unwrap();
+        let err_frame = fenc
+            .push_frame(&slices, FrameDuration::from_millis(16))
+            .unwrap_err();
+        assert!(
+            matches!(err_frame, Error::Unsupported(_)),
+            "{label} PlanarFrameEncoder Auto expected Unsupported, got {err_frame:?}"
+        );
+
+        let mut senc = PlanarSequenceEncoder::new(
+            SequenceKind::Animation,
+            FrameConfig::new(lossy_auto.clone()),
+        );
+        let err_seq = senc
+            .push(
+                info,
+                &slices,
+                None,
+                FrameDuration::from_millis(16),
+                None,
+                None,
+            )
+            .unwrap_err();
+        assert!(
+            matches!(err_seq, Error::Unsupported(_)),
+            "{label} PlanarSequenceEncoder Auto expected Unsupported, got {err_seq:?}"
+        );
+    }
+
+    // 2. Known sRGB planar: explicit QYbr and qybr_params MUST fail with Unsupported;
+    // Auto and Fastest (implicit) encode as XYB and roundtrip across still, frame, and sequence.
+    let y_srgb = PlanarInfo::new(8, 8, vec![PlaneSpec::new(PlanarRole::Y, SampleType::U8)])
+        .with_cicp(Cicp::SRGB);
+    let rgb_srgb = PlanarInfo::new(
+        8,
+        8,
+        vec![
+            PlaneSpec::new(PlanarRole::R, SampleType::U8),
+            PlaneSpec::new(PlanarRole::G, SampleType::U8),
+            PlaneSpec::new(PlanarRole::B, SampleType::U8),
+        ],
+    )
+    .with_cicp(Cicp::SRGB);
+
+    for (label, info) in [("Y_srgb", &y_srgb), ("RGB_srgb", &rgb_srgb)] {
+        let bufs = make_planes(info, 77);
+        let slices = as_slices(info, &bufs);
+
+        for (cname, bad_cfg) in [("explicit_qybr", &lossy_qybr), ("qybr_params", &lossy_p3)] {
+            let err = encode_planar(info, &slices, &meta, bad_cfg)
+                .unwrap_err()
+                .decompose()
+                .0;
+            assert!(
+                matches!(err, Error::Unsupported(_)),
+                "{label} {cname} expected Unsupported, got {err:?}"
+            );
+        }
+
+        for (cname, ok_cfg) in [("auto", &lossy_auto), ("fastest_auto", &lossy_fastest)] {
+            let file = encode_planar(info, &slices, &meta, ok_cfg).unwrap();
+            assert_eq!(
+                imij::header(&file).unwrap().lossy_color,
+                Some(LossyColor::Xyb),
+                "{label} {cname}"
+            );
+            decode_planar(&file).unwrap();
+        }
+    }
+
+    // Inter planar frame encoder + sequence encoder controls on sRGB Y.
+    let f0 = make_planes(&y_srgb, 11);
+    let mut f1 = f0.clone();
+    f1[0][0] ^= 0x3F;
+    let mut fenc = PlanarFrameEncoder::new(
+        y_srgb.clone(),
+        meta.clone(),
+        FrameConfig::new(lossy_auto.clone()),
+    )
+    .unwrap();
+    fenc.push_frame(&as_slices(&y_srgb, &f0), FrameDuration::from_millis(16))
+        .unwrap();
+    fenc.push_frame(&as_slices(&y_srgb, &f1), FrameDuration::from_millis(16))
+        .unwrap();
+    let anim = fenc.finish().unwrap();
+    let mut fdec = PlanarFrameDecoder::new(&anim).unwrap();
+    let mut canvas = PlanarImage::zeroed(y_srgb.clone()).unwrap();
+    assert!(fdec.next_frame().unwrap().is_some());
+    fdec.decode_into(&mut canvas).unwrap();
+    assert!(fdec.next_frame().unwrap().is_some());
+    fdec.decode_into(&mut canvas).unwrap();
+
+    let mut senc =
+        PlanarSequenceEncoder::new(SequenceKind::Animation, FrameConfig::new(lossy_auto));
+    let r0 = senc
+        .push(
+            &y_srgb,
+            &as_slices(&y_srgb, &f0),
+            None,
+            FrameDuration::from_millis(16),
+            None,
+            None,
+        )
+        .unwrap();
+    let _r1 = senc
+        .push(
+            &y_srgb,
+            &as_slices(&y_srgb, &f1),
+            None,
+            FrameDuration::from_millis(16),
+            Some((0, &r0)),
+            None,
+        )
+        .unwrap();
+    let seq = senc.finish().unwrap();
+    let mut sdec = PlanarFrameDecoder::new(&seq).unwrap();
+    assert_eq!(sdec.frame_count(), 2);
+    let mut prev_img = PlanarImage::zeroed(y_srgb.clone()).unwrap();
+    let mut cur_img = PlanarImage::zeroed(y_srgb.clone()).unwrap();
+    assert!(sdec.next_frame().unwrap().is_some());
+    sdec.decode_into(&mut prev_img).unwrap();
+    let fh1 = sdec.next_frame().unwrap().unwrap();
+    let refr = fh1.reference_index.map(|_| &prev_img);
+    sdec.decode_into_with_reference(&mut cur_img, refr).unwrap();
+}

@@ -112,7 +112,7 @@ pub fn encode(
     if !quality.is_finite() || !(0.0..=116.0).contains(&quality) {
         return Err(Error::InvalidInput("Gaborish lab quality"));
     }
-    if !matches!(color, LossyColor::Xyb | LossyColor::YCoCg) {
+    if !matches!(color, LossyColor::Xyb | LossyColor::QYbr) {
         return Err(Error::Unsupported("Gaborish lab RGB8 color"));
     }
     let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
@@ -225,7 +225,7 @@ fn profile(wrapper: &[u8]) -> Result<Profile<'_>, Error> {
         return Err(Error::Unsupported("Gaborish lab requires RGB8 sRGB"));
     }
     let (color, steps) = chroma_lab::unpack_parameters(inner)?;
-    if !matches!(color, LossyColor::Xyb | LossyColor::YCoCg) {
+    if !matches!(color, LossyColor::Xyb | LossyColor::QYbr) {
         return Err(Error::Unsupported("Gaborish lab RGB8 color"));
     }
     Ok(Profile {

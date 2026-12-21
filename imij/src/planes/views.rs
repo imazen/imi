@@ -465,9 +465,120 @@ impl<R: ReadAt> PlaneSetReader<R> {
             }
             ViewBacking::Primary => self.with_read_request(|reader| {
                 let workers = reader.limits.decode_workers;
-                reader
-                    .primary_region_reader()?
-                    .decode_region_threads(rect, output, stride, workers)
+                let max_decoded_work = reader.limits.max_decoded_work;
+                let mut primary = reader.primary_region_reader()?;
+                let info = primary.info().clone();
+                if rect.width == 0
+                    || rect.height == 0
+                    || rect
+                        .x
+                        .checked_add(rect.width)
+                        .is_none_or(|v| v > info.width)
+                    || rect
+                        .y
+                        .checked_add(rect.height)
+                        .is_none_or(|v| v > info.height)
+                {
+                    return Err(Error::InvalidInput("ROI outside view"));
+                }
+                let row_bytes = (rect.width as usize)
+                    .checked_mul(info.bytes_per_pixel())
+                    .ok_or(Error::TooLarge)?;
+                let output_bytes = (row_bytes as u64)
+                    .checked_mul(u64::from(rect.height))
+                    .ok_or(Error::TooLarge)?;
+                if output_bytes > max_decoded_work
+                    || primary.region_decoded_bytes(rect)? > max_decoded_work
+                {
+                    return Err(Error::TooLarge);
+                }
+                primary.decode_region_threads(rect, output, stride, workers)
+            }),
+        }
+    }
+
+    /// Decode an 8-bit `Rgb` or `Rgba` native view region directly into
+    /// interleaved `RGBA8` (`stride >= rect.width * 4`). `Rgb` views receive
+    /// opaque alpha (`255`) with bit-identical RGB channels to
+    /// [`Self::decode_view_region`]; unverified V4 lossy tiles write RGBA8
+    /// directly without an intermediate RGB8 pass.
+    pub fn decode_view_region_rgba(
+        &mut self,
+        id: u64,
+        rect: Rect,
+        output: &mut [u8],
+        stride: usize,
+    ) -> Result<(), Error> {
+        let backing = self.view_backing(id)?;
+        match backing {
+            ViewBacking::Level { plane, level } => {
+                let (info, components) = backing_info(&self.dir, plane, level)?;
+                if info.sample != SampleType::U8
+                    || !matches!(info.channels, Channels::Rgb | Channels::Rgba)
+                {
+                    return Err(Error::InvalidInput(
+                        "RGBA8 view decode requires RGB8 or RGBA8",
+                    ));
+                }
+                if info.channels == Channels::Rgba {
+                    return self.decode_color_levels(&components[..4], rect, output, stride);
+                }
+                self.decode_components(&components[..3], rect, output, stride, true, true)
+            }
+            ViewBacking::Primary => self.with_read_request(|reader| {
+                let workers = reader.limits.decode_workers;
+                let max_decoded_work = reader.limits.max_decoded_work;
+                let mut primary = reader.primary_region_reader()?;
+                let info = primary.info().clone();
+                if info.sample != SampleType::U8
+                    || !matches!(info.channels, Channels::Rgb | Channels::Rgba)
+                {
+                    return Err(Error::InvalidInput(
+                        "RGBA8 view decode requires RGB8 or RGBA8",
+                    ));
+                }
+                if rect.width == 0
+                    || rect.height == 0
+                    || rect
+                        .x
+                        .checked_add(rect.width)
+                        .is_none_or(|v| v > info.width)
+                    || rect
+                        .y
+                        .checked_add(rect.height)
+                        .is_none_or(|v| v > info.height)
+                {
+                    return Err(Error::InvalidInput("ROI outside view"));
+                }
+                let row_rgba = (rect.width as usize)
+                    .checked_mul(4)
+                    .ok_or(Error::TooLarge)?;
+                let end = stride
+                    .checked_mul(rect.height as usize - 1)
+                    .and_then(|v| v.checked_add(row_rgba))
+                    .ok_or(Error::TooLarge)?;
+                if stride < row_rgba || output.len() < end {
+                    return Err(Error::InvalidInput("ROI output stride/buffer"));
+                }
+                let output_bytes = (row_rgba as u64)
+                    .checked_mul(u64::from(rect.height))
+                    .ok_or(Error::TooLarge)?;
+                if output_bytes > max_decoded_work
+                    || primary.region_decoded_bytes(rect)? > max_decoded_work
+                {
+                    return Err(Error::TooLarge);
+                }
+                if info.channels == Channels::Rgba {
+                    return primary.decode_region_threads(rect, output, stride, workers);
+                }
+                // Decode RGB8 directly into the caller's RGBA8 stride (row_rgb <= row_rgba <= stride)
+                // and expand each row backwards in-place: zero extra RGB scratch allocation.
+                primary.decode_region_threads(rect, output, stride, workers)?;
+                for y in 0..rect.height as usize {
+                    let row = &mut output[y * stride..][..row_rgba];
+                    super::decode::expand_rgb8_row_to_rgba8_in_place(row, rect.width as usize);
+                }
+                Ok(())
             }),
         }
     }
@@ -484,12 +595,20 @@ impl<R: ReadAt> PlaneSetReader<R> {
         &mut self,
     ) -> Result<crate::region::RegionReader<PrimarySource<'_, R>>, Error> {
         // The outer reader verifies the checksum over the complete file.
+        // `with_read_request` enforces `max_compressed_work` on every byte read
+        // (including cSUM piece rounding), and the callers check `max_decoded_work`
+        // against both output bytes and intersecting primary group bytes before
+        // decoding.
         let limits = crate::Limits {
             max_pixels: self.limits.max_plane_pixels,
-            max_bytes: self.limits.max_compressed_work,
+            max_bytes: self
+                .limits
+                .max_decoded_work
+                .max(self.limits.max_compressed_work),
             verify_checksum: false,
         };
         let verify = self.limits.verify_scoped_pixels;
+        let verify_bitmap = self.limits.verify_bitmap_checksum;
         let profile = self.limits.v4_profile;
         let mut reader = crate::region::RegionReader::open_profiled(
             PrimarySource { reader: self },
@@ -497,6 +616,7 @@ impl<R: ReadAt> PlaneSetReader<R> {
             profile,
         )?;
         reader.set_scoped_pixel_verification(verify);
+        reader.set_bitmap_checksum_verification(verify_bitmap);
         Ok(reader)
     }
 }

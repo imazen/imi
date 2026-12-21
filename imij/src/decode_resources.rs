@@ -106,6 +106,11 @@ impl DecodePolicy {
         self
     }
 
+    pub(crate) fn with_bitmap_checks(mut self, verify: bool) -> Self {
+        self.bitmap_checks = verify;
+        self
+    }
+
     /// Require the given V4 scoped integrity suite at each decoded DATA setup.
     ///
     /// The setup must declare the suite in the selected scope and the build
@@ -337,6 +342,16 @@ impl DecodeSession {
 }
 
 impl<C: Fn() -> bool + Sync> DecodeSession<C> {
+    pub(crate) fn seed_v4_scratch(&self, scratch: Option<Box<crate::v4::decode::DecodeScratch>>) {
+        if let Some(s) = scratch {
+            *self.v4_scratch.borrow_mut() = Some(s);
+        }
+    }
+
+    pub(crate) fn take_v4_scratch(&self) -> Option<Box<crate::v4::decode::DecodeScratch>> {
+        self.v4_scratch.borrow_mut().take()
+    }
+
     pub(crate) fn v4_scratch_guard(&self) -> V4ScratchGuard<'_, C> {
         let scratch = self
             .v4_scratch
@@ -1161,6 +1176,10 @@ impl<T: Default, K> Default for V4Scratch<T, K> {
 }
 
 impl<T, K> V4Scratch<T, K> {
+    pub(crate) fn value(&self) -> &T {
+        &self.value
+    }
+
     /// Release the active call's retained memory charge while keeping warm
     /// backing buffers intact for the next call with the same shape key.
     pub(crate) fn release_charge(&mut self) {

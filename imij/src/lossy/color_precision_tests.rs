@@ -35,18 +35,20 @@ impl ErrorCounts {
     }
 }
 
-fn forward(planes: &mut [Vec<f32>; 3], xyb: bool, scale: [f32; 3]) {
+fn forward(planes: &mut [Vec<f32>; 3], color: LossyColor, full: f32, scale: [f32; 3]) {
     let [a, b, c] = planes;
-    enc_simd::color_rows(
-        xyb,
-        scale,
-        &color::OPSIN_F32,
-        color::OPSIN_BIAS,
-        color::CBRT_BIAS,
-        a,
-        b,
-        c,
-    );
+    match color {
+        LossyColor::Xyb => enc_simd::color_rows(
+            scale,
+            &color::OPSIN_F32,
+            color::OPSIN_BIAS,
+            color::CBRT_BIAS,
+            a,
+            b,
+            c,
+        ),
+        LossyColor::QYbr => qybr::forward_rows(qybr::QYbrParams::SRGB, full, scale, a, b, c),
+    }
 }
 
 fn lift(rgb: [i64; 3]) -> [i64; 3] {
@@ -110,6 +112,7 @@ fn xyb_rgb8_exhaustive_without_dct() {
     let scale = LossyColor::Xyb.default_scales();
     let inv = scale.map(|v| 1.0 / v);
     let mut counts = ErrorCounts::default();
+    let mut row = [0u8; 256 * 3];
     for r in 0..256 {
         for g in 0..256 {
             let mut planes = [
@@ -117,10 +120,12 @@ fn xyb_rgb8_exhaustive_without_dct() {
                 vec![color::SRGB8_TO_LINEAR[g] as f32; 256],
                 (0..256).map(|b| color::SRGB8_TO_LINEAR[b] as f32).collect(),
             ];
-            forward(&mut planes, true, scale);
+            forward(&mut planes, LossyColor::Xyb, 255.0, scale);
+            xyb_power::row_u8(
+                false, &planes[0], &planes[1], &planes[2], inv, &mut row, 256,
+            );
             for b in 0..256 {
-                let decoded =
-                    color::inverse_px(LossyColor::Xyb, inv, core::array::from_fn(|c| planes[c][b]));
+                let decoded = [row[b * 3], row[b * 3 + 1], row[b * 3 + 2]];
                 counts.add([r as u16, g as u16, b as u16], decoded.map(u16::from));
             }
         }
@@ -171,7 +176,9 @@ fn corpus16() -> Vec<[u16; 3]> {
 #[test]
 fn u16_color_and_transfer_error_are_measured_separately() {
     let cases = corpus16();
-    let mut ycocg = ErrorCounts::default();
+    let mut qybr_err = ErrorCounts::default();
+    let qybr_scale = envelope::defaults(LossyColor::QYbr, InputKind::U16);
+    let qybr_inv = qybr_scale.map(|v| 1.0 / v);
     for source in cases.chunks(256) {
         let n = source.len().next_multiple_of(8);
         let mut planes = core::array::from_fn(|c| {
@@ -179,33 +186,29 @@ fn u16_color_and_transfer_error_are_measured_separately() {
                 .map(|i| source[i.min(source.len() - 1)][c] as f32)
                 .collect()
         });
-        let scale = [1.0 / 257.0; 3];
-        forward(&mut planes, false, scale);
+        forward(&mut planes, LossyColor::QYbr, 65535.0, qybr_scale);
+        let mut out = vec![0u8; n * 6];
+        qybr::row_u16(
+            false,
+            qybr::QYbrParams::SRGB,
+            &planes[0],
+            &planes[1],
+            &planes[2],
+            qybr_inv,
+            &mut out,
+            n,
+        );
         for (i, &rgb) in source.iter().enumerate() {
-            // Integer lifting can feed the current wire only after restoring
-            // the half/quarter parity terms expected by its float inverse.
-            let lifted = lift(rgb.map(i64::from));
-            let parity_co = (lifted[1] & 1) as f32;
-            let compatible = [
-                lifted[0] as f32 + (lifted[2] & 1) as f32 * 0.5 + parity_co * 0.25,
-                lifted[1] as f32,
-                lifted[2] as f32 - parity_co * 0.5,
+            let dec = [
+                u16::from_ne_bytes([out[i * 6], out[i * 6 + 1]]),
+                u16::from_ne_bytes([out[i * 6 + 2], out[i * 6 + 3]]),
+                u16::from_ne_bytes([out[i * 6 + 4], out[i * 6 + 5]]),
             ];
-            assert_eq!(
-                compatible.map(|v| (v * scale[0]).to_bits()),
-                core::array::from_fn(|c| planes[c][i].to_bits())
-            );
-            ycocg.add(
-                rgb,
-                color::inverse_ycocg16(
-                    scale.map(|v| 1.0 / v),
-                    core::array::from_fn(|c| planes[c][i]),
-                ),
-            );
+            qybr_err.add(rgb, dec);
         }
     }
-    ycocg.report("U16 YCoCg color-only sampled");
-    assert_eq!(ycocg.maximum, 0, "{ycocg:?}");
+    qybr_err.report("U16 QYbr color-only sampled");
+    assert!(qybr_err.maximum <= 1, "{qybr_err:?}");
     for transfer in [
         transfer::Transfer::Srgb,
         transfer::Transfer::Pq,
@@ -227,7 +230,7 @@ fn u16_color_and_transfer_error_are_measured_separately() {
                     .map(|i| lut[source[i.min(source.len() - 1)][c] as usize])
                     .collect()
             });
-            forward(&mut planes, true, scale);
+            forward(&mut planes, LossyColor::Xyb, 65535.0, scale);
             for (i, &rgb) in source.iter().enumerate() {
                 transfer_error.add(
                     rgb,
@@ -262,17 +265,14 @@ fn separate_color_dct_arithmetic_and_quantization() {
             .map(|c| transfer.decode(c as f64 / 65535.0) as f32)
             .collect();
         let table = transfer.table();
-        for color in [LossyColor::YCoCg, LossyColor::Xyb] {
+        for color in [LossyColor::QYbr, LossyColor::Xyb] {
             let xyb = color == LossyColor::Xyb;
-            let scale = if xyb {
-                color.default_scales()
-            } else {
-                [1.0 / 257.0; 3]
-            };
+            let scale = envelope::defaults(color, InputKind::U16);
             let inverse = scale.map(|v| 1.0 / v);
-            let steps = QParams::from_quality(116.0, color, if xyb { 2 } else { 0 }).steps();
+            let steps =
+                QParams::from_quality(116.0, color, color.preferred_encoder_matrix()).steps();
             let mut counters: [ErrorCounts; 3] = core::array::from_fn(|_| ErrorCounts::default());
-            // Fixed evenly spaced64-pixel blocks include axes, ramps, edge
+            // Fixed evenly spaced 64-pixel blocks include axes, ramps, edge
             // tuples and mixed colors; this is synthetic coverage, not RD.
             for block in 0..1024 {
                 let start = block * (cases.len() - 64) / 1023;
@@ -283,7 +283,7 @@ fn separate_color_dct_arithmetic_and_quantization() {
                         .map(|p| if xyb { lut[p[c] as usize] } else { p[c] as f32 })
                         .collect()
                 });
-                forward(&mut planes, xyb, scale);
+                forward(&mut planes, color, 65535.0, scale);
                 let mut dct_planes = planes.clone();
                 let mut quant_planes = planes.clone();
                 for c in 0..3 {
@@ -320,7 +320,8 @@ fn separate_color_dct_arithmetic_and_quantization() {
                             color::inverse_xyb_linear(inverse, coded)
                                 .map(|v| transfer::encode16(&table, transfer.linear_max_f32(), v))
                         } else {
-                            color::inverse_ycocg16(inverse, coded)
+                            qybr::inverse_px(qybr::QYbrParams::SRGB, 65535.0, inverse, coded)
+                                .map(|v| color::rne_pos(v.clamp(0.0, 65535.0)) as u16)
                         };
                         counters[stage].add(source[i], output);
                     }

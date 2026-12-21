@@ -298,6 +298,14 @@ pub(crate) struct FastLzScratch {
     filter: registry::FilterScratch,
 }
 
+impl FastLzScratch {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.raw
+            .capacity()
+            .saturating_add(self.filter.retained_bytes())
+    }
+}
+
 impl Default for FastLzScratch {
     fn default() -> Self {
         Self {

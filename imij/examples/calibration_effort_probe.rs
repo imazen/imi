@@ -20,7 +20,7 @@ fn main() {
     };
     let decode = |cfg: &ImiEncoderConfig| imij::decode(&encode(cfg)).unwrap().1;
     println!("color\tquality\teffort\tdifferent_samples\ttotal_samples\tmode");
-    for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+    for color in [LossyColor::Xyb, LossyColor::QYbr] {
         for q in [1.0, 5.0, 12.0, 30.0, 70.0, 100.0] {
             let base = decode(
                 &imij::ImiEncoderConfig::lossy(q)
@@ -74,7 +74,7 @@ fn main() {
     println!(
         "geometry_color\tquality\teffort\tstripe_block_rows\tdifferent_samples\ttotal_samples"
     );
-    for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+    for color in [LossyColor::Xyb, LossyColor::QYbr] {
         for q in [1.0, 5.0, 12.0, 30.0, 70.0, 100.0] {
             for effort in [7.5, 9.0, 9.9, 10.0] {
                 let cfg = imij::ImiEncoderConfig::lossy(q)

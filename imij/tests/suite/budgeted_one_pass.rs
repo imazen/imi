@@ -73,7 +73,7 @@ fn caller_supplied_aq_remains_an_explicit_refusal() {
     assert!(matches!(
         BoundedLossySession::one_pass(info.clone(), &Metadata::default(), &cfg, 1 << 20, 32 << 20),
         Err(StreamEncodeError::Codec(Error::Unsupported(
-            "bounded lossy encoding excludes AQ"
+            "bounded lossy encoding excludes lab AQ maps/fields"
         )))
     ));
     assert!(matches!(
@@ -87,7 +87,7 @@ fn caller_supplied_aq_remains_an_explicit_refusal() {
             1 << 20
         ),
         Err(StreamEncodeError::Codec(Error::Unsupported(
-            "bounded lossy encoding excludes AQ"
+            "bounded lossy encoding excludes lab AQ maps/fields"
         )))
     ));
 }

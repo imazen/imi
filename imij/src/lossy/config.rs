@@ -1,12 +1,10 @@
-//! Lossy encoder configuration, color transform, and lab
-//! experiment switches.
+//! Lossy encoder configuration and lab experiment switches.
 
 #[cfg(feature = "encode")]
 use alloc::vec::Vec;
 
 #[cfg(feature = "lab")]
 use super::LossyTrellis;
-use super::color;
 #[cfg(feature = "lab")]
 use super::{
     DC_LANES_LAB, DC_NEAREST, DC_STEP_OVERRIDE, DC_STRIPES_LAB, TABLE_K_DEFAULT, TABLE_K_SEARCH,
@@ -18,71 +16,6 @@ use super::{
 };
 #[cfg(feature = "encode")]
 use crate::{Error, ImageInfo};
-
-/// Lossy 0.4 signalled linear color transform (the parameter envelope's
-/// transform byte): the decoder applies `m[j] = [M_j0, M_j1, M_j2, O_j]` to
-/// the unscaled coded planes, `rgb_j = M_j0*c0 + M_j1*c1 + M_j2*c2 + O_j`
-/// (code-value domain, no FMA). [`Self::YCoCg`] is today's lifting, so its
-/// pixels are unchanged; `XYB` files never carry one.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ColorTransform {
-    /// Identity RGB (id 1).
-    Identity,
-    /// YCbCr BT.601 (id 2).
-    Bt601,
-    /// YCbCr BT.709 (id 3).
-    Bt709,
-    /// YCoCg (id 4): the same pixels as today's lifting, explicitly
-    /// signalled.
-    YCoCg,
-    /// An explicit decode matrix `[M | O]` (id 63), finite and bounded.
-    Explicit([[f32; 4]; 3]),
-}
-
-impl ColorTransform {
-    /// The envelope's transform byte.
-    #[cfg(feature = "encode")]
-    pub(crate) fn id(self) -> u8 {
-        match self {
-            Self::Identity => 1,
-            Self::Bt601 => 2,
-            Self::Bt709 => 3,
-            Self::YCoCg => 4,
-            Self::Explicit(_) => 63,
-        }
-    }
-
-    /// The normative decode matrix, or `None` for the YCoCg lifting.
-    pub(crate) fn decode(self) -> Option<[[f32; 4]; 3]> {
-        match self {
-            Self::Identity => Some(color::TRANSFORM_IDENTITY),
-            Self::Bt601 => Some(color::TRANSFORM_BT601),
-            Self::Bt709 => Some(color::TRANSFORM_BT709),
-            Self::YCoCg => None,
-            Self::Explicit(m) => Some(m),
-        }
-    }
-
-    /// The encoder's forward `[A | B]` (`coded = A * rgb + B`), or `None`
-    /// for the YCoCg lifting. `A` is the algebraic inverse of the decode
-    /// matrix, computed in f64 from the normative f32 values.
-    #[cfg(feature = "encode")]
-    pub(crate) fn forward(self) -> Option<[[f32; 4]; 3]> {
-        match self {
-            Self::YCoCg => None,
-            Self::Identity => Some(color::TRANSFORM_IDENTITY),
-            t => color::forward_linear(&t.decode()?),
-        }
-    }
-
-    /// Whether an explicit matrix is finite and bounded.
-    pub(crate) fn explicit_valid(m: &[[f32; 4]; 3]) -> bool {
-        m.iter()
-            .flatten()
-            .all(|v| v.is_finite() && v.abs() <= 65536.0)
-    }
-}
 
 /// LAB: an AQ map from jpegli's adaptive quantization field
 /// (`LossyConfig::aq_field`): per block the AC step multiplier
@@ -146,12 +79,6 @@ pub struct LossyLabSwitches {
     /// quantize with identical steps. `None` (default): off; `LossyConfig::
     /// matrix` selects the id. Boxed: the tables are 768 bytes.
     pub explicit_matrix: Option<alloc::boxed::Box<[[f32; 64]; 3]>>,
-    /// Signalled linear color transform (feature `color_transform`, YCoCg
-    /// code-value input only): replaces the YCoCg lifting with the given
-    /// transform. `None` (default): off. The YCoCg variant writes the
-    /// explicit id but decodes through the same lifting, so its pixels are
-    /// today's exactly.
-    pub color_transform: Option<ColorTransform>,
     /// Superblocks (`superblock.rs`): `Some(true)` merges on any tier and
     /// image size wherever the format allows (default layouts, no keep
     /// blocks, no trellis), `Some(false)` never; `None` follows the
@@ -243,7 +170,6 @@ impl LossyLabSwitches {
             table_k_mode: Some(Self::TABLE_K_PRODUCTION),
             // No process-global fallback: `None` is the production value.
             explicit_matrix: None,
-            color_transform: None,
             superblocks: None,
             superblock_shapes: None,
             small: None,
@@ -292,7 +218,6 @@ impl LossyLabSwitches {
                 },
             ),
             explicit_matrix: self.explicit_matrix,
-            color_transform: self.color_transform,
             superblocks: self.superblocks,
             superblock_shapes: self.superblock_shapes,
             small: self.small,
@@ -318,7 +243,11 @@ pub(crate) struct LossyConfig {
     /// [`Self::quality`]. Set by [`Self::with_quality`].
     pub quality_target: Option<LossyQuality>,
     pub color: LossyColor,
-    /// Per-color-plane transform and sampling, in Y/X/B−Y or Y/Co/Cg order.
+    /// Whether `color` was explicitly selected by the caller (distinguishes
+    /// tier-defaulted `DecodeSpeed::Fastest` from an explicit `QYbr` request on
+    /// float samples, or auto unknown-transfer fallback from explicit `Xyb`).
+    pub color_explicit: bool,
+    /// Per-color-plane transform and sampling, in Y/X/B−Y or Y_cl/By/Rg order.
     pub channel_layouts: [LossyChannelLayout; 3],
     /// Compact rANS restart states where they are smaller (run-level
     /// entropy), enabled by default. Disable to always store full
@@ -377,8 +306,7 @@ pub(crate) struct LossyConfig {
     /// the entropy mode per image.
     pub decode_speed: Option<crate::DecodeSpeed>,
     /// Base quantization matrix id (see `QParams::base`); 255 (default) =
-    /// automatic: jpegli XYB shapes (2) for XYB, distance-dependent matrix 5
-    /// for YCoCg; YCoCg falls back to Annex K (0) if matrix 5 exceeds bounds.
+    /// automatic: jpegli XYB shapes (2) for XYB, chroma-capped matrix 6 for QYbr.
     #[doc(hidden)]
     pub matrix: u8,
     /// Column groups: stripes split into independent column ranges of this
@@ -427,11 +355,9 @@ pub(crate) struct LossyConfig {
     /// superblock merges (`SPEC §2.9`) and `4x4` small transforms (`SPEC §2.11`)
     /// across all efforts (`0..=10`) and entropy modes (`RunLevel` and `SplitHuf`).
     pub adaptive_partitions: bool,
-    /// Optional Lossy 0.4 linear color transform (`SPEC §2.8` Record 17,
-    /// `Feature::ColorTransform`). Setting `Some(ColorTransform::Identity)` with
-    /// `LossyColor::YCoCg` codes the raw channels directly without XYB or YCoCg
-    /// cross-channel mixing.
-    pub color_transform: Option<ColorTransform>,
+    /// Explicit `QYbr` parameters when `color == LossyColor::QYbr` (`None` =
+    /// auto-derived from `ImageInfo::cicp` / `parametric_cicp`).
+    pub qybr_params: Option<super::QYbrParams>,
     /// LAB: low-frequency AC prediction from neighbouring DCs (bit 0:
     /// AC01/AC10, bit 1: also AC02/AC20/AC11, bit 2: neighbours limited to
     /// the DC stripe, bit 3: only where the two one-sided DC slopes agree
@@ -494,6 +420,7 @@ impl Default for LossyConfig {
             quality: 90.0,
             quality_target: None,
             color: LossyColor::Xyb,
+            color_explicit: false,
             channel_layouts: [LossyChannelLayout::default(); 3],
             compact_streams: true,
             local_ans_contexts: false,
@@ -522,7 +449,7 @@ impl Default for LossyConfig {
             small_transforms: false,
             freq_zero_bias: false,
             adaptive_partitions: false,
-            color_transform: None,
+            qybr_params: None,
             #[cfg(feature = "lab")]
             lf_pred: 0,
             #[cfg(feature = "lab")]
@@ -574,6 +501,12 @@ impl LossyConfig {
     #[cfg(all(test, feature = "encode"))]
     pub fn with_color(mut self, color: LossyColor) -> Self {
         self.color = color;
+        self.color_explicit = true;
+        self
+    }
+    #[cfg(all(test, feature = "encode"))]
+    pub fn with_qybr_params(mut self, params: Option<super::QYbrParams>) -> Self {
+        self.qybr_params = params;
         self
     }
     /// Sets the quality: a bare number or [`LossyQuality::Scale`] is the
@@ -613,17 +546,6 @@ impl LossyConfig {
     #[cfg(all(test, feature = "encode"))]
     pub fn with_freq_zero_bias(mut self, enabled: bool) -> Self {
         self.freq_zero_bias = enabled;
-        self
-    }
-    #[cfg(all(test, feature = "encode"))]
-    pub fn with_color_transform(mut self, transform: Option<ColorTransform>) -> Self {
-        self.color_transform = transform;
-        if transform.is_some() {
-            self.color = LossyColor::YCoCg;
-        }
-        if transform == Some(ColorTransform::Identity) && self.channel_mul.is_none() {
-            self.channel_mul = Some([1.0, 1.0, 1.0]);
-        }
         self
     }
     #[cfg(all(test, feature = "encode"))]
@@ -675,7 +597,7 @@ impl LossyConfig {
         match (self.entropy, self.color) {
             (LossyEntropy::RunLevel, _) => D::Compact,
             (LossyEntropy::SplitHuf, LossyColor::Xyb) => D::Fast,
-            (LossyEntropy::SplitHuf, LossyColor::YCoCg) => D::Fastest,
+            (LossyEntropy::SplitHuf, LossyColor::QYbr) => D::Fastest,
         }
     }
 }

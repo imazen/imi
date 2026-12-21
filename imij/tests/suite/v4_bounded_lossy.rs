@@ -98,9 +98,9 @@ fn v4_data_setup_layout(file: &[u8]) -> (usize, usize, usize, usize, u64) {
     panic!("DATA chunk not found in V4 file");
 }
 
-/// Reads the V4 lossy setup's `quantizer.present` bit 5 (`1 << 5`, sRGB XYB power transfer)
+/// Reads the V4 lossy setup's `quantizer.present` bit 5 (`1 << 5`, explicit `QYbrParams`)
 /// directly from the encoded file's `DATA` chunk (SPEC_V4.md).
-fn v4_quantizer_power_bit(file: &[u8]) -> bool {
+fn v4_quantizer_qybr_params_bit(file: &[u8]) -> bool {
     let (_, _, _, present_off, _) = v4_data_setup_layout(file);
     file[present_off] & (1 << 5) != 0
 }
@@ -202,16 +202,18 @@ fn check_source(
     assert_eq!(hdr.version, 4);
     let actual = imij::decode(&file).unwrap();
     assert_eq!(&actual.0, info);
-    // Verify the emitted V4 quantizer bit 5 matches SPEC_V4.md eligibility:
-    // set iff full-precision sRGB U8/U16 XYB; clear on YCoCg, U32/F16/F32, or non-sRGB.
-    let expected_power = hdr.lossy_color == Some(imij::LossyColor::Xyb)
-        && matches!(info.sample(), SampleType::U8 | SampleType::U16)
-        && info.cicp() == imij::Cicp::SRGB
-        && info.significant_bits() == [0; 4];
-    let wire_power = v4_quantizer_power_bit(&file);
+    // Verify V4 quantizer bit 5 is clear for XYB and default-param QYbr (it is
+    // reserved exclusively for non-default 20-byte explicit QYbrParams).
+    let expected_qybr_bit = hdr.lossy_color == Some(imij::LossyColor::QYbr)
+        && config
+            .lossy_tuning()
+            .and_then(|t| t.qybr_params())
+            .unwrap_or_else(|| imij::QYbrParams::from_image_info(info))
+            != imij::QYbrParams::SRGB;
+    let wire_bit5 = v4_quantizer_qybr_params_bit(&file);
     assert_eq!(
-        wire_power,
-        expected_power,
+        wire_bit5,
+        expected_qybr_bit,
         "V4 quantizer bit 5 mismatch for {:?} {:?} {:?}",
         hdr.lossy_color,
         info.sample(),
@@ -305,14 +307,14 @@ fn bounded_v4_matches_native_samples_coders_alpha_and_checksums() {
             }
         }
     }
-    // YCoCg U8/U16 must leave V4 quantizer bit 5 clear and match V3 bit-for-bit.
+    // QYbr U8/U16 must leave V4 quantizer bit 5 clear on default sRGB and match whole-image bit-for-bit.
     for sample in [SampleType::U8, SampleType::U16] {
         let info = ImageInfo::new(67, 51, Channels::Rgba, sample);
         let config = ImiEncoderConfig::lossy(73.0)
             .with_effort(0.0)
             .with_column_groups(Some(32))
             .tune_lossy(|t| {
-                t.set_color(imij::LossyColor::YCoCg);
+                t.set_color(imij::LossyColor::QYbr);
                 t.set_stripe_block_rows(2);
                 t.set_exact_blocks(Some(0.0));
             });
@@ -636,7 +638,7 @@ fn bounded_v4_xyb_power_matches_exact_frozen_pixels() {
                 t.set_exact_blocks(Some(0.0));
             });
         let file = check_source(&info, &config, &source, stride);
-        assert!(v4_quantizer_power_bit(&file));
+        assert!(!v4_quantizer_qybr_params_bit(&file));
         let actual = imij::decode(&file).unwrap().1;
         // Canonicalize U16 samples to little-endian so the digest is host-endian neutral.
         let digest = if sample == SampleType::U16 {
@@ -716,5 +718,42 @@ fn bounded_v4_adaptive_partitions_and_compact_match_whole_and_regions() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn bounded_v4_parametric_primaries_only_uses_unconditional_srgb_power() {
+    // Exact 1/65536-quantized chromaticities so decoded ImageInfo equals input bit-for-bit.
+    let custom_prim = imij::CustomPrimaries::new(
+        (0.6875, 0.3125),
+        (0.25, 0.6875),
+        (0.15625, 0.0625),
+        (0.3125, 0.328125),
+    )
+    .unwrap();
+    let primaries_only = imij::ParametricCicp::from_custom_primaries(custom_prim);
+    assert!(primaries_only.custom_gamma().is_none());
+    let cicp = imij::Cicp {
+        color_primaries: 2,
+        transfer_characteristics: 13,
+        matrix_coefficients: 0,
+        full_range: true,
+    };
+
+    for sample in [SampleType::U8, SampleType::U16] {
+        let info = ImageInfo::new(40, 32, Channels::Rgb, sample)
+            .with_cicp(cicp)
+            .with_parametric_cicp(primaries_only);
+        let stride = info.row_bytes() + 11;
+        let source = raster(&info, stride);
+
+        // Primaries-only ParametricCicp (tc = 13, cp = 2) unconditionally uses
+        // table-free SrgbPower with quantizer bit 5 clear and matches whole-image.
+        let cfg = ImiEncoderConfig::lossy(80.0).with_effort(0.0);
+        let file = check_source(&info, &cfg, &source, stride);
+        assert!(
+            !v4_quantizer_qybr_params_bit(&file),
+            "primaries-only tc=13 XYB must leave quantizer bit 5 clear on {sample:?}"
+        );
     }
 }

@@ -175,8 +175,8 @@ chunk x column group, `split_dc_groups`, `paired_stripes`):
   `kernel_choice.rs` races the AVX-512 and
   AVX2 run-level kernels once per process.
 * reconstruction: `recon_stripe` in chunks of 32 blocks (IDCT `simd.rs`,
-  `recon_v4.rs`; color `simd.rs`, `color_v3.rs`, `color_v4x.rs`; sRGB table
-  `srgb_table.rs`; 16-bit transfer `transfer.rs`), skipping keep blocks.
+  `recon_v4.rs`; color `color_v4x.rs`, `xyb_power.rs`, `qybr.rs`, `simd.rs`;
+  non-sRGB transfer tables `transfer.rs`), skipping keep blocks.
 * drivers: `decode_lossy_impl` (threads), and one row driver in file order
   (`rows.rs`: `LossyRows` over a record source) behind `LossyStream`
   (`StreamDecoder`, `DecodeSession` rows) and `read_lossy` (reader); exact

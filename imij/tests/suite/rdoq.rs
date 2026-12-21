@@ -42,7 +42,7 @@ fn opt_in_roundtrip_alpha_threads_and_decode_apis() {
                 {
                     dst[..info.row_bytes()].copy_from_slice(src);
                 }
-                for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+                for color in [LossyColor::Xyb, LossyColor::QYbr] {
                     for group in [0, 136, 16] {
                         let mut cfg = imij::ImiEncoderConfig::lossy(70.0)
                             .tune_lossy(|t| t.set_color(color))

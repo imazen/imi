@@ -262,6 +262,15 @@ impl BoundedLossyPlan {
             inner: self.inner.start()?,
         })
     }
+
+    pub(crate) fn start_checked(
+        self,
+        check: impl FnMut() -> Result<(), Error>,
+    ) -> Result<BoundedLossySession, StreamEncodeError> {
+        Ok(BoundedLossySession {
+            inner: self.inner.start_checked(check)?,
+        })
+    }
 }
 
 /// [`crate::v4::encode_lossy_bounded`] without I/O: a state machine that asks its caller

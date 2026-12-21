@@ -13,7 +13,8 @@ pub struct PlaneSetReader<R: ReadAt> {
     remaining_read_bytes: Option<u64>,
     pub(super) page_cache: Option<(usize, Vec<Record>)>,
     pub(super) page_read_bytes: u64,
-    pixels_scratch: Vec<u8>,
+    pub(super) pixels_scratch: Vec<u8>,
+    v4_scratch: Option<alloc::boxed::Box<crate::v4::decode::DecodeScratch>>,
 }
 impl<R: ReadAt> PlaneSetReader<R> {
     /// A `cSUM` file checksum sits in the primary, before its `DATA` chunk;
@@ -84,6 +85,7 @@ impl<R: ReadAt> PlaneSetReader<R> {
             page_cache: None,
             page_read_bytes: 0,
             pixels_scratch: Vec::new(),
+            v4_scratch: None,
         };
         r.read_at(offset, &mut packed)?;
         let payload = wire::payload(&packed, &wire::INDEX)?;
@@ -246,6 +248,11 @@ impl<R: ReadAt> PlaneSetReader<R> {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn retained_v4_scratch_bytes(&self) -> usize {
+        self.v4_scratch.as_ref().map_or(0, |s| s.retained_bytes())
+    }
+
     /// Reads `out` at file offset `at` and checks the file checksum pieces
     /// it covers.
     pub(super) fn read_at(&mut self, at: u64, out: &mut [u8]) -> Result<(), Error> {
@@ -356,6 +363,17 @@ impl<R: ReadAt> PlaneSetReader<R> {
         self.source
     }
 
+    #[cfg(test)]
+    pub(crate) fn read_raw_record_for_test(&mut self, record_id: u32) -> Result<Vec<u8>, Error> {
+        let rec = *self
+            .dir
+            .records
+            .get(record_id as usize)
+            .ok_or(Error::InvalidInput("plane record id out of range"))?;
+        self.record(record_id, rec, self.limits.max_record_bytes)
+            .map(|d| d.to_vec())
+    }
+
     /// Decode a scalar component, extracting it from a shared color tile when
     /// needed. Padding bytes remain untouched. On corrupt later tiles earlier
     /// output is provisional; discard it if this method returns an error.
@@ -367,7 +385,7 @@ impl<R: ReadAt> PlaneSetReader<R> {
         out: &mut [u8],
         stride: usize,
     ) -> Result<(), Error> {
-        self.decode_components(&[(id, level)], rect, out, stride, false)
+        self.decode_components(&[(id, level)], rect, out, stride, false, false)
     }
     /// Decode one shared GrayAlpha/RGB/RGBA backing once into interleaved output.
     /// IDs must describe all components in their native order at the same level
@@ -387,7 +405,7 @@ impl<R: ReadAt> PlaneSetReader<R> {
         for (entry, &id) in components.iter_mut().zip(ids) {
             entry.0 = id;
         }
-        self.decode_components(&components[..ids.len()], rect, out, stride, true)
+        self.decode_components(&components[..ids.len()], rect, out, stride, true, false)
     }
     /// As `decode_color_region`, with each component's own level index. This
     /// supports shared packed levels appended after different scalar levels.
@@ -398,21 +416,29 @@ impl<R: ReadAt> PlaneSetReader<R> {
         out: &mut [u8],
         stride: usize,
     ) -> Result<(), Error> {
-        self.decode_components(components, rect, out, stride, true)
+        self.decode_components(components, rect, out, stride, true, false)
     }
-    fn decode_components(
+    pub(super) fn decode_components(
         &mut self,
         components: &[(PlaneId, u32)],
         rect: Rect,
         out: &mut [u8],
         stride: usize,
         color: bool,
+        rgba8: bool,
     ) -> Result<(), Error> {
         let res = self.with_read_request(|reader| {
-            reader.decode_components_inner(components, rect, out, stride, color)
+            reader.decode_components_inner(components, rect, out, stride, color, rgba8)
         });
         if self.pixels_scratch.capacity() > (16 << 20) {
             self.pixels_scratch = Vec::new();
+        }
+        if self
+            .v4_scratch
+            .as_ref()
+            .is_some_and(|s| s.retained_bytes() > (16 << 20))
+        {
+            self.v4_scratch = None;
         }
         res
     }
@@ -424,6 +450,7 @@ impl<R: ReadAt> PlaneSetReader<R> {
         out: &mut [u8],
         stride: usize,
         color: bool,
+        rgba8: bool,
     ) -> Result<(), Error> {
         let (id, level) = *components
             .first()
@@ -481,8 +508,9 @@ impl<R: ReadAt> PlaneSetReader<R> {
             return Err(Error::InvalidInput("scalar ROI component count"));
         }
         let area = region_plan::TileArea::new(&l, rect)?;
+        let out_channels = if rgba8 { 4 } else { components.len() };
         let row = sample_bytes(rect.width, 1, sample)?
-            .checked_mul(components.len())
+            .checked_mul(out_channels)
             .ok_or(Error::TooLarge)?;
         let end = stride
             .checked_mul(rect.height as usize - 1)
@@ -630,6 +658,7 @@ impl<R: ReadAt> PlaneSetReader<R> {
                     crate::decode_resources::DecodePolicy::default()
                         .with_optional_v4_profile(self.limits.v4_profile)
                         .with_output_limits(limits)
+                        .with_bitmap_checks(self.limits.verify_bitmap_checksum)
                         .with_scoped_pixel_checks(verify_pixels, verify_pixels),
                 );
                 let _input = if crate::parse::header::header_version(data)? == 4 {
@@ -658,24 +687,40 @@ impl<R: ReadAt> PlaneSetReader<R> {
                 crate::parse::limits::check_limits(&header.info, &limits)?;
                 let (info, pixels) = match payload {
                     TilePayload::V4(file) => {
-                        // Fast path: exact tile-aligned color decode without
-                        // scoped pixel checks writes directly into `out`,
-                        // avoiding a full-tile scratch zeroing + copy.
-                        if !verify_pixels
+                        let _models = session.v4_model_scope();
+                        let image_file = crate::v4::decode::ImageFile::from_parsed(
+                            file,
+                            data.len(),
+                            &session,
+                            None,
+                        )?;
+                        let verify_psum = self.limits.verify_bitmap_checksum
+                            && matches!(image_file.pixelsum(), crate::pixelsum::Table::Known(..));
+                        let tile_aligned = !verify_pixels
+                            && !verify_psum
                             && color
-                            && x == rect.x
-                            && y == rect.y
-                            && w == rect.width
-                            && h == rect.height
-                        {
-                            let info = crate::v4::decode::parsed_into(
-                                data,
-                                file,
-                                out,
+                            && x >= rect.x
+                            && y >= rect.y
+                            && x + w <= area.end_x
+                            && y + h <= area.end_y;
+                        let out_px = sample.bytes() * out_channels;
+                        // Fast path: uncropped color tiles without active scoped
+                        // or bitmap pixel checks write directly into `out`,
+                        // reusing `v4_scratch` across tiles without touching
+                        // `out` if a verified tile later fails its checksum.
+                        if tile_aligned && !rgba8 {
+                            let tile_at =
+                                (y - rect.y) as usize * stride + (x - rect.x) as usize * out_px;
+                            session.seed_v4_scratch(self.v4_scratch.take());
+                            let decoded = crate::v4::decode::decode_file_into(
+                                image_file,
+                                &mut out[tile_at..],
                                 stride,
                                 &session,
                                 self.limits.decode_workers,
-                            )?;
+                            );
+                            self.v4_scratch = session.take_v4_scratch();
+                            let info = decoded?;
                             if info.width != w
                                 || info.height != h
                                 || info.channels != channels
@@ -685,8 +730,33 @@ impl<R: ReadAt> PlaneSetReader<R> {
                             }
                             continue;
                         }
-                        // Publish cropped rows only after the entire tile has passed its
-                        // pixel checks. Reuse the bounded tile raster across ROIs.
+                        if tile_aligned
+                            && rgba8
+                            && self.limits.decode_workers <= 1
+                            && image_file.can_decode_rgba8_direct(&session)
+                        {
+                            let tile_at =
+                                (y - rect.y) as usize * stride + (x - rect.x) as usize * out_px;
+                            session.seed_v4_scratch(self.v4_scratch.take());
+                            let decoded = crate::v4::decode::decode_file_rgba8_into(
+                                image_file,
+                                &mut out[tile_at..],
+                                stride,
+                                &session,
+                            );
+                            self.v4_scratch = session.take_v4_scratch();
+                            let info = decoded?;
+                            if info.width != w
+                                || info.height != h
+                                || info.channels != channels
+                                || info.sample != sample
+                            {
+                                return Err(Error::Corrupt("decoded plane tile geometry"));
+                            }
+                            continue;
+                        }
+                        // Publish cropped or verified tiles only after all pixel
+                        // checks pass. Reuse the bounded tile raster across ROIs.
                         if self.pixels_scratch.capacity() == 0 {
                             self.pixels_scratch = bytemuck::allocation::try_zeroed_vec(n)
                                 .map_err(|_| Error::TooLarge)?;
@@ -699,15 +769,16 @@ impl<R: ReadAt> PlaneSetReader<R> {
                             self.pixels_scratch.truncate(n);
                         }
                         let row = sample_bytes(w, 1, sample)? * channels.count();
-                        let info = crate::v4::decode::parsed_into(
-                            data,
-                            file,
+                        session.seed_v4_scratch(self.v4_scratch.take());
+                        let decoded = crate::v4::decode::decode_file_into(
+                            image_file,
                             &mut self.pixels_scratch[..n],
                             row,
                             &session,
                             self.limits.decode_workers,
-                        )?;
-                        (info, &self.pixels_scratch[..n])
+                        );
+                        self.v4_scratch = session.take_v4_scratch();
+                        (decoded?, &self.pixels_scratch[..n])
                     }
                 };
                 if info.width != w
@@ -726,13 +797,18 @@ impl<R: ReadAt> PlaneSetReader<R> {
                 );
                 let b = sample.bytes();
                 let source_pixel = b * channels.count();
-                let output_pixel = b * components.len();
+                let output_pixel = b * out_channels;
                 for iy in sy..ye {
                     let dest =
                         (iy - rect.y) as usize * stride + (sx - rect.x) as usize * output_pixel;
                     let src = ((iy - y) as usize * w as usize + (sx - x) as usize) * source_pixel;
                     let count = (xe - sx) as usize;
-                    if color {
+                    if rgba8 {
+                        expand_rgb8_row_to_rgba8(
+                            &pixels[src..src + count * 3],
+                            &mut out[dest..dest + count * 4],
+                        );
+                    } else if color {
                         out[dest..dest + count * source_pixel]
                             .copy_from_slice(&pixels[src..src + count * source_pixel]);
                     } else {
@@ -1242,6 +1318,7 @@ enum TilePayload<'a> {
 
 /// Check a plane tile's descriptor, framing and supported file checksum.
 #[cfg(all(test, feature = "encode"))]
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn native_profile(
     data: &[u8],
@@ -1256,9 +1333,8 @@ pub(super) fn native_profile(
     native_profile_with_parametric(data, w, h, channels, sample, coding, cicp, None, precision)
 }
 
-#[cfg(any(feature = "std", feature = "encode"))]
+#[cfg(any(all(feature = "std", feature = "encode"), test))]
 #[allow(clippy::too_many_arguments)]
-#[cfg(any(feature = "std", test))]
 pub(super) fn native_profile_with_parametric(
     data: &[u8],
     w: u32,
@@ -1284,8 +1360,8 @@ pub(super) fn native_profile_with_parametric(
         parametric_cicp,
         precision,
         &session,
-    )
-    .map(|_| ())
+    )?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1319,6 +1395,15 @@ fn native_profile_in_session<'a>(
         || header.info.parametric_cicp().copied() != parametric_cicp
     {
         return Err(Error::Corrupt("undeclared plane tile color/orientation"));
+    }
+    if coding == Coding::Lossy
+        && matches!(sample, SampleType::U8 | SampleType::U16 | SampleType::U32)
+        && header.lossy_color == Some(crate::LossyColor::Xyb)
+        && !crate::lossy::has_cicp_transfer(cicp, parametric_cicp.as_ref())
+    {
+        return Err(Error::Corrupt(
+            "lossy integer XYB plane requires a known CICP transfer",
+        ));
     }
     if let Some(bits) = precision {
         if (0..channels.count()).any(|c| header.info.channel_bits(c) != Some(bits[c])) {
@@ -1359,13 +1444,6 @@ fn native_profile_in_session<'a>(
         }
         TilePayload::V4(file)
     };
-    if coding == Coding::Lossy
-        && sample == SampleType::U8
-        && header.lossy_color == Some(crate::LossyColor::Xyb)
-        && cicp.transfer_characteristics != 13
-    {
-        return Err(Error::Corrupt("lossy U8 XYB plane requires sRGB transfer"));
-    }
     Ok(Profile {
         header,
         declared,
@@ -1500,7 +1578,10 @@ pub(crate) fn validate_all_tiles(
                 )?;
                 let x = (tile as u64 % u64::from(nx)) as u32 * tw;
                 let y = (tile as u64 / u64::from(nx)) as u32 * th;
-                native_profile_with_parametric(
+                let val_session = crate::decode_resources::DecodeSession::new(
+                    crate::decode_resources::DecodePolicy::default(),
+                );
+                native_profile_in_session(
                     &data,
                     tw.min(width - x),
                     th.min(height - y),
@@ -1510,6 +1591,7 @@ pub(crate) fn validate_all_tiles(
                     cicp,
                     parametric_cicp,
                     precision,
+                    &val_session,
                 )?;
                 validate(&data)?;
                 visited[ri] = true;
@@ -1517,6 +1599,86 @@ pub(crate) fn validate_all_tiles(
         }
     }
     Ok(())
+}
+
+/// Expand packed `RGB8` pixels into opaque `RGBA8` (`alpha = 255`) in place
+/// inside a single row slice (`row.len() >= width * 4`). Iterating backwards
+/// guarantees unread source pixels `[0, 3*x)` never overlap written output
+/// pixels `[4*x, 4*x + 4)`.
+pub(super) fn expand_rgb8_row_to_rgba8_in_place(row: &mut [u8], width: usize) {
+    for x in (0..width).rev() {
+        let s = x * 3;
+        let d = x * 4;
+        let [r, g, b] = [row[s], row[s + 1], row[s + 2]];
+        row[d] = r;
+        row[d + 1] = g;
+        row[d + 2] = b;
+        row[d + 3] = 255;
+    }
+}
+
+/// Expand packed `RGB8` pixels into opaque `RGBA8` (`alpha = 255`).
+/// Uses 16-pixel SIMD shuffles on `wasm32 +simd128` so verified/cropped
+/// fallback tiles stay vectorized without an external conversion pass.
+pub(super) fn expand_rgb8_row_to_rgba8(src: &[u8], dst: &mut [u8]) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    {
+        use archmage::{SimdToken, Wasm128Token};
+        use core::arch::wasm32::*;
+        use magetypes::simd::generic::u8x16;
+
+        if let Some(token) = Wasm128Token::summon() {
+            let alpha_ff = u32x4_splat(core::hint::black_box(0xff00_0000));
+            let (s_chunks, s_rem) = src.as_chunks::<48>();
+            let (d_chunks, d_rem) = dst.as_chunks_mut::<64>();
+            for (s, d) in s_chunks.iter().zip(d_chunks.iter_mut()) {
+                let v0 = u8x16::load_t(token, s[0..16].try_into().unwrap()).into_repr();
+                let v1 = u8x16::load_t(token, s[16..32].try_into().unwrap()).into_repr();
+                let v2 = u8x16::load_t(token, s[32..48].try_into().unwrap()).into_repr();
+                let p0 = v128_or(
+                    i8x16_shuffle::<0, 1, 2, 0, 3, 4, 5, 0, 6, 7, 8, 0, 9, 10, 11, 0>(v0, v0),
+                    alpha_ff,
+                );
+                let p1 = v128_or(
+                    i8x16_shuffle::<12, 13, 14, 0, 15, 16, 17, 0, 18, 19, 20, 0, 21, 22, 23, 0>(
+                        v0, v1,
+                    ),
+                    alpha_ff,
+                );
+                let p2 = v128_or(
+                    i8x16_shuffle::<8, 9, 10, 0, 11, 12, 13, 0, 14, 15, 16, 0, 17, 18, 19, 0>(
+                        v1, v2,
+                    ),
+                    alpha_ff,
+                );
+                let p3 = v128_or(
+                    i8x16_shuffle::<4, 5, 6, 0, 7, 8, 9, 0, 10, 11, 12, 0, 13, 14, 15, 0>(v2, v2),
+                    alpha_ff,
+                );
+                u8x16::from_repr_t(token, p0).store((&mut d[0..16]).try_into().unwrap());
+                u8x16::from_repr_t(token, p1).store((&mut d[16..32]).try_into().unwrap());
+                u8x16::from_repr_t(token, p2).store((&mut d[32..48]).try_into().unwrap());
+                u8x16::from_repr_t(token, p3).store((&mut d[48..64]).try_into().unwrap());
+            }
+            for (d, s) in d_rem
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(s_rem.as_chunks::<3>().0)
+            {
+                *d = [s[0], s[1], s[2], 255];
+            }
+            return;
+        }
+    }
+    for (d, s) in dst
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src.as_chunks::<3>().0)
+    {
+        *d = [s[0], s[1], s[2], 255];
+    }
 }
 
 #[cfg(all(test, feature = "encode"))]

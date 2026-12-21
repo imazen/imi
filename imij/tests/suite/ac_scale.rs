@@ -63,7 +63,7 @@ fn ac_control_matches_bounded_and_region_routes() {
     let (info, mut px, stride) = fixture(67, 43);
     // Stream source includes trailing row padding; raw API also admits its omission.
     px.resize(stride * info.height() as usize, 0xA7);
-    for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+    for color in [LossyColor::Xyb, LossyColor::QYbr] {
         for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
             for scale in [0.25, 0.5, 1., 2., 4.] {
                 let cfg = config(40., color, entropy)
@@ -111,7 +111,7 @@ fn ac_control_matches_bounded_and_region_routes() {
 fn header_ac_scale_reproduces_constant_aq_pixels_without_fourth_channel() {
     let (info, px, stride) = fixture(67, 43);
     let image = ImageRef::new(&px, stride, &info);
-    for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+    for color in [LossyColor::Xyb, LossyColor::QYbr] {
         for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
             for q in [5., 10., 40., 90., 100.] {
                 let base = config(q, color, entropy);
@@ -373,7 +373,7 @@ fn ac_scale_one_pass_native_depths_keep_dc_alpha_and_pre_next_source_rows() {
                     }
                 }
             }
-            for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+            for color in [LossyColor::Xyb, LossyColor::QYbr] {
                 for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
                     for stripe_rows in [1, 2] {
                         let base = ImiEncoderConfig::lossy(40.0)

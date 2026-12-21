@@ -283,7 +283,7 @@ fn tiers_never_larger() {
             let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
             let px = test_image(w, h, seed * 101 + w);
             for q in [2.0, 8.0, 15.0, 25.0, 45.0, 70.0, 90.0] {
-                for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+                for color in [LossyColor::Xyb, LossyColor::QYbr] {
                     for speed in [
                         DecodeSpeed::Compact,
                         DecodeSpeed::Balanced,
@@ -405,7 +405,7 @@ fn scope_coverage() {
         .collect();
     let info = ImageInfo::new(96, 64, Channels::Rgba, SampleType::U8);
     for q in [1.0, 2.0, 5.0, 12.0, 30.0, 60.0, 90.0] {
-        for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+        for color in [LossyColor::Xyb, LossyColor::QYbr] {
             let mut cfg = LossyConfig::new(q).with_color(color);
             cfg.threads = 1;
             let (f, cap) = crate::seeds::capture(|| {

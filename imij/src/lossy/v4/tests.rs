@@ -139,7 +139,7 @@ fn typed_models_enforce_roots_gaps_expiry_and_immediate_main_targets() {
     let config = ImiEncoderConfig::lossy(73.0)
         .with_column_groups(Some(16))
         .tune_lossy(|t| {
-            t.color = LossyColor::YCoCg;
+            t.color = LossyColor::QYbr;
             t.exact_blocks = Some(0.0);
             t.aq_gamma = 0.0;
             t.stripe_block_rows = 2;
@@ -211,7 +211,7 @@ fn transient_capacity_follows_the_final_job_owner_and_can_be_reused() {
     let config = ImiEncoderConfig::lossy(73.0)
         .with_column_groups(Some(16))
         .tune_lossy(|t| {
-            t.color = LossyColor::YCoCg;
+            t.color = LossyColor::QYbr;
             t.exact_blocks = Some(0.0);
             t.aq_gamma = 0.0;
             t.stripe_block_rows = 2;
@@ -293,7 +293,7 @@ fn v4_srgb_power_transfer_agrees_across_decode_routes() {
             let encoded = config.encode_samples_raw(image, &metadata).unwrap();
             let session = DecodeSession::new(DecodePolicy::default());
             let codec = LossyFile::open(&encoded, tile_limits(), &session).unwrap();
-            assert!(codec.inspection_setup().parameters.xyb_power);
+            assert!(crate::lossy::xyb_power::supports(&info, LossyColor::Xyb));
             assert!(codec.inspection_setup().parameters.xfer16.is_none());
             let expected = crate::v1::decode(&encoded).unwrap().1;
             #[cfg(feature = "std")]
@@ -323,13 +323,13 @@ fn v4_srgb_power_transfer_agrees_across_decode_routes() {
 #[test]
 fn v4_lossy_groups_agree_across_samples_alpha_coders_and_restarts() {
     for (sample, channels, color) in [
-        (SampleType::U8, Channels::Rgb, LossyColor::YCoCg),
+        (SampleType::U8, Channels::Rgb, LossyColor::QYbr),
         (SampleType::U8, Channels::GrayAlpha, LossyColor::Xyb),
-        (SampleType::U16, Channels::Rgba, LossyColor::YCoCg),
+        (SampleType::U16, Channels::Rgba, LossyColor::QYbr),
         (SampleType::U16, Channels::Rgba, LossyColor::Xyb),
         (SampleType::F16, Channels::Rgba, LossyColor::Xyb),
         (SampleType::F32, Channels::Rgb, LossyColor::Xyb),
-        (SampleType::U32, Channels::Rgba, LossyColor::YCoCg),
+        (SampleType::U32, Channels::Rgba, LossyColor::QYbr),
     ] {
         let info = ImageInfo::new(41, 29, channels, sample);
         let source = pixels(&info);
@@ -442,7 +442,7 @@ fn complete_lossy_files_reject_late_damage_after_provisional_groups() {
     let config = ImiEncoderConfig::lossy(73.0)
         .with_column_groups(Some(16))
         .tune_lossy(|t| {
-            t.color = LossyColor::YCoCg;
+            t.color = LossyColor::QYbr;
             t.exact_blocks = Some(0.0);
             t.stripe_block_rows = 2;
             t.lab.seed_bank = 0;
@@ -555,7 +555,7 @@ fn complete_lossy_files_retain_channel_plans_and_mixed_partitions() {
                 .with_column_groups(Some(16))
                 .tune_lossy(|t| {
                     t.coding_defaults = *defaults;
-                    t.color = LossyColor::YCoCg;
+                    t.color = LossyColor::QYbr;
                     t.entropy = coder;
                     t.stripe_block_rows = 2;
                     t.exact_blocks = Some(0.0);
@@ -596,7 +596,7 @@ fn exact_packing_shares_stripes_between_groups_without_delaying_unrelated_jobs()
         let config = ImiEncoderConfig::lossy(93.0)
             .with_column_groups(Some(16))
             .tune_lossy(|t| {
-                t.color = LossyColor::YCoCg;
+                t.color = LossyColor::QYbr;
                 t.entropy = coder;
                 t.stripe_block_rows = 2;
                 t.exact_blocks = Some(1000.0);
@@ -667,7 +667,7 @@ fn nonuniform_dc_and_keep_controls_roundtrip_with_reference() {
                     .tune_lossy(|t| {
                         t.coding_defaults = true;
                         t.dc_coverage = Some(vec![vec![1, 3, 1], vec![2, 1, 2], vec![3, 2]]);
-                        t.color = LossyColor::YCoCg;
+                        t.color = LossyColor::QYbr;
                         t.entropy = coder;
                         t.stripe_block_rows = 2;
                         t.exact_blocks = Some(0.0);
@@ -784,7 +784,7 @@ fn seed_local_and_shared_model_files_keep_pixels_and_metadata() {
                         t.coding_defaults = true;
                         t.local_ans_contexts = mode == 1;
                         t.model_references = mode == 2;
-                        t.color = LossyColor::YCoCg;
+                        t.color = LossyColor::QYbr;
                         t.entropy = coder;
                         t.stripe_block_rows = 2;
                         t.exact_blocks = Some(0.0);

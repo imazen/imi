@@ -333,14 +333,16 @@ pub(crate) fn idct8x8(b: &[f32; 64]) -> [f32; 64] {
 
 /// The ImiEncoderConfig an imported JPEG codes at: the JPEG's own tables as the
 /// explicit matrix (natural order), scale 1, unit DC steps, and every
-/// coefficient-modifying stage off. `transform` signals the centered YCbCr
-/// decode matrix. Gray proxy files put their component in channel zero;
-/// the same matrix adds JPEG's +128 level shift to that channel's output.
+/// coefficient-modifying stage off. Signalled `color_transform` was retired
+/// pre-freeze; callers requesting `transform == true` receive an explicit error.
 fn coef_cfg(
     entropy: imij::LossyEntropy,
     tables: [[f32; 64]; 3],
     transform: bool,
-) -> imij::ImiEncoderConfig {
+) -> Result<imij::ImiEncoderConfig> {
+    if transform {
+        return Err("signalled color_transform is retired".into());
+    }
     let mut c = imij::ImiEncoderConfig::lossy(50.0);
     c = c.tune_lossy(|t| {
         t.set_channel_mul(Some([1.0, 1.0, 1.0]));
@@ -356,13 +358,12 @@ fn coef_cfg(
     let mut lab = imij::LossyLabSwitches::defaults();
     lab.dc_step = Some([64, 64]);
     lab.explicit_matrix = Some(Box::new(tables));
-    lab.color_transform = transform.then_some(imij::ColorTransform::Explicit(YCBCR_CENTERED));
     // The decode-time filter would move the pixel oracle, not coefficients.
     lab.dering = Some(false);
     c = c.tune_lossy(|t| {
         t.lab_mut().switches = lab;
     });
-    c
+    Ok(c)
 }
 
 /// Encode `q` as one IMI file and check its coefficients decode back
@@ -406,7 +407,7 @@ fn tiny_proxy_penalty(entropy: imij::LossyEntropy, tq: [[u16; 64]; 3]) -> Result
     let q = [0; 192];
     let mut proxy = 0;
     for table in tq {
-        let cfg = coef_cfg(entropy, [table.map(f32::from); 3], true);
+        let cfg = coef_cfg(entropy, [table.map(f32::from); 3], true)?;
         let (file, oracle) = coef_file(8, 8, imij::Channels::Gray, &cfg, &q)?;
         if oracle != "ok" {
             return Err(format!("tiny proxy coefficient oracle: {oracle}").into());
@@ -414,7 +415,7 @@ fn tiny_proxy_penalty(entropy: imij::LossyEntropy, tq: [[u16; 64]; 3]) -> Result
         retain(&file, "imi")?;
         proxy += file.len();
     }
-    let cfg = coef_cfg(entropy, tq.map(|t| t.map(f32::from)), true);
+    let cfg = coef_cfg(entropy, tq.map(|t| t.map(f32::from)), true)?;
     let (rgb, oracle) = coef_file(8, 8, imij::Channels::Rgb, &cfg, &q)?;
     if oracle != "ok" {
         return Err(format!("tiny RGB coefficient oracle: {oracle}").into());
@@ -753,7 +754,7 @@ fn measure(data: &[u8], f: &mut Fields) -> Result<()> {
             for (ci, comp) in dec.components.iter().enumerate() {
                 let mut q = vec![0i32; comp.blocks_wide * comp.blocks_high * 192];
                 scatter_comp(&mut q, 0, &comp.coeffs);
-                let cfg = coef_cfg(ent, [tq3[ci].map(|v| v as f32); 3], true);
+                let cfg = coef_cfg(ent, [tq3[ci].map(|v| v as f32); 3], true)?;
                 match coef_file(
                     (comp.blocks_wide * 8) as u32,
                     (comp.blocks_high * 8) as u32,
@@ -784,7 +785,7 @@ fn measure(data: &[u8], f: &mut Fields) -> Result<()> {
                 for (ch, comp) in dec.components.iter().enumerate().take(3) {
                     scatter_comp(&mut q, ch, &comp.coeffs);
                 }
-                let cfg = coef_cfg(ent, tq3.map(f32t), true);
+                let cfg = coef_cfg(ent, tq3.map(f32t), true)?;
                 match coef_file(h.width, h.height, imij::Channels::Rgb, &cfg, &q) {
                     Ok((file, o)) => {
                         retain(&file, "imi")?;
@@ -1085,8 +1086,14 @@ pub(crate) fn command(a: &[String]) -> Result<()> {
         return ppm(&a[2], &a[3]);
     }
     let scan = a[1] == "jpegsize-scan";
+    if !scan {
+        return Err(
+            "jpegsize coefficient import with signalled color_transform is retired; use jpegsize-scan, jpegsize-fallback-check, or jpegsize-ppm"
+                .into(),
+        );
+    }
     if a.len() < 4 {
-        return Err("jpegsize OUT.tsv FILE... | jpegsize-scan OUT.tsv FILE...".into());
+        return Err("jpegsize-scan OUT.tsv FILE...".into());
     }
     let head = if scan {
         "path\tsha256\tw\th\tsampling\tsof\tprecision\trestart\tscans\tmeta_bytes\ttail_bytes\texif_ycbcr\tdqt16"
@@ -1117,18 +1124,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn component_proxy_preserves_jpeg_level_shift_and_dc_table() {
+    fn component_proxy_rejects_retired_color_transform_and_keeps_coef_roundtrip() {
         for entropy in [imij::LossyEntropy::RunLevel, imij::LossyEntropy::SplitHuf] {
+            assert!(coef_cfg(entropy, [[17.0; 64]; 3], true).is_err());
             for dc in [-8, 0, 8] {
-                let cfg = coef_cfg(entropy, [[17.0; 64]; 3], true);
+                let cfg = coef_cfg(entropy, [[17.0; 64]; 3], false).unwrap();
                 let mut q = [0; 192];
                 q[0] = dc;
-                let (file, oracle) = coef_file(8, 8, imij::Channels::Gray, &cfg, &q).unwrap();
+                let (_file, oracle) = coef_file(8, 8, imij::Channels::Gray, &cfg, &q).unwrap();
                 assert_eq!(oracle, "ok");
-                // JPEG's constant-block identity is DC * table[0] / 8 + 128.
-                let expected = (128 + dc * 17 / 8) as u8;
-                let (_, pixels) = imij::decode(&file).unwrap();
-                assert_eq!(pixels, vec![expected; 64]);
             }
         }
     }

@@ -70,7 +70,7 @@ fn transform_matches_independent_float_definition_dc_and_roundtrip() {
     }
     verify::<4>();
     verify::<8>();
-    for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+    for color in [LossyColor::Xyb, LossyColor::QYbr] {
         for q in [0.0, 1.0, 3.0, 20.0, 80.0, 100.0, 116.0] {
             let (_, s) = chroma_lab::parameters(q, color);
             for sc in &s {
@@ -102,7 +102,7 @@ fn triangle_is_affine_at_every_interior_phase_and_across8px_boundaries() {
 }
 #[test]
 fn exact_production_coefficients_wrapper_bytes_and_rgb() {
-    for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+    for color in [LossyColor::Xyb, LossyColor::QYbr] {
         for q in [
             0.0, 1.0, 2.0, 3.0, 5.0, 10.0, 20.0, 40.0, 60.0, 80.0, 100.0, 116.0,
         ] {
@@ -139,7 +139,7 @@ fn exact_production_coefficients_wrapper_bytes_and_rgb() {
 fn all_crop_origins_stride_odd_edges_modes_and_serialized_roundtrip() {
     for oy in 0..8 {
         for ox in 0..8 {
-            for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+            for color in [LossyColor::Xyb, LossyColor::QYbr] {
                 let rgb = fixture(13, 11, 44, ox, oy);
                 let tight: Vec<_> = rgb
                     .chunks(44)
@@ -189,7 +189,7 @@ fn mixed_block_ownership_preserves444_and_uses_neighbor_halo() {
     let (pw, ph) = (24, 24);
     let nb = 9;
     let rgb = fixture(pw, ph, pw * 3, 0, 0);
-    let p = Prepared::new(&rgb, pw * 3, pw, ph, LossyColor::YCoCg).unwrap();
+    let p = Prepared::new(&rgb, pw * 3, pw, ph, LossyColor::QYbr).unwrap();
     let production = p.production(&rgb, pw * 3, 80.0).unwrap();
     let full = chroma_lab::unpack(&production).unwrap();
     let sub = p.encode(&production, 80.0, Mode::Fixed420).unwrap();
@@ -197,7 +197,7 @@ fn mixed_block_ownership_preserves444_and_uses_neighbor_halo() {
     let mut modes = vec![0; nb];
     modes[4] = 1;
     q[4 * 192 + 64..5 * 192].copy_from_slice(&sub.coefficients[4 * 192 + 64..5 * 192]);
-    let (_, steps) = chroma_lab::parameters(80.0, LossyColor::YCoCg);
+    let (_, steps) = chroma_lab::parameters(80.0, LossyColor::QYbr);
     let mixed = reconstruct_planes(&q, &modes, pw, ph, &steps);
     let baseline = reconstruct_planes(&full, &vec![0; nb], pw, ph, &steps);
     let mut half: [Vec<f32>; 2] = std::array::from_fn(|c| downsample(&baseline[c + 1], pw, ph));

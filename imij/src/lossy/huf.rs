@@ -941,6 +941,16 @@ pub(crate) struct Scratch {
     flat: Vec<u8>,
 }
 
+impl Scratch {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.luma
+            .capacity()
+            .saturating_add(self.chroma.capacity())
+            .saturating_add(self.tids.capacity())
+            .saturating_add(self.flat.capacity())
+    }
+}
+
 /// Decodes the three sections into `counts[bc]` and `wid[bc * 16 + gi]`
 /// (`wid` sized by the caller; slots past a block-channel's count are
 /// unspecified).

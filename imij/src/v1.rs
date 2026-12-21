@@ -5436,6 +5436,20 @@ pub(crate) struct NumericCore {
 }
 
 impl NumericCore {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        let inner = match &self.inner {
+            NumericCoreKind::Empty => 0,
+            NumericCoreKind::U16(c) => c.retained_bytes(),
+            #[cfg(any(feature = "extended", feature = "encode"))]
+            NumericCoreKind::U32(c) => c.retained_bytes(),
+        };
+        inner
+            .saturating_add(self.cres.retained_bytes())
+            .saturating_add(self.nctx.retained_bytes())
+            .saturating_add(self.hybrid_zstd.retained_bytes())
+            .saturating_add(self.fast_lz.retained_bytes())
+    }
+
     pub(crate) fn cres_scratch(&mut self) -> &mut crate::v4::adaptive::cres::CresScratch {
         &mut self.cres
     }
@@ -5571,6 +5585,48 @@ pub(crate) struct StripeCore<S: crate::px::Px> {
     shared_tbl_entries: Vec<Vec<u32>>,
     /// Per-lane adaptive pixel color weights (`decor = 4`, SPEC 2.4.1).
     adapt_pix: Option<crate::adapt_color::AdaptWeights>,
+}
+
+impl<S: crate::px::Px> StripeCore<S> {
+    fn retained_bytes(&self) -> usize {
+        if self.pal.is_some() || self.refs.is_some() || self.bl.is_some() || self.tp.is_some() {
+            return usize::MAX;
+        }
+        let s = core::mem::size_of::<S>();
+        let mut total = self
+            .preds
+            .capacity()
+            .saturating_add(
+                self.states
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<LaneState>()),
+            )
+            .saturating_add(self.res_next0.capacity().saturating_mul(s))
+            .saturating_add(self.shared_tbl.capacity())
+            .saturating_add(
+                self.shared_tbl_maps
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<ChannelMap>()),
+            );
+        for vecs in [&self.res_prev, &self.res_cur, &self.val_prev, &self.val_cur] {
+            total = total.saturating_add(
+                vecs.capacity()
+                    .saturating_mul(core::mem::size_of::<Vec<S>>()),
+            );
+            for v in vecs {
+                total = total.saturating_add(v.capacity().saturating_mul(s));
+            }
+        }
+        total = total.saturating_add(
+            self.shared_tbl_entries
+                .capacity()
+                .saturating_mul(core::mem::size_of::<Vec<u32>>()),
+        );
+        for v in &self.shared_tbl_entries {
+            total = total.saturating_add(v.capacity().saturating_mul(4));
+        }
+        total
+    }
 }
 
 /// The reference (previous frame) rows an inter stripe predicts from, in

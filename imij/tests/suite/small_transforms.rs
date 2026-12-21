@@ -195,7 +195,10 @@ fn lab_files() -> Vec<(String, Vec<u8>)> {
     ] {
         let info = ImageInfo::new(w, h, ch, sample);
         let px = image(&info);
-        for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+        for color in [LossyColor::Xyb, LossyColor::QYbr] {
+            if matches!(sample, SampleType::F16 | SampleType::F32) && color == LossyColor::QYbr {
+                continue;
+            }
             for (entropy, rows, groups) in [
                 (LossyEntropy::RunLevel, 2u32, 0u32),
                 (LossyEntropy::SplitHuf, 3, 0),
@@ -287,7 +290,7 @@ fn small_transform_pixels_do_not_depend_on_effort() {
         (
             "ycocg-huf",
             imij::ImiEncoderConfig::lossy(60.0)
-                .tune_lossy(|t| t.set_color(LossyColor::YCoCg))
+                .tune_lossy(|t| t.set_color(LossyColor::QYbr))
                 .tune_lossy(|t| t.set_entropy(LossyEntropy::SplitHuf)),
         ),
         (
@@ -557,7 +560,7 @@ fn production_intra_frames_and_pages_opt_in() {
             )
             .err(),
         Some(Error::Unsupported(
-            "small transforms require Compact U8 stills with default layouts, effort below 9 and no trellis"
+            "small transforms require Compact stills with default layouts, effort below 9 and no trellis"
         ))
     );
 }
@@ -604,19 +607,18 @@ fn production_opt_in_rejects_unsupported_configuration() {
             )
             .err(),
             Some(Into::into(Error::Unsupported(
-                "small transforms require Compact U8 stills with default layouts, effort below 9 and no trellis"
+                "small transforms require Compact stills with default layouts, effort below 9 and no trellis"
             )))
         );
     }
+    // 16-bit Compact stills now support small transforms.
     let wide = ImageInfo::new(16, 16, Channels::Rgb, SampleType::U16);
     let pixels = image(&wide);
-    assert!(matches!(
-        compact
-            .encode_samples(
-                imij::ImageRef::new(&pixels, wide.row_bytes(), &wide),
-                &Metadata::default()
-            )
-            .map_err(|err| err.decompose().0),
-        Err(Error::Unsupported(_))
-    ));
+    let encoded_u16 = compact
+        .encode_samples(
+            imij::ImageRef::new(&pixels, wide.row_bytes(), &wide),
+            &Metadata::default(),
+        )
+        .unwrap();
+    assert_eq!(imij::decode(&encoded_u16).unwrap().0, wide);
 }

@@ -26,7 +26,7 @@ fn enc(cfg: &ImiEncoderConfig) -> Vec<u8> {
     .unwrap()
 }
 
-const ALL: [LossyColor; 2] = [LossyColor::Xyb, LossyColor::YCoCg];
+const ALL: [LossyColor; 2] = [LossyColor::Xyb, LossyColor::QYbr];
 
 fn ba(distance: f32, norm: ButteraugliNorm) -> LossyQuality {
     LossyQuality::Butteraugli { distance, norm }
@@ -81,15 +81,23 @@ fn targets_resolve_against_the_encoding_color() {
             assert_eq!(enc(&before), enc(&explicit));
         }
     }
-    // The Fastest tier codes YCoCg even when XYB is configured: the target
-    // must follow it.
+    // The Fastest tier defaults to QYbr on unsigned integer input: the target
+    // must follow QYbr unless an explicit color overrides it.
     let target = LossyQuality::Ssim2(50.0);
     let fastest = imij::ImiEncoderConfig::lossy(90.0)
         .with_quality(target)
         .with_decode_speed(DecodeSpeed::Fastest);
-    let explicit = imij::ImiEncoderConfig::lossy(target.to_scale(LossyColor::YCoCg, 61, 43))
+    let explicit = imij::ImiEncoderConfig::lossy(target.to_scale(LossyColor::QYbr, 61, 43))
         .with_decode_speed(DecodeSpeed::Fastest);
     assert_eq!(enc(&fastest), enc(&explicit));
+    let fastest_xyb = imij::ImiEncoderConfig::lossy(90.0)
+        .with_quality(target)
+        .with_decode_speed(DecodeSpeed::Fastest)
+        .tune_lossy(|t| t.set_color(LossyColor::Xyb));
+    let explicit_xyb = imij::ImiEncoderConfig::lossy(target.to_scale(LossyColor::Xyb, 61, 43))
+        .with_decode_speed(DecodeSpeed::Fastest)
+        .tune_lossy(|t| t.set_color(LossyColor::Xyb));
+    assert_eq!(enc(&fastest_xyb), enc(&explicit_xyb));
 }
 
 /// One longest side in each calibration bucket, at each edge.
@@ -278,7 +286,7 @@ fn nonfinite_targets_are_rejected() {
 }
 
 /// Calibration predates production trellis. Preserve its pixels below the
-/// XYB activation boundary and at every YCoCg effort.
+/// trellis activation boundary for both XYB and QYbr.
 #[test]
 fn calibration_effort_does_not_change_rgb8_pixels() {
     for color in ALL {
@@ -287,12 +295,7 @@ fn calibration_effort_does_not_change_rgb8_pixels() {
                 .tune_lossy(|t| t.set_color(color))
                 .with_effort(8.99));
             let expected = decode(&reference).unwrap().1;
-            let efforts: &[f32] = if color == LossyColor::YCoCg {
-                &[0.0, 5.0, 7.5, 8.99, 9.0, 9.9, 10.0]
-            } else {
-                &[0.0, 5.0, 7.5, 8.99]
-            };
-            for &effort in efforts {
+            for effort in [0.0, 5.0, 7.5, 8.99] {
                 let e = enc(&imij::ImiEncoderConfig::lossy(q)
                     .tune_lossy(|t| t.set_color(color))
                     .with_effort(effort));

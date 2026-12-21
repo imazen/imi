@@ -119,10 +119,12 @@ impl Cell<'_> {
     fn run(&self, quality: Option<f32>, color: LossyColor) -> Result<Value> {
         let color_name = if quality.is_none() {
             "lossless"
-        } else if color == LossyColor::Xyb {
-            "xyb"
         } else {
-            "ycocg"
+            match color {
+                LossyColor::Xyb => "xyb",
+                LossyColor::QYbr => "qybr",
+                _ => return Err(format!("unsupported lossy color {color:?}").into()),
+            }
         };
         let name = format!(
             "{}-n{}-{}-{color_name}-{}",
@@ -150,6 +152,13 @@ impl Cell<'_> {
                     &Metadata::default(),
                 )?
         };
+        let header = imij::header(&file)?;
+        if quality.is_some() {
+            need(
+                header.lossy_color == Some(color),
+                "encoded header lossy color differs from selected color",
+            )?;
+        }
         let (decoded_info, decoded) = imij::decode(&file)?;
         need(decoded_info == *self.info, "decoded precision/CICP differs")?;
         if quality.is_none() {
@@ -195,7 +204,7 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     let protocol = json!({"version":1,"sources":SOURCES,"crop":"centered512x512, floor offsets, no resize or orientation change",
         "bits":[8,9,10,11,12,13,14,15,16],"grid":"nearest-even integer source16*maxN/65535; original16 unchanged",
         "embeddings":["right: U16 storage, declared N bits","scaled16: nearest-even codeN*65535/maxN, declared16bits"],
-        "qualities":[30,60,90,100,116],"colors":["xyb","ycocg"],"lossless_both_embeddings":true,
+        "qualities":[30,60,90,100,116],"colors":["xyb","qybr"],"lossless_both_embeddings":true,
         "effort":10,"threads":1,"lossy_entropy":"runlevel","compact_streams":true,
         "metrics":"MAE/RMSE/maxabs and exactness in source N-bit PQ codegrid; not perceptual metrics or BD-rate",
         "metadata":"Source cICP retained exactly; other source metadata recorded in source receipts, not copied into test files",
@@ -290,7 +299,7 @@ fn run(input: &Path, output: &Path) -> Result<()> {
                     directory: &folder,
                 };
                 let mut rows = vec![cell.run(None, LossyColor::Xyb)?];
-                for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+                for color in [LossyColor::Xyb, LossyColor::QYbr] {
                     for quality in [30.0, 60.0, 90.0, 100.0, 116.0] {
                         rows.push(cell.run(Some(quality), color)?);
                     }

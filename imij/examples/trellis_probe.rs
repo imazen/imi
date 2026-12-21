@@ -18,7 +18,7 @@ fn settings() -> Vec<(String, LossyColor, Option<DecodeSpeed>)> {
     let Ok(list) = std::env::var("IMIJ_PROBE_SPEED") else {
         return vec![
             ("Xyb".into(), LossyColor::Xyb, None),
-            ("YCoCg".into(), LossyColor::YCoCg, None),
+            ("QYbr".into(), LossyColor::QYbr, None),
         ];
     };
     list.split(',')

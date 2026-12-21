@@ -8,14 +8,14 @@ use alloc::vec::Vec;
 
 use crate::effort::{Effort, LossyEffortPlan};
 use crate::lossy::{
-    ColorTransform, Geom, InputKind, LossyChannelLayout, LossyColor, LossyConfig, MATRIX_EXPLICIT,
+    Geom, InputKind, LossyChannelLayout, LossyColor, LossyConfig, MATRIX_EXPLICIT,
     MATRIX_LAST_PRESET, QParams, adaptive_mode, aq_map, block_extremes, color, color_index,
-    dc_nearest, dct, dering, dering_row, enc_simd, fill_color_row, finite, layout, local_ans,
-    precision, subblock, transfer, trellis,
+    dc_nearest, dct, dering, dering_row, enc_simd, envelope, fill_color_row, finite, layout,
+    local_ans, precision, qybr, subblock, trellis, xyb_power,
 };
 #[cfg(feature = "lab")]
-use crate::lossy::{NCH, aq_field_lab, aq_on_cfg, envelope, lab_dc_step};
-use crate::{Channels, Error, ImageInfo, SampleType};
+use crate::lossy::{NCH, aq_field_lab, aq_on_cfg, lab_dc_step};
+use crate::{Error, ImageInfo};
 
 /// Validated, precomputed parameters for encoding one lossy frame.
 pub(super) struct FrameSetup {
@@ -39,7 +39,6 @@ pub(super) struct FrameSetup {
     pub steps: [[f32; 64]; 3],
     pub inv_steps: [[f32; 64]; 3],
     pub layout_steps: [[[f32; 64]; 2]; 3],
-    pub transform_forward: Option<[[f32; 4]; 3]>,
     pub scale: [f32; 3],
     pub cm: [[f32; 8]; 8],
     pub round: f32,
@@ -60,6 +59,7 @@ pub(super) fn prepare_frame<'a>(
     info: &ImageInfo,
     cfg: &'a LossyConfig,
     previous: Option<(&'a [u8], usize)>,
+    pulse: &dyn how_far::Pulse,
 ) -> Result<(Cow<'a, LossyConfig>, FrameSetup, Option<(&'a [u8], usize)>), Error> {
     if info.channels.is_native_model() {
         return Err(Error::Unsupported("pixel model requires lossless coding"));
@@ -124,14 +124,13 @@ pub(super) fn prepare_frame<'a>(
     };
     if cfg.small_transforms
         && (cfg.decode_speed != Some(crate::DecodeSpeed::Compact)
-            || info.sample != SampleType::U8
             || previous.is_some()
             || cfg.channel_layouts != [LossyChannelLayout::default(); 3]
             || cfg.effort >= 9.0
             || trellis.is_some())
     {
         return Err(Error::Unsupported(
-            "small transforms require Compact U8 stills with default layouts, effort below 9 and no trellis",
+            "small transforms require Compact stills with default layouts, effort below 9 and no trellis",
         ));
     }
     #[cfg(feature = "lab")]
@@ -150,7 +149,6 @@ pub(super) fn prepare_frame<'a>(
         ));
     }
 
-    let previous = previous.filter(|_| info.channels == Channels::Rgb);
     let skip_on = previous.is_some();
     let kind = InputKind::of(info).ok_or(Error::Unsupported(
         "lossy mode supports u8, u16, u32, f16 or f32 samples",
@@ -162,39 +160,14 @@ pub(super) fn prepare_frame<'a>(
     let bps = info.sample.bytes();
     let ci = color_index(info.channels);
 
-    // 16-bit input is coded as YCoCg on the code values (any transfer:
-    // sRGB, PQ, HLG), in units of 1/257 so quality maps like 8-bit. Float
-    // input is linear light and coded as XYB.
-    // 16-bit XYB needs a known transfer (sRGB, PQ, HLG) to reach linear light.
-    let xfer16 = if kind == InputKind::U16 && cfg.color == LossyColor::Xyb {
-        transfer::Transfer::from_cicp(info.cicp.transfer_characteristics)
-    } else {
-        None
-    };
-    if precision::custom_color(info)
-        && cfg.color == LossyColor::Xyb
-        && transfer::Transfer::from_cicp(info.cicp.transfer_characteristics).is_none()
-    {
-        return Err(Error::Unsupported(
-            "unknown transfer for significant-bit XYB",
-        ));
-    }
-    let color = match kind {
-        InputKind::U8 => cfg.color,
-        InputKind::U32 => cfg.color,
-        InputKind::U16 if xfer16.is_some() => LossyColor::Xyb,
-        InputKind::U16 => LossyColor::YCoCg,
-        InputKind::F16 | InputKind::F32 => LossyColor::Xyb,
-    };
-    let wide = kind == InputKind::U16 && color == LossyColor::YCoCg;
-    // Code value -> linear light for 16-bit XYB.
-    let custom_color = precision::custom_color(info);
-    let lut16: Vec<f32> = match xfer16.filter(|_| !custom_color) {
-        Some(t) => (0..65536)
-            .map(|c| t.decode(c as f64 / 65535.0) as f32)
-            .collect(),
-        None => Vec::new(),
-    };
+    let (color, qybr_params, xfer16) = xyb_power::resolve_encoder_color_and_transfer(
+        info,
+        kind,
+        cfg.color,
+        cfg.color_explicit,
+        cfg.decode_speed,
+        cfg.qybr_params,
+    )?;
     if info.width == 0 || info.height == 0 {
         return Err(Error::InvalidInput("empty image"));
     }
@@ -205,8 +178,17 @@ pub(super) fn prepare_frame<'a>(
         return Err(Error::InvalidInput("pixel buffer too small"));
     }
     precision::validate_pixels(info, pixels, stride)?;
+    let custom_color = precision::custom_color(info);
+    // Code value -> linear light for full-precision 16-bit XYB.
+    let lut16: Vec<f32> = if kind == InputKind::U16 && !custom_color {
+        xyb_power::build_u16_lut(xfer16, || pulse.check().map_err(|_| Error::Cancelled))?
+    } else {
+        Vec::new()
+    };
     let input_precision = if custom_color || kind == InputKind::U32 {
-        Some(precision::Input::new(info, color)?)
+        Some(precision::Input::new_checked(info, color, || {
+            pulse.check().map_err(|_| Error::Cancelled)
+        })?)
     } else {
         None
     };
@@ -240,20 +222,18 @@ pub(super) fn prepare_frame<'a>(
     // jpegli's XYB shapes beat Annex K on SSIMULACRA2, zensim and both
     // butteraugli norms (benchmarks/lossy_matrix_2026-10-02.txt). The
     // automatic choice is matrix 5 for YCoCg (maintainer decision
-    // 2026-10-10: jpegli's distance-dependent tables) and matrix 2 for XYB;
-    // the Lossy 0.4 presets 3/4/5 and the explicit id 63 are selectable
-    // (lab builds add the tablemath study's probes 6-9, which did not
+    // 2026-10-10: jpegli's distance-dependent tables), matrix 6 for QYbr
+    // (matrix 5 with chroma base entries capped at 7.0), and matrix 2 for XYB;
+    // the Lossy 0.4 presets 3/4/5/6 and the explicit id 63 are selectable
+    // (lab builds add the tablemath study's probes 7-10, which did not
     // qualify and are never automatic).
     let matrix = match cfg.matrix {
         m @ 0..=MATRIX_LAST_PRESET => m,
         MATRIX_EXPLICIT => MATRIX_EXPLICIT,
-        _ if color == LossyColor::Xyb => 2,
         _ => {
-            // Matrix 5's coarsest chroma steps exceed the format's 65536
-            // bound at quality at or below 1.52 (scale >= 32.8) with the
-            // YCoCg multiplier 2; fall back to Annex K there.
-            if QParams::from_quality(quantizer_scale, color, 5).valid() {
-                5
+            let preferred = color.preferred_encoder_matrix();
+            if QParams::from_quality(quantizer_scale, color, preferred).valid() {
+                preferred
             } else {
                 0
             }
@@ -262,36 +242,15 @@ pub(super) fn prepare_frame<'a>(
     // Both effort-selected and explicit lab trellis gates use the resolved scale.
     let trellis = trellis.filter(|(t, _)| quantizer_scale >= t.min_quality);
     let mut qp = QParams::from_quality(quantizer_scale, color, matrix);
-    if cfg.color_transform == Some(ColorTransform::Identity) {
-        qp.mul = [1.0, 1.0, 1.0];
-    }
+    qp.qybr = qybr_params;
     if let Some(m) = cfg.channel_mul {
         qp.mul = m;
     }
-    qp.transform = cfg.color_transform;
     #[cfg(feature = "lab")]
     {
         if let Some(t) = &cfg.lab.explicit_matrix {
             qp.explicit = Some(envelope::round_trip_explicit(**t)?);
             qp.matrix = MATRIX_EXPLICIT;
-        }
-        if qp.transform.is_none() {
-            qp.transform = cfg.lab.color_transform;
-        }
-    }
-    if let Some(t) = qp.transform {
-        // The signalled transform is defined for the U8 YCoCg family;
-        // XYB is its own transform and other sample types keep their
-        // paths.
-        if color != LossyColor::YCoCg || kind != InputKind::U8 || input_precision.is_some() {
-            return Err(Error::Unsupported(
-                "the signalled color transform needs U8 YCoCg input",
-            ));
-        }
-        if let ColorTransform::Explicit(m) = t
-            && (!ColorTransform::explicit_valid(&m) || t.forward().is_none())
-        {
-            return Err(Error::InvalidInput("invalid explicit color transform"));
         }
     }
     #[cfg(feature = "lab")]
@@ -307,15 +266,7 @@ pub(super) fn prepare_frame<'a>(
         return Err(Error::InvalidInput("invalid quantization parameters"));
     }
     let steps = qp.steps();
-    // Lossy 0.4: the encoder's forward of a signalled color transform
-    // (`coded = A * rgb + B`), applied with the plane scaling by
-    // `enc_simd::color_rows`.
-    let transform_forward = qp.transform.and_then(|t| t.forward());
-    let scale = if wide {
-        [1.0 / 257.0; 3]
-    } else {
-        color.default_scales()
-    };
+    let scale = envelope::defaults(color, kind);
     let layout_steps: [[[_; 64]; 2]; 3] = core::array::from_fn(|c| {
         [false, true].map(|split| {
             let l = layouts[c].layout(split);
@@ -334,8 +285,16 @@ pub(super) fn prepare_frame<'a>(
         base_round
     };
     let inv_steps: [[f32; 64]; 3] = steps.map(|st| st.map(|v| 1.0 / v));
-    let xyb = color == LossyColor::Xyb;
-    let u8_lin: [f32; 256] = core::array::from_fn(|i| color::SRGB8_TO_LINEAR[i] as f32);
+    let xyb = color.uses_linear_light();
+    let u8_lin: [f32; 256] = if xyb && kind == InputKind::U8 {
+        if let Some(t) = xfer16 {
+            core::array::from_fn(|i| t.decode(i as f64 / 255.0) as f32)
+        } else {
+            core::array::from_fn(|i| color::SRGB8_TO_LINEAR[i] as f32)
+        }
+    } else {
+        core::array::from_fn(|i| color::SRGB8_TO_LINEAR[i] as f32)
+    };
     let pw = g.bw * 8;
 
     // Overshoot deringing on the luma plane (dering.rs): integer outputs
@@ -350,7 +309,9 @@ pub(super) fn prepare_frame<'a>(
     // clamps those): white and black blocks for deringing and DC rounding.
     let white_code: Option<[u32; 3]> =
         (matches!(kind, InputKind::U8 | InputKind::U16) && full8_luma && (dering_on || dc_fix))
-            .then(|| core::array::from_fn(|c| (1u32 << info.channel_bits(ci[c]).unwrap()) - 1));
+            .then(|| {
+                core::array::from_fn(|c| crate::mask_of(info.channel_bits(ci[c]).unwrap() as u32))
+            });
     let dering_cap = 2.0 * steps[0][0];
 
     let setup = FrameSetup {
@@ -374,7 +335,6 @@ pub(super) fn prepare_frame<'a>(
         steps,
         inv_steps,
         layout_steps,
-        transform_forward,
         scale,
         cm,
         round,
@@ -403,7 +363,7 @@ fn validate_lab_settings(
     }
     if cfg.rdoq_policy != 0
         && cfg.rdoq_lambda != 0.0
-        && (info.channels != Channels::Rgb
+        && (info.channels != crate::Channels::Rgb
             || info.cicp != crate::Cicp::SRGB
             || cfg.color != LossyColor::Xyb)
     {
@@ -417,7 +377,7 @@ fn validate_lab_settings(
             || aq_on_cfg(cfg)
             || cfg.lf_pred != 0
             || previous.is_some()
-            || info.sample != SampleType::U8
+            || info.sample != crate::SampleType::U8
             || info.has_custom_precision())
     {
         return Err(Error::Unsupported(
@@ -518,20 +478,15 @@ impl<'a> RowFiller<'a> {
         }
         let (p0, rest) = planes.split_at_mut(8 * s.pw);
         let (p1, p2) = rest.split_at_mut(8 * s.pw);
-        match s.transform_forward.as_ref() {
-            Some(t) => enc_simd::color_rows_transform(
-                s.xyb,
-                s.scale,
-                &color::OPSIN_F32,
-                color::OPSIN_BIAS,
-                color::CBRT_BIAS,
-                Some(t),
-                p0,
-                p1,
-                p2,
-            ),
-            None => enc_simd::color_rows(
-                s.xyb,
+        if s.color == LossyColor::QYbr {
+            let full = if s.kind == InputKind::U16 {
+                65535.0
+            } else {
+                255.0
+            };
+            qybr::forward_rows(s.qp.qybr, full, s.scale, p0, p1, p2);
+        } else {
+            enc_simd::color_rows(
                 s.scale,
                 &color::OPSIN_F32,
                 color::OPSIN_BIAS,
@@ -539,7 +494,7 @@ impl<'a> RowFiller<'a> {
                 p0,
                 p1,
                 p2,
-            ),
+            );
         }
         if let Some(white_code) = s.white_code {
             block_extremes(
@@ -579,20 +534,10 @@ impl<'a> RowFiller<'a> {
         }
         let (p0, rest) = planes.split_at_mut(8 * s.pw);
         let (p1, p2) = rest.split_at_mut(8 * s.pw);
-        match s.transform_forward.as_ref() {
-            Some(t) => enc_simd::color_rows_transform(
-                s.xyb,
-                s.scale,
-                &color::OPSIN_F32,
-                color::OPSIN_BIAS,
-                color::CBRT_BIAS,
-                Some(t),
-                p0,
-                p1,
-                p2,
-            ),
-            None => enc_simd::color_rows(
-                s.xyb,
+        if s.color == LossyColor::QYbr {
+            qybr::forward_rows(s.qp.qybr, 255.0, s.scale, p0, p1, p2);
+        } else {
+            enc_simd::color_rows(
                 s.scale,
                 &color::OPSIN_F32,
                 color::OPSIN_BIAS,
@@ -600,7 +545,7 @@ impl<'a> RowFiller<'a> {
                 p0,
                 p1,
                 p2,
-            ),
+            );
         }
         out.copy_from_slice(&planes[..8 * s.pw]);
     }

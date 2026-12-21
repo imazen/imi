@@ -194,17 +194,21 @@ impl ImiEncoderConfig {
     /// Decode-complexity tier (smallest file to fastest decode). `None`
     /// (default) lets the encoder derive the tier from `effort`.
     ///
-    /// For lossy XYB/YCoCg encoding:
+    /// For lossy encoding:
     /// - [`DecodeSpeed::Compact`]: smallest files — classic superblocks below
     ///   effort `9.0` and full adaptive superblock + 4x4 partitions from
-    ///   effort `9.0` onward (8-bit images with longer side `>= 128 px`).
+    ///   effort `9.0` onward (any lossy sample type with longer side `>= 128 px`).
     /// - [`DecodeSpeed::Balanced`] / [`DecodeSpeed::Fast`]: fixed 8x8 XYB
     ///   blocks trading a small amount of file size for faster entropy decode.
-    /// - [`DecodeSpeed::Fastest`]: skips XYB in favor of YCoCg for maximum
-    ///   decode speed.
+    /// - [`DecodeSpeed::Fastest`]: skips XYB in favor of [`crate::LossyColor::QYbr`]
+    ///   by default on unsigned integer samples (YCoCg-class decode speed with
+    ///   near-XYB perceptual fidelity; falls back to XYB on float samples
+    ///   unless a color was set explicitly).
     ///
-    /// Setting a tier fixes the lossy color coding (`Fastest` codes YCoCg, the
-    /// others XYB) regardless of [`LossyTuning::color`].
+    /// Setting a tier chooses its default lossy color coding (`Fastest` uses
+    /// `QYbr`, the others `Xyb`) unless [`LossyTuning::set_color`] /
+    /// [`LossyTuning::with_color`] explicitly selects another color
+    /// (`LossyColor::Xyb` or `LossyColor::QYbr`).
     ///
     /// For V4 lossless encoding:
     /// - [`DecodeSpeed::Fastest`]: multi-GP/s V4 Tag-2 zero-alloc LZ77 Fast-LZ
@@ -294,7 +298,8 @@ impl ImiEncoderConfig {
     }
 
     /// Adjusts the lossy coder's expert settings in place, starting from the
-    /// defaults when none are set: `cfg.tune_lossy(|t| t.color = LossyColor::YCoCg)`.
+    /// defaults when none are set:
+    /// `cfg.tune_lossy(|t| { t.set_color(LossyColor::QYbr); })`.
     pub fn tune_lossy(mut self, f: impl FnOnce(&mut LossyTuning)) -> Self {
         f(self.lossy.get_or_insert_with(Default::default));
         self
@@ -416,15 +421,19 @@ impl ImiEncoderConfig {
         }
         cfg.effort = self.effort;
         cfg.threads = self.threads.unwrap_or(1);
+        let color_explicit = self.lossy.as_ref().is_some_and(|t| t.color_explicit);
+        cfg.color_explicit = color_explicit;
         if let Some(speed) = self.decode_speed {
-            // The tier owns the color: YCoCg skips the XYB transform for the
-            // fastest decode, every other tier codes XYB.
+            // The tier chooses the default color unless the caller explicitly
+            // selected one via `LossyTuning::set_color` / `with_color`.
             cfg.decode_speed = Some(speed);
-            cfg.color = if speed == DecodeSpeed::Fastest {
-                crate::LossyColor::YCoCg
-            } else {
-                crate::LossyColor::Xyb
-            };
+            if !color_explicit {
+                cfg.color = if speed == DecodeSpeed::Fastest {
+                    crate::LossyColor::QYbr
+                } else {
+                    crate::LossyColor::Xyb
+                };
+            }
         }
         cfg.checksum = self.checksum;
         cfg.hash = self.hash;
@@ -1137,13 +1146,15 @@ impl LosslessTuning {
 /// coder would derive from effort and decode speed on its own.
 ///
 /// Fields are added over time: write literals as
-/// `LossyTuning::default().with_color(LossyColor::YCoCg)`, or use
+/// `LossyTuning::default().with_color(LossyColor::QYbr)`, or use
 /// [`ImiEncoderConfig::tune_lossy`].
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct LossyTuning {
-    /// Color coding: XYB (default) or YCoCg.
+    /// Color coding: XYB (default) or QYbr.
     pub(crate) color: crate::LossyColor,
+    /// Whether `color` was explicitly chosen (prevents `DecodeSpeed` from overriding it).
+    pub(crate) color_explicit: bool,
     /// Per-color-plane transform and sampling.
     pub(crate) channel_layouts: [crate::LossyChannelLayout; 3],
     /// Compact rANS restart states where smaller (default on).
@@ -1169,9 +1180,8 @@ pub struct LossyTuning {
     /// and entropy modes (`RunLevel` and `SplitHuf`). [`DecodeSpeed::Compact`]
     /// enables the same adaptive RDO ladder automatically at effort `>= 9.0`.
     pub(crate) adaptive_partitions: bool,
-    /// Explicit color transform; `None` = automatic. Needs `color ==
-    /// LossyColor::YCoCg`; [`Self::with_color_transform`] sets that.
-    pub(crate) color_transform: Option<crate::lossy::ColorTransform>,
+    /// Explicit `QYbr` parameters (`None` = auto-derived from CICP).
+    pub(crate) qybr_params: Option<crate::QYbrParams>,
     /// Uniform AC step multiplier, leaving DC steps unchanged (`0.25`, `0.5`,
     /// `1`, `2`, or `4`; default `1.0`).
     pub(crate) ac_scale: f32,
@@ -1221,6 +1231,7 @@ impl Default for LossyTuning {
         let d = LossyConfig::default();
         Self {
             color: d.color,
+            color_explicit: false,
             channel_layouts: d.channel_layouts,
             compact_streams: d.compact_streams,
             stripe_block_rows: d.stripe_block_rows,
@@ -1229,7 +1240,7 @@ impl Default for LossyTuning {
             small_transforms: d.small_transforms,
             freq_zero_bias: d.freq_zero_bias,
             adaptive_partitions: d.adaptive_partitions,
-            color_transform: d.color_transform,
+            qybr_params: d.qybr_params,
             ac_scale: d.ac_scale,
             local_ans_contexts: d.local_ans_contexts,
             coding_defaults: d.coding_defaults,
@@ -1265,6 +1276,7 @@ impl LossyTuning {
 
     pub fn set_color(&mut self, color: crate::LossyColor) {
         self.color = color;
+        self.color_explicit = true;
     }
 
     pub fn channel_layouts(&self) -> [crate::LossyChannelLayout; 3] {
@@ -1331,16 +1343,12 @@ impl LossyTuning {
         self.adaptive_partitions = adaptive_partitions;
     }
 
-    /// Set or clear the explicit YCoCg transform.
-    pub fn set_color_transform(&mut self, transform: Option<crate::lossy::ColorTransform>) {
-        if transform.is_some() {
-            self.color = crate::LossyColor::YCoCg;
-        }
-        self.color_transform = transform;
+    pub fn qybr_params(&self) -> Option<crate::QYbrParams> {
+        self.qybr_params
     }
 
-    pub fn color_transform(&self) -> Option<crate::lossy::ColorTransform> {
-        self.color_transform
+    pub fn set_qybr_params(&mut self, params: Option<crate::QYbrParams>) {
+        self.qybr_params = params;
     }
 
     pub fn set_ac_scale(&mut self, ac_scale: f32) {
@@ -1387,6 +1395,12 @@ impl LossyTuning {
 
     pub fn with_color(mut self, color: crate::LossyColor) -> Self {
         self.color = color;
+        self.color_explicit = true;
+        self
+    }
+    /// Override [`crate::LossyColor::QYbr`] parameters (`None` auto-derives from CICP).
+    pub fn with_qybr_params(mut self, params: Option<crate::QYbrParams>) -> Self {
+        self.qybr_params = params;
         self
     }
     pub fn with_channel_layouts(mut self, layouts: [crate::LossyChannelLayout; 3]) -> Self {
@@ -1522,19 +1536,6 @@ impl LossyTuning {
         self.matrix = matrix;
         self
     }
-    /// An explicit color transform needs YCoCg coding: setting one switches
-    /// `color` to `YCoCg`, and `Identity` gives every channel unit weight
-    /// unless `channel_mul` is already set.
-    pub fn with_color_transform(mut self, transform: Option<crate::lossy::ColorTransform>) -> Self {
-        self.color_transform = transform;
-        if transform.is_some() {
-            self.color = crate::LossyColor::YCoCg;
-        }
-        if transform == Some(crate::lossy::ColorTransform::Identity) && self.channel_mul.is_none() {
-            self.channel_mul = Some([1.0, 1.0, 1.0]);
-        }
-        self
-    }
 
     pub(crate) fn lowered(&self) -> LossyConfig {
         let t = self.clone();
@@ -1548,7 +1549,7 @@ impl LossyTuning {
             small_transforms: t.small_transforms,
             freq_zero_bias: t.freq_zero_bias,
             adaptive_partitions: t.adaptive_partitions,
-            color_transform: t.color_transform,
+            qybr_params: t.qybr_params,
             ac_scale: t.ac_scale,
             local_ans_contexts: t.local_ans_contexts,
             coding_defaults: t.coding_defaults,

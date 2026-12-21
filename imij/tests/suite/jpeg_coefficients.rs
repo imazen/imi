@@ -43,7 +43,7 @@ fn imported_file_completion_matches_pixel_encoder_with_stride_and_checksum() {
             for checksum in [false, true] {
                 let mut cfg = config(entropy);
                 cfg = cfg.tune_lossy(|t| {
-                    t.set_color(imij::LossyColor::YCoCg);
+                    t.set_color(imij::LossyColor::QYbr);
                 });
                 cfg = cfg.with_checksum(checksum);
                 let normal = cfg

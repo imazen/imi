@@ -57,7 +57,7 @@ fn roundtrip(w: u32, h: u32, cfg: &LossyConfig) -> (Vec<u8>, Vec<u8>, usize) {
 
 #[test]
 fn quality_increases_with_q() {
-    for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+    for color in [LossyColor::Xyb, LossyColor::QYbr] {
         let mut last = 0.0;
         for q in [30.0, 60.0, 90.0, 100.0, 108.0] {
             let cfg = LossyConfig::new(q).with_color(color);
@@ -197,7 +197,7 @@ fn dc_fits_16_bits_up_to_q100() {
             })
             .collect();
         let info = ImageInfo::new(w, h, Channels::Rgb, st);
-        for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+        for color in [LossyColor::Xyb, LossyColor::QYbr] {
             for q in [50.0, 85.0, 90.0, 95.0, 97.0, 99.0, 100.0] {
                 let cfg = LossyConfig::new(q).with_color(color);
                 let enc = encode_lossy(&px, w as usize * 3 * n, &info, &Metadata::default(), &cfg)
@@ -216,7 +216,7 @@ fn dc_fits_16_bits_up_to_q100() {
 
 #[test]
 fn simd_matches_reference() {
-    for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+    for color in [LossyColor::Xyb, LossyColor::QYbr] {
         for q in [10.0, 50.0, 85.0, 97.0, 100.0, 110.0] {
             for (w, h) in [(1, 1), (13, 9), (64, 64), (200, 75)] {
                 let px = test_image(w, h, w + h * 7);
@@ -240,7 +240,7 @@ fn simd_matches_reference_on_corrupt_streams() {
     let (w, h) = (48, 40);
     let px = test_image(w, h, 3);
     let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
-    for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+    for color in [LossyColor::Xyb, LossyColor::QYbr] {
         let enc = encode_lossy(
             &px,
             w as usize * 3,
@@ -438,8 +438,8 @@ fn stream_matches_full_decode() {
     let lin = test_image_linear(w, h);
     let cases: Vec<(SampleType, Vec<u8>, LossyColor)> = vec![
         (SampleType::U8, test_image(w, h, 4), LossyColor::Xyb),
-        (SampleType::U8, test_image(w, h, 4), LossyColor::YCoCg),
-        (SampleType::U16, test_image16(w, h, 4), LossyColor::YCoCg),
+        (SampleType::U8, test_image(w, h, 4), LossyColor::QYbr),
+        (SampleType::U16, test_image16(w, h, 4), LossyColor::QYbr),
         (
             SampleType::F32,
             lin.iter().flat_map(|v| v.to_ne_bytes()).collect(),
@@ -618,7 +618,7 @@ fn entropy_modes_match_run_level() {
     for (w, h, ch, st, px) in &cases {
         let info = ImageInfo::new(*w, *h, *ch, *st);
         let stride = *w as usize * 3 * st.bytes();
-        for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+        for color in [LossyColor::Xyb, LossyColor::QYbr] {
             for q in [10.0, 50.0, 85.0, 97.0, 100.0, 108.0, 116.0] {
                 let cfg = LossyConfig::new(q).with_color(color);
                 let enc = |e: LossyEntropy| {
@@ -763,37 +763,9 @@ fn superblock_recon_chunks_agree() {
     }
 }
 
-/// The normative sRGB table (9-bit mantissa buckets, rounded at the bucket
-/// midpoint) stays within 0.58 codes of the exact transfer over a dense
-/// sweep of f32 values in [0, 1] (measured maximum over every f32: 0.576).
-#[cfg(feature = "std")]
-#[test]
-fn srgb8_transfer_accuracy() {
-    let one = 1.0f32.to_bits();
-    let mut b = 0u32;
-    let mut worst = 0.0f64;
-    while b <= one {
-        let l = f32::from_bits(b) as f64;
-        let ex = 255.0
-            * if l <= 0.0031308 {
-                12.92 * l
-            } else {
-                1.055 * l.powf(1.0 / 2.4) - 0.055
-            };
-        let v = color::lin_to_srgb8(f32::from_bits(b)) as f64;
-        worst = worst.max((v - ex).abs());
-        b += 997;
-    }
-    assert!(worst < 0.58, "max error {worst} codes");
-    assert_eq!(color::lin_to_srgb8(1.0), 255);
-    assert_eq!(color::lin_to_srgb8(0.0), 0);
-    assert_eq!(color::lin_to_srgb8(-1.0), 0);
-    assert_eq!(color::lin_to_srgb8(2.0), 255);
-}
-
 /// SIMD XYB rows (every tier, odd widths for the tails) equal the scalar
-/// normative inverse pixel by pixel on random plane values spanning and
-/// exceeding the output range.
+/// normative `SrgbPower` inverse pixel by pixel on random plane values spanning
+/// and exceeding the output range.
 #[test]
 fn xyb_rows_match_scalar() {
     let inv = [1.0 / 300.0, 1.0 / 2400.0, 1.0 / 300.0];
@@ -810,11 +782,10 @@ fn xyb_rows_match_scalar() {
             let p1: Vec<f32> = (0..w + 64).map(|_| rnd(90.0)).collect();
             let p2: Vec<f32> = (0..w + 64).map(|_| rnd(400.0)).collect();
             let mut out = vec![0u8; w * 3];
-            simd::color_row(LossyColor::Xyb, &p0, &p1, &p2, inv, &mut out, w);
-            for x in 0..w {
-                let e = color::inverse_px(LossyColor::Xyb, inv, [p0[x], p1[x], p2[x]]);
-                assert_eq!(out[x * 3..x * 3 + 3], e, "w {w} x {x}");
-            }
+            let mut scalar = vec![0u8; w * 3];
+            xyb_power::row_u8(true, &p0, &p1, &p2, inv, &mut out, w);
+            xyb_power::row_u8(false, &p0, &p1, &p2, inv, &mut scalar, w);
+            assert_eq!(out, scalar, "w {w}");
         }
     }
 }
@@ -1146,7 +1117,7 @@ fn aq_field_map() {
             .map(|p| u16::from_ne_bytes([p[6], p[7]]) as u8)
             .collect()
     };
-    for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+    for color in [LossyColor::Xyb, LossyColor::QYbr] {
         for (cell, levels, relative, fade) in [
             (1u8, 0u8, true, true),
             (4, 4, true, false),
@@ -1242,7 +1213,7 @@ fn caller_aq_map() {
     let (bw, bh) = (w.div_ceil(8) as usize, h.div_ceil(8) as usize);
     let enc =
         |cfg: &LossyConfig| encode_lossy(&px, w as usize * 3, &info, &Metadata::default(), cfg);
-    for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+    for color in [LossyColor::Xyb, LossyColor::QYbr] {
         let base = LossyConfig::new(60.0)
             .with_color(color)
             .with_stripe_block_rows(2);
@@ -1323,7 +1294,7 @@ fn recon_chunks_agree() {
     // may decode concurrently: every chunk width must give the same pixels.
     let cases: [(SampleType, &[u8], LossyColor); 4] = [
         (SampleType::U8, &px, LossyColor::Xyb),
-        (SampleType::U8, &px, LossyColor::YCoCg),
+        (SampleType::U8, &px, LossyColor::QYbr),
         (SampleType::U16, &px16, LossyColor::Xyb),
         (SampleType::F32, &linb, LossyColor::Xyb),
     ];
@@ -1398,26 +1369,24 @@ fn recon_chunks_agree() {
     }
 }
 
-/// Retired pre-freeze feature bit 9 (`recon_bias`) and lossy setup record 15
-/// (`HEAD_BIAS`) fail closed with `Error::Unsupported`.
+/// Retired pre-freeze feature bits 9 (`recon_bias`) and 10 (`color_transform`)
+/// and lossy setup records 15 (`HEAD_BIAS`) and 17 (`HEAD_TRANSFORM`) fail
+/// closed with `Error::Unsupported`.
 #[test]
-fn retired_recon_bias_feature_and_record_fail_closed() {
+fn retired_recon_bias_and_color_transform_fail_closed() {
     let (w, h) = (16u32, 16u32);
     let px = test_image(w, h, 77);
     let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
-    let mut cfg = LossyConfig::new(60.0)
-        .with_color(LossyColor::YCoCg)
-        .with_color_transform(Some(ColorTransform::YCoCg));
-    cfg.matrix = 0;
+    let mut cfg = LossyConfig::new(60.0).with_color(LossyColor::Xyb);
+    cfg.matrix = 3;
     let file = encode_lossy(&px, info.row_bytes(), &info, &Metadata::default(), &cfg).unwrap();
-    // Sanity: baseline file declares `color_transform` (bit 10) and carries
-    // lossy setup record 17 (`[17, 1, 4]`).
+    // Sanity: baseline file declares `dequant_presets` (bit 7).
     let (_, _, _, features) = crate::v1::parse_header_lossy(&file).unwrap();
-    assert!(features.contains(crate::parse::header::Feature::ColorTransform));
+    assert!(features.contains(crate::parse::header::Feature::DequantPresets));
     crate::v1::decode(&file).unwrap();
 
-    // 1. Replace feature bit 10 in the outer header's explicit feature mask
-    //    with retired feature bit 9 (`recon_bias`).
+    // 1. Replace feature bit 7 in the outer header's explicit feature mask
+    //    with retired feature bits 9 (`recon_bias`) and 10 (`color_transform`).
     let mut r = ByteReader::new(&file[8..]);
     let hlen = r.var_usize().unwrap();
     let hstart = 8 + (file.len() - 8 - r.remaining());
@@ -1426,40 +1395,54 @@ fn retired_recon_bias_feature_and_record_fail_closed() {
         .bits();
     let mut orig_mask = Vec::new();
     crate::put_varint(&mut orig_mask, explicit_bits);
-    let mut bad_mask = Vec::new();
-    crate::put_varint(&mut bad_mask, (explicit_bits & !(1 << 10)) | (1 << 9));
-    assert_eq!(orig_mask.len(), bad_mask.len());
-    let mut bad_feature = file.clone();
-    let hslice = &mut bad_feature[hstart..hstart + hlen];
-    let pos = hslice
-        .windows(orig_mask.len())
-        .position(|w| w == orig_mask.as_slice())
-        .expect("explicit feature mask in header");
-    hslice[pos..pos + orig_mask.len()].copy_from_slice(&bad_mask);
-    assert!(
-        matches!(crate::v1::decode(&bad_feature), Err(Error::Unsupported(_))),
-        "retired feature bit 9 must fail with Unsupported"
-    );
+    for retired_bit in [9u64, 10u64] {
+        let mut bad_mask = Vec::new();
+        crate::put_varint(
+            &mut bad_mask,
+            (explicit_bits & !(1 << 7)) | (1 << retired_bit),
+        );
+        assert_eq!(orig_mask.len(), bad_mask.len());
+        let mut bad_feature = file.clone();
+        let hslice = &mut bad_feature[hstart..hstart + hlen];
+        let pos = hslice
+            .windows(orig_mask.len())
+            .position(|w| w == orig_mask.as_slice())
+            .expect("explicit feature mask in header");
+        hslice[pos..pos + orig_mask.len()].copy_from_slice(&bad_mask);
+        assert!(
+            matches!(crate::v1::decode(&bad_feature), Err(Error::Unsupported(_))),
+            "retired feature bit {retired_bit} must fail with Unsupported"
+        );
+    }
 
-    // 2. Replace lossy setup record 17 ([17, 1, 4]) in the DATA setup payload
-    //    with retired critical record 15 ([15, 1, 0]).
-    let mut bad_record = file.clone();
-    let tail = &mut bad_record[hstart + hlen..];
-    let rec_pos = tail
-        .windows(3)
-        .position(|w| w == [17, 1, 4])
-        .expect("record 17 (ColorTransform::YCoCg) in DATA setup");
-    tail[rec_pos..rec_pos + 3].copy_from_slice(&[15, 1, 0]);
-    assert!(
-        matches!(
-            crate::v1::decode(&bad_record),
-            Err(Error::Unsupported("unknown V4 lossy setup record"))
-        ),
-        "retired lossy setup record 15 must fail with Unsupported"
+    // 2. Retired critical lossy setup records 15 (`HEAD_BIAS`) and 17 (`HEAD_TRANSFORM`)
+    //    must fail closed with Unsupported.
+    let session = crate::decode_resources::DecodeSession::new(
+        crate::decode_resources::DecodePolicy::default(),
     );
+    let mut quantizer = vec![0u8];
+    quantizer.extend_from_slice(&1.0f32.to_le_bytes());
+    for (rec_id, payload) in [(15u64, &[0u8][..]), (17u64, &[4u8][..])] {
+        let mut records = Vec::new();
+        crate::parse::records::put_record(&mut records, rec_id, payload);
+        assert!(
+            matches!(
+                v4::setup::parameters(
+                    &info,
+                    LossyColor::Xyb,
+                    &quantizer,
+                    &records,
+                    crate::Features::EMPTY,
+                    &session,
+                ),
+                Err(Error::Unsupported("unknown V4 lossy setup record"))
+            ),
+            "retired lossy setup record {rec_id} must fail with Unsupported"
+        );
+    }
 }
 
-/// Lossy 0.4 (matrix presets 3/4/5, explicit tables): every decode route
+/// Lossy 0.4 (matrix presets 3/4/5/6, explicit tables): every decode route
 /// agrees, scalar equals SIMD, the files list Lossy 0.4, and Annex K declares
 /// no Lossy 0.4 feature.
 #[test]
@@ -1469,8 +1452,8 @@ fn lossy_0_4_decodes_on_every_route() {
     let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
     let rb = info.row_bytes();
     let mut configs: Vec<(alloc::string::String, LossyConfig)> = Vec::new();
-    for (name, color) in [("ycocg", LossyColor::YCoCg), ("xyb", LossyColor::Xyb)] {
-        for m in [3u8, 4, 5] {
+    for (name, color) in [("xyb", LossyColor::Xyb), ("qybr", LossyColor::QYbr)] {
+        for m in [3u8, 4, 5, 6] {
             let mut c = LossyConfig::new(60.0).with_color(color);
             c.matrix = m;
             configs.push((alloc::format!("matrix {m} {name}"), c));
@@ -1480,14 +1463,14 @@ fn lossy_0_4_decodes_on_every_route() {
     {
         // The tablemath study's probe presets encode and decode under the
         // same dequant_presets feature.
-        for (name, color) in [("ycocg", LossyColor::YCoCg), ("xyb", LossyColor::Xyb)] {
-            for m in [6u8, 7, 8, 9] {
+        for (name, color) in [("qybr", LossyColor::QYbr), ("xyb", LossyColor::Xyb)] {
+            for m in [7u8, 8, 9, 10] {
                 let mut c = LossyConfig::new(60.0).with_color(color);
                 c.matrix = m;
                 configs.push((alloc::format!("matrix {m} {name}"), c));
             }
         }
-        let mut c = LossyConfig::new(60.0).with_color(LossyColor::YCoCg);
+        let mut c = LossyConfig::new(60.0).with_color(LossyColor::QYbr);
         let mut t = [[0.0f32; 64]; 3];
         for (ci, tc) in t.iter_mut().enumerate() {
             for (i, v) in tc.iter_mut().enumerate() {
@@ -1502,8 +1485,7 @@ fn lossy_0_4_decodes_on_every_route() {
         let declared = crate::v1::parse_header_lossy(&enc).unwrap().3;
         assert!(
             declared.allows(crate::parse::header::Feature::DequantPresets)
-                || declared.allows(crate::parse::header::Feature::ExplicitTables)
-                || declared.allows(crate::parse::header::Feature::ColorTransform),
+                || declared.allows(crate::parse::header::Feature::ExplicitTables),
             "{name}: no Lossy 0.4 feature declared"
         );
         let (a, b) = both(&enc);
@@ -1529,7 +1511,7 @@ fn lossy_0_4_decodes_on_every_route() {
         }
     }
     // An Annex K encode declares no Lossy 0.4 feature.
-    let mut plain = LossyConfig::new(60.0).with_color(LossyColor::YCoCg);
+    let mut plain = LossyConfig::new(60.0).with_color(LossyColor::Xyb);
     plain.matrix = 0;
     let enc = encode_lossy(&px, rb, &info, &Metadata::default(), &plain).unwrap();
     assert!(
@@ -1540,145 +1522,24 @@ fn lossy_0_4_decodes_on_every_route() {
     );
 }
 
-/// The signalled linear color transform (Lossy 0.4): every preset and an
-/// explicit matrix decode on every route, scalar equals SIMD, the YCoCg
-/// preset is bit-exact against today's lifting, and unsupported combinations
-/// are rejected.
-#[test]
-fn signalled_color_transform_decodes_on_every_route() {
-    let (w, h) = (101u32, 53u32);
-    let px = test_image(w, h, 31);
-    let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
-    let rb = info.row_bytes();
-    let base = LossyConfig::new(70.0).with_color(LossyColor::YCoCg);
-    let plain = encode_lossy(&px, rb, &info, &Metadata::default(), &base).unwrap();
-    let plain_px = crate::v1::decode(&plain).unwrap().1;
-    let configs: Vec<(alloc::string::String, LossyConfig)> = Vec::new();
-    #[cfg(feature = "lab")]
-    let configs = {
-        let mut configs = configs;
-        for (name, t) in [
-            ("identity", ColorTransform::Identity),
-            ("bt601", ColorTransform::Bt601),
-            ("bt709", ColorTransform::Bt709),
-            ("ycocg", ColorTransform::YCoCg),
-            ("explicit", ColorTransform::Explicit(color::TRANSFORM_BT709)),
-        ] {
-            let mut c = base.clone();
-            c.lab.color_transform = Some(t);
-            configs.push((name.into(), c));
-        }
-        configs
-    };
-    for (name, cfg) in configs {
-        let enc = encode_lossy(&px, rb, &info, &Metadata::default(), &cfg).unwrap();
-        let declared = crate::v1::parse_header_lossy(&enc).unwrap().3;
-        assert!(
-            declared.allows(crate::parse::header::Feature::DequantPresets)
-                || declared.allows(crate::parse::header::Feature::ExplicitTables)
-                || declared.allows(crate::parse::header::Feature::ColorTransform),
-            "{name}: no Lossy 0.4 feature declared"
-        );
-        let (a, b) = both(&enc);
-        let full = a.unwrap();
-        assert_eq!(b.unwrap(), full, "{name}: scalar differs");
-        let mut out = vec![0u8; rb * h as usize];
-        decode_test_pool(&enc, &mut out, rb, 4);
-        assert_eq!(out, full, "{name}: threaded");
-        let mut sd = crate::StreamDecoder::new(&enc).unwrap();
-        let mut row = vec![0u8; rb];
-        let mut y = 0;
-        while sd.next_row(&mut row).unwrap() {
-            assert_eq!(row, full[y * rb..(y + 1) * rb], "{name}: stream row {y}");
-            y += 1;
-        }
-        assert_eq!(y, h as usize, "{name}: streamed rows");
-        let rect = crate::planes::Rect::new(11, 7, 37, 21);
-        let mut rw = vec![0u8; 37 * 3 * 21];
-        crate::region::decode_region(&enc, rect, &mut rw, 37 * 3).unwrap();
-        for y in 0..21usize {
-            let src = &full[(7 + y) * rb + 11 * 3..][..37 * 3];
-            assert_eq!(&rw[y * 37 * 3..][..37 * 3], src, "{name}: region row {y}");
-        }
-        if name == "ycocg" {
-            assert_eq!(full, plain_px, "the YCoCg preset must be bit-exact");
-        }
-    }
-    #[cfg(feature = "lab")]
-    {
-        // The transform is defined for U8 YCoCg-family input only.
-        let mut c = base.clone();
-        c.lab.color_transform = Some(ColorTransform::Bt601);
-        c.color = LossyColor::Xyb;
-        assert!(matches!(
-            encode_lossy(&px, rb, &info, &Metadata::default(), &c),
-            Err(Error::Unsupported(_))
-        ));
-        let mut c = base.clone();
-        c.lab.color_transform = Some(ColorTransform::Bt601);
-        let info16 = ImageInfo::new(w, h, Channels::Rgb, SampleType::U16);
-        let px16 = test_image16(w, h, 2);
-        assert!(matches!(
-            encode_lossy(&px16, info16.row_bytes(), &info16, &Metadata::default(), &c),
-            Err(Error::Unsupported(_))
-        ));
-        let mut c = base.clone();
-        c.lab.color_transform = Some(ColorTransform::Explicit([[0.0; 4]; 3]));
-        assert!(matches!(
-            encode_lossy(&px, rb, &info, &Metadata::default(), &c),
-            Err(Error::InvalidInput(_))
-        ));
-    }
-}
-
-/// The generic signalled-transform SIMD kernel equals the scalar reference
-/// bit for bit on random plane values (every tier; odd widths for tails).
-#[test]
-fn linear_rows_match_scalar() {
-    let m = color::TRANSFORM_BT601;
-    let mut s = 0x9e37_79b9u32;
-    let mut rnd = |r: f32| {
-        s ^= s << 13;
-        s ^= s >> 17;
-        s ^= s << 5;
-        (s as f32 / u32::MAX as f32 * 2.0 - 1.0) * r
-    };
-    for w in [1usize, 7, 15, 16, 17, 31, 33, 255, 4099] {
-        for _ in 0..(1 << 20) / w.max(64) {
-            let p0: Vec<f32> = (0..w + 64).map(|_| rnd(400.0) + 120.0).collect();
-            let p1: Vec<f32> = (0..w + 64).map(|_| rnd(400.0) + 120.0).collect();
-            let p2: Vec<f32> = (0..w + 64).map(|_| rnd(400.0) + 120.0).collect();
-            let mut out = vec![0u8; w * 3];
-            simd::linear_row(&p0, &p1, &p2, [1.0; 3], &m, &mut out, w);
-            for x in 0..w {
-                let e = color::inverse_linear_px(&m, [1.0; 3], [p0[x], p1[x], p2[x]]);
-                assert_eq!(out[x * 3..x * 3 + 3], e, "w {w} x {x}");
-            }
-        }
-    }
-}
-
 /// Matrix 5 is matrix 4 at q90 (distance 1) and follows jpegli's nonlinear
 /// distance law below it; its steps stay inside the format's bound across
 /// the quality range (it costs no envelope bytes).
 #[test]
 fn matrix_5_follows_the_scale() {
-    let q90 = QParams::from_quality(90.0, LossyColor::YCoCg, 5);
-    let m4 = QParams::from_quality(90.0, LossyColor::YCoCg, 4);
+    let q90 = QParams::from_quality(90.0, LossyColor::QYbr, 5);
+    let m4 = QParams::from_quality(90.0, LossyColor::QYbr, 4);
     for c in 0..3 {
         assert_eq!(q90.base(c), m4.base(c), "channel {c} at q90");
     }
-    let q40 = QParams::from_quality(40.0, LossyColor::YCoCg, 5);
+    let q40 = QParams::from_quality(40.0, LossyColor::QYbr, 5);
     assert_ne!(
         q40.base(1),
         m4.base(1),
         "below the threshold the shape moves"
     );
-    // q1 (scale 50) times the jpegli tables' coarsest chroma steps exceeds
-    // the format's 65536 bound with the YCoCg multiplier 2, exactly as
-    // matrix 4 does; the preset is usable from q2.
     for q in [2.0, 5.0, 20.0, 50.0, 80.0, 100.0] {
-        let qp = QParams::from_quality(q, LossyColor::YCoCg, 5);
+        let qp = QParams::from_quality(q, LossyColor::QYbr, 5);
         assert!(qp.valid(), "q{q}");
         assert!(
             qp.steps().iter().flatten().all(|s| *s <= 65536.0),
@@ -1722,7 +1583,9 @@ fn matrix_5_conformance_vectors() {
         ),
     ];
     for ((q, scale), bases, steps) in vectors {
-        let qp = QParams::from_quality(q, LossyColor::YCoCg, 5);
+        let mut qp = QParams::from_quality(q, LossyColor::QYbr, 5);
+        qp.mul = [1.0, 2.0, 2.0];
+        qp.dc = [16, 16, 16];
         assert_eq!(qp.scale, scale);
         for (c, want) in bases.iter().enumerate() {
             let b = qp.base(c);
@@ -1747,6 +1610,94 @@ fn matrix_5_conformance_vectors() {
             ],
             steps,
             "q{q} steps"
+        );
+    }
+}
+
+/// Matrix 6 is matrix 5 with chroma base entries (`c > 0`) capped at 7.0
+/// before multiplying by `JPEGLI_YCBCR_FACTOR`: luma matches matrix 5 bit
+/// for bit, chroma stays within the 65536 step bound down to q1, and
+/// `QYbr` uses it as its zero-byte wire default.
+#[test]
+fn matrix_6_follows_the_scale() {
+    for q in [1.0, 2.0, 10.0, 40.0, 75.0, 90.0, 100.0] {
+        let m6 = QParams::from_quality(q, LossyColor::QYbr, 6);
+        let m5 = QParams::from_quality(q, LossyColor::QYbr, 5);
+        assert!(m6.valid(), "q{q}");
+        assert!(
+            m6.steps().iter().flatten().all(|s| *s <= 65536.0),
+            "q{q} exceeds the step bound"
+        );
+        assert_eq!(m6.base(0), m5.base(0), "luma at q{q} matches matrix 5");
+        for c in [1, 2] {
+            let b6 = m6.base(c);
+            let b5 = m5.base(c);
+            assert_eq!(b6[0], b5[0], "DC c={c} at q{q}");
+            assert_eq!(b6[1], b5[1], "AC[1] c={c} at q{q} is below 7.0 cap");
+            assert!(b6[63] < b5[63], "AC[63] c={c} at q{q} must be capped");
+        }
+        assert_eq!(
+            m6.base(1)[63].to_bits(),
+            m6.base(2)[63].to_bits(),
+            "capped chroma corners match at q{q}"
+        );
+    }
+    assert_eq!(LossyColor::QYbr.default_wire_matrix(), 6);
+}
+
+/// Matrix 6 conformance vectors pinned in SPEC 2.8.2 (`QYbr` default
+/// multipliers `[1.0, 1.4, 1.4]` and DC `[32, 32, 32]`).
+#[test]
+fn matrix_6_conformance_vectors() {
+    let vectors: [((f32, f32), [[u32; 4]; 3], u32); 3] = [
+        (
+            (90.0, 0.2),
+            [
+                [0x4180_0000, 0x416f_c12c, 0x416f_c12c, 0x4218_51f5],
+                [0x4188_0000, 0x4262_010c, 0x4262_010c, 0x4273_8d6b],
+                [0x4188_0000, 0x421c_7d1d, 0x421c_7d1d, 0x4273_8d6b],
+            ],
+            0x4188_63ad,
+        ),
+        (
+            (50.0, 1.0),
+            [
+                [0x4180_0000, 0x4104_e8db, 0x4104_e8db, 0x4218_51f5],
+                [0x4188_0000, 0x41fa_92e7, 0x41fa_92e7, 0x4273_8d6b],
+                [0x4188_0000, 0x41ad_804f, 0x41ad_804f, 0x4273_8d6b],
+            ],
+            0x42aa_7c98,
+        ),
+        (
+            (10.0, 5.0),
+            [
+                [0x4180_0000, 0x40ef_c12c, 0x40ef_c12c, 0x4218_51f5],
+                [0x4188_0000, 0x41e2_010c, 0x41e2_010c, 0x4273_8d6b],
+                [0x4188_0000, 0x419c_7d1d, 0x419c_7d1d, 0x4273_8d6b],
+            ],
+            0x43d5_1bbe,
+        ),
+    ];
+    for ((q, scale), bases, step_2_63) in vectors {
+        let qp = QParams::from_quality(q, LossyColor::QYbr, 6);
+        assert_eq!(qp.scale, scale);
+        for (c, want) in bases.iter().enumerate() {
+            let b = qp.base(c);
+            assert_eq!(
+                [
+                    b[0].to_bits(),
+                    b[1].to_bits(),
+                    b[8].to_bits(),
+                    b[63].to_bits()
+                ],
+                *want,
+                "m6 q{q} channel {c}"
+            );
+        }
+        assert_eq!(
+            qp.steps()[2][63].to_bits(),
+            step_2_63,
+            "m6 q{q} step[2][63]"
         );
     }
 }
@@ -1792,25 +1743,12 @@ fn split_huf_trellis_with_superblocks_does_not_panic() {
 }
 
 #[test]
-fn raw_channel_identity_lossy_and_near_lossless_raw_channels_roundtrip() {
+fn near_lossless_raw_channels_roundtrip() {
     let (w, h) = (128u32, 96u32);
     let px = test_image(w, h, 2);
     let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
 
-    // 1. Lossy DCT with ColorTransform::Identity (no color transform, raw RGB channels)
-    let cfg = LossyConfig::new(80.0)
-        .with_color_transform(Some(ColorTransform::Identity))
-        .with_freq_zero_bias(true)
-        .with_adaptive_partitions(true);
-    let encoded = encode_lossy(&px, info.row_bytes(), &info, &Metadata::default(), &cfg).unwrap();
-    let (d, s) = both(&encoded);
-    let (d, s) = (d.unwrap(), s.unwrap());
-    assert_eq!(
-        d, s,
-        "Identity raw-channel lossy SIMD and scalar must match"
-    );
-
-    // 2. Pixel-domain near-lossless with no DCT and no color transform (decor_mask = 0)
+    // Pixel-domain near-lossless with no DCT and no color transform (decor_mask = 1)
     let mut near_cfg = crate::EncodeConfig::default().with_max_error(2);
     near_cfg.decor_mask = 1; // bit 0 = identity (no cross-channel decorrelation)
     let near_bytes = crate::encode(

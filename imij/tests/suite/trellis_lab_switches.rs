@@ -98,7 +98,7 @@ fn trellis_lab_switches() {
     // The split-Huffman rate model (on by default): off, split-Huffman keeps
     // the default quantization (the pixels of effort 8.99); on, the trellis
     // runs at efforts 9 and 10; run-level files ignore the switch.
-    for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+    for color in [LossyColor::Xyb, LossyColor::QYbr] {
         for q in [5.0, 30.0, 70.0, 95.0] {
             for effort in [9.0, 10.0] {
                 let what = format!("{color:?} q{q} e{effort}");
@@ -125,12 +125,8 @@ fn trellis_lab_switches() {
                     "{what}: split-Huffman trellis without the switch"
                 );
                 let p_on = decoded(&on, &info, &what);
-                // The effort trellis runs on XYB only; YCoCg is untouched.
-                if color == LossyColor::Xyb {
-                    assert_ne!(p_on, decoded(&off, &info, &what), "{what}: no trellis");
-                } else {
-                    assert_eq!(on, off, "{what}: YCoCg moved");
-                }
+                // The effort trellis runs on both XYB and QYbr.
+                assert_ne!(p_on, decoded(&off, &info, &what), "{what}: no trellis");
             }
         }
     }

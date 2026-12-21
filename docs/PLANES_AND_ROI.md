@@ -69,9 +69,13 @@ is the convenience form when the indices match.
 
 CICP and ICC are declarations, not automatic conversions. ICC remains an opaque
 attachment, and callers must keep it consistent with CICP. Lossy F16/F32 requires
-linear-light transfer 8. Lossy U8 XYB requires sRGB transfer 13; YCoCg works on
-code values. Auxiliary numerical roles do not acquire display color semantics
-merely by having a CICP field. Lossless storage accepts other transfer functions.
+linear-light transfer 8 and uses XYB (explicit `QYbr` on float planes
+is rejected as unsupported). Lossy integer XYB accepts any supported CICP/parametric
+transfer (sRGB 13, BT.709 1/6/14/15, Gamma 2.2/2.8 4/5, Linear 8, PQ 16, HLG 18,
+or `ParametricCicp::Gamma` 2); `QYbr` works on code values across any CICP
+primaries and transfer (including `UNSPECIFIED`). Auxiliary numerical roles do
+not acquire display color semantics merely by having a CICP field. Lossless
+storage accepts other transfer functions.
 
 Origins locate the first supplied reference grid. Later dimensions do not imply
 a pixel-center mapping, scale factor or calibration model. Preserve precise CFA,
@@ -296,11 +300,24 @@ backing. View ID zero is valid. The original can be a tiled level while the
 ordinary primary remains a thumbnail. `set_image_directory` validates every
 reference before replacing the builder's directory.
 
-`PlaneSetReader::image_directory`, `view_info` and `decode_view_region` expose
-native discovery and strided, clipped-region output through existing ROI
-readers. `primary_header` preserves the primary's stored orientation; these
-APIs do not apply orientation, ICC conversion or a resampling transform.
-Existing plane ICC/calibration attachments remain authoritative.
+`PlaneSetReader::image_directory`, `view_info`, `decode_view_region`, and
+`decode_view_region_rgba` expose native discovery and strided, clipped-region
+output through existing ROI readers. `PlaneSetLimits::with_bitmap_checksum_verification`
+(enabled by default) controls `pSUM` bitmap checksum verification on both
+plane tiles and primary views: when enabled, verified plane tiles reconstruct
+into private scratch before copying into caller output so a tampered `pSUM`
+fails without mutating that tile's destination bytes; when explicitly disabled,
+`pSUM` chunk framing and image counts are still validated while unverified
+aligned RGB8 tiles can decode directly to RGBA8 without an intermediate RGB
+pass. On a full `ViewBacking::Primary` view, `decode_view_region_rgba` decodes
+RGB8 into the caller's RGBA8 stride before checking the full-image `pSUM` and
+expanding backwards in-place, so primary output remains provisional until the
+call returns `Ok` (partial crops of a primary cannot verify a full-image
+`pSUM`). `max_decoded_work` caps output bytes and intersecting decoded
+tile/group bytes independently (so both must fit within the limit).
+`primary_header` preserves the primary's stored orientation; these APIs do not
+apply orientation, ICC conversion or a resampling transform. Existing plane
+ICC/calibration attachments remain authoritative.
 
 `ViewRegistration` maps pixel edges directly to the named original's grid with
 reduced rational scales and signed rational offsets. Pixel centers are at

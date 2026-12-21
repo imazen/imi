@@ -7,12 +7,13 @@ use crate::decode_resources::DecodeSession;
 use crate::parse::limits::Admission;
 use crate::v4::{LossySettings, NumericGeometry, ObjectIntegrity, TileLayout, TileOrder};
 
-pub(super) struct Parameters {
-    pub xyb_power: bool,
+pub(in crate::lossy) struct Parameters {
+    pub qybr: qybr::QYbrParams,
+    #[cfg(test)]
+    pub quantizer_present: u64,
     pub scale: [f32; 3],
     pub dq: [[f32; 64]; 3],
     pub steps: [[f32; 64]; 3],
-    pub transform: Option<Box<[[f32; 4]; 3]>>,
     pub xfer16: Option<(Vec<f32>, f32)>,
     pub merged: Option<Box<superblock::Tables>>,
     pub small: Option<Box<[[f32; 64]; 3]>>,
@@ -64,67 +65,120 @@ mod tests {
     use crate::decode_resources::DecodePolicy;
 
     #[test]
-    fn v4_srgb_power_transfer_needs_matching_output_declaration() {
+    fn v4_srgb_power_is_automatic_and_table_free_across_integer_srgb_xyb() {
         let session = DecodeSession::new(DecodePolicy::default());
-        let mut quantizer = vec![xyb_power::QUANTIZER_BIT as u8];
+        let mut quantizer = vec![0u8];
         quantizer.extend_from_slice(&1.0f32.to_le_bytes());
-        for (kind, cicp, color, accepted) in [
+        for (kind, cicp, color, table_free) in [
             (SampleType::U8, Cicp::SRGB, LossyColor::Xyb, true),
             (SampleType::U16, Cicp::SRGB, LossyColor::Xyb, true),
-            (SampleType::U8, Cicp::SRGB, LossyColor::YCoCg, false),
-            (SampleType::U16, Cicp::SRGB, LossyColor::YCoCg, false),
-            (SampleType::F16, Cicp::SRGB, LossyColor::Xyb, false),
-            (SampleType::F32, Cicp::SRGB, LossyColor::Xyb, false),
+            (SampleType::U8, Cicp::SRGB, LossyColor::QYbr, true),
+            (SampleType::U16, Cicp::SRGB, LossyColor::QYbr, true),
+            (SampleType::F16, Cicp::SRGB, LossyColor::Xyb, true),
+            (SampleType::F32, Cicp::SRGB, LossyColor::Xyb, true),
             (SampleType::U8, Cicp::BT2100_PQ, LossyColor::Xyb, false),
             (SampleType::U16, Cicp::BT2100_PQ, LossyColor::Xyb, false),
         ] {
             let mut info = ImageInfo::new(17, 19, Channels::Rgb, kind);
             info.cicp = cicp;
-            let actual = parameters(
+            let p = parameters(
                 &info,
                 color,
                 &quantizer,
                 &[],
+                crate::Features::EMPTY.with(crate::Feature::DequantPresets),
+                &session,
+            )
+            .unwrap();
+            assert_eq!(
+                p.xfer16.is_none(),
+                table_free,
+                "{kind:?} {cicp:?} {color:?}"
+            );
+        }
+        // Custom significant bits and U32 sRGB XYB also stay table-free via SrgbPower.
+        for info in [
+            ImageInfo::new(17, 19, Channels::Rgb, SampleType::U16)
+                .with_significant_bits(&[12, 12, 12])
+                .unwrap(),
+            ImageInfo::new(17, 19, Channels::Rgb, SampleType::U8)
+                .with_significant_bits(&[6, 6, 6])
+                .unwrap(),
+        ] {
+            let p = parameters(
+                &info,
+                LossyColor::Xyb,
+                &quantizer,
+                &[],
                 crate::Features::EMPTY,
                 &session,
-            );
-            if accepted {
-                let p = actual.unwrap();
-                assert!(p.xyb_power);
-                assert!(p.xfer16.is_none());
-            } else {
-                assert!(matches!(actual, Err(Error::Corrupt(_))));
-            }
-        }
-        // Custom precision must also be rejected for bit 5.
-        let custom = ImageInfo::new(17, 19, Channels::Rgb, SampleType::U16)
-            .with_significant_bits(&[12, 12, 12])
+            )
             .unwrap();
-        let actual = parameters(
-            &custom,
-            LossyColor::Xyb,
-            &quantizer,
-            &[],
-            crate::Features::EMPTY,
-            &session,
-        );
-        assert!(matches!(actual, Err(Error::Corrupt(_))));
+            assert!(p.xfer16.is_none());
+        }
+        #[cfg(feature = "extended")]
+        {
+            let u32_srgb = ImageInfo::new(17, 19, Channels::Rgb, SampleType::U32);
+            let p32 = parameters(
+                &u32_srgb,
+                LossyColor::Xyb,
+                &quantizer,
+                &[],
+                crate::Features::EMPTY,
+                &session,
+            )
+            .unwrap();
+            assert!(p32.xfer16.is_none());
+        }
+        // Unspecified transfer integer XYB is rejected (use QYbr for unknown transfer).
+        for sample in [SampleType::U8, SampleType::U16] {
+            let unk = ImageInfo::new(17, 19, Channels::Rgb, sample).with_cicp(Cicp::UNSPECIFIED);
+            assert!(matches!(
+                parameters(
+                    &unk,
+                    LossyColor::Xyb,
+                    &quantizer,
+                    &[],
+                    crate::Features::EMPTY,
+                    &session,
+                ),
+                Err(Error::Corrupt(_))
+            ));
+        }
+        // Higher quantizer presence bits (6 and up) are Unsupported.
+        for bit in [1u64 << 6, 1u64 << 7] {
+            let mut bad = Vec::new();
+            crate::put_varint(&mut bad, bit);
+            bad.extend_from_slice(&1.0f32.to_le_bytes());
+            let info = ImageInfo::new(17, 19, Channels::Rgb, SampleType::U8);
+            assert!(matches!(
+                parameters(
+                    &info,
+                    LossyColor::Xyb,
+                    &bad,
+                    &[],
+                    crate::Features::EMPTY,
+                    &session,
+                ),
+                Err(Error::Unsupported(_))
+            ));
+        }
     }
 
     #[test]
-    fn quantizer_defaults_and_explicit_records_retain_v3_steps_and_gates() {
+    fn quantizer_defaults_and_explicit_records_retain_v4_steps_and_gates() {
         let session = DecodeSession::new(DecodePolicy::default());
         for (color, sample) in [
-            (LossyColor::YCoCg, SampleType::U8),
             (LossyColor::Xyb, SampleType::U8),
-            (LossyColor::YCoCg, SampleType::U16),
+            (LossyColor::QYbr, SampleType::U8),
             (LossyColor::Xyb, SampleType::U16),
+            (LossyColor::QYbr, SampleType::U16),
             (LossyColor::Xyb, SampleType::F16),
             (LossyColor::Xyb, SampleType::F32),
-            (LossyColor::YCoCg, SampleType::U32),
+            (LossyColor::QYbr, SampleType::U32),
         ] {
             let info = ImageInfo::new(17, 19, Channels::Rgb, sample);
-            for matrix in 0..=5 {
+            for matrix in 0..=6 {
                 let mut bytes = Vec::new();
                 crate::put_varint(
                     &mut bytes,
@@ -164,64 +218,51 @@ mod tests {
         envelope::write_explicit(&mut table_bytes, &tables);
         let mut records = Vec::new();
         crate::parse::records::put_record(&mut records, H_EXPLICIT, &table_bytes);
-        let mut transform = Vec::new();
-        envelope::write_transform(&mut transform, ColorTransform::Bt709);
-        crate::parse::records::put_record(&mut records, H_TRANSFORM, &transform);
-        let declared = crate::Features::EMPTY
-            .with(crate::Feature::ExplicitTables)
-            .with(crate::Feature::ColorTransform);
+        let declared = crate::Features::EMPTY.with(crate::Feature::ExplicitTables);
         let actual = parameters(
             &info,
-            LossyColor::YCoCg,
+            LossyColor::QYbr,
             &quantizer,
             &records,
             declared,
             &session,
         )
         .unwrap();
-        let mut expected = QParams::from_quality(90.0, LossyColor::YCoCg, 63);
+        let mut expected = QParams::from_quality(90.0, LossyColor::QYbr, 63);
         expected.scale = 1.25;
         expected.explicit = Some(tables);
         assert_eq!(
             actual.steps.map(|p| p.map(f32::to_bits)),
             expected.steps().map(|p| p.map(f32::to_bits))
         );
-        assert_eq!(actual.transform.as_deref(), Some(&color::TRANSFORM_BT709));
-        assert!(
-            parameters(
-                &info,
-                LossyColor::YCoCg,
-                &quantizer,
-                &[],
-                declared,
-                &session
-            )
-            .is_err()
-        );
-        assert!(
-            parameters(
-                &info,
-                LossyColor::Xyb,
-                &quantizer,
-                &records,
-                declared,
-                &session
-            )
-            .is_err()
-        );
+        assert!(parameters(&info, LossyColor::QYbr, &quantizer, &[], declared, &session).is_err());
         let mut ordinary = Vec::new();
         ordinary.push(0);
         ordinary.extend_from_slice(&1f32.to_le_bytes());
         assert!(matches!(
             parameters(
                 &info,
-                LossyColor::YCoCg,
+                LossyColor::QYbr,
                 &ordinary,
                 &records,
-                declared,
+                declared.with(crate::Feature::DequantPresets),
                 &session
             ),
             Err(Error::Corrupt("explicit tables without matrix 63"))
+        ));
+        // Retired record 17 (color transform) fails closed with Unsupported.
+        let mut retired_records = Vec::new();
+        crate::parse::records::put_record(&mut retired_records, 17, &[1]);
+        assert!(matches!(
+            parameters(
+                &info,
+                LossyColor::QYbr,
+                &ordinary,
+                &retired_records,
+                declared.with(crate::Feature::DequantPresets),
+                &session
+            ),
+            Err(Error::Unsupported("unknown V4 lossy setup record"))
         ));
         for value in [f32::NAN, f32::INFINITY, -1.0, 65536.0] {
             let mut bytes = Vec::new();
@@ -230,10 +271,10 @@ mod tests {
             assert!(
                 parameters(
                     &info,
-                    LossyColor::YCoCg,
+                    LossyColor::QYbr,
                     &bytes,
                     &[],
-                    crate::Features::EMPTY,
+                    crate::Features::EMPTY.with(crate::Feature::DequantPresets),
                     &session
                 )
                 .is_err()
@@ -242,7 +283,7 @@ mod tests {
     }
 }
 
-fn parameters<C: Fn() -> bool + Sync>(
+pub(in crate::lossy) fn parameters<C: Fn() -> bool + Sync>(
     info: &ImageInfo,
     color: LossyColor,
     quantizer: &[u8],
@@ -258,30 +299,27 @@ fn parameters<C: Fn() -> bool + Sync>(
     {
         return Err(Error::Unsupported("32-bit samples (extended tier)"));
     }
-    let transfer = transfer::Transfer::from_cicp(info.cicp.transfer_characteristics);
-    let valid_color = match kind {
-        InputKind::U8 => true,
-        InputKind::U16 | InputKind::U32 => color == LossyColor::YCoCg || transfer.is_some(),
-        InputKind::F16 | InputKind::F32 => color == LossyColor::Xyb,
-    };
+    let transfer = transfer::Transfer::from_info(info);
+    let mut r = ByteReader::new(quantizer);
+    let present = r.varint()?;
+    let allowed_mask = 31 | qybr::QUANTIZER_BIT;
+    if present & !allowed_mask != 0 {
+        return Err(Error::Unsupported("V4 quantizer field"));
+    }
+    let has_qybr_params = present & qybr::QUANTIZER_BIT != 0;
+    if has_qybr_params && color != LossyColor::QYbr {
+        return Err(Error::Corrupt("V4 QYbr parameters require QYbr color"));
+    }
+    let valid_color = color.supports_sample(info.sample)
+        && (!color.uses_linear_light()
+            || matches!(kind, InputKind::F16 | InputKind::F32)
+            || transfer.is_some());
     if !valid_color
         || ((info.has_custom_precision() || kind == InputKind::U32)
             && (!info.cicp.full_range || info.cicp.matrix_coefficients != 0))
-        || (precision::custom_color(info) && color == LossyColor::Xyb && transfer.is_none())
     {
         return Err(Error::Corrupt(
-            "lossy color does not match the sample type or range",
-        ));
-    }
-    let mut r = ByteReader::new(quantizer);
-    let present = r.varint()?;
-    if present & !(31 | xyb_power::QUANTIZER_BIT) != 0 {
-        return Err(Error::Unsupported("V4 quantizer field"));
-    }
-    let xyb_power = present & xyb_power::QUANTIZER_BIT != 0;
-    if xyb_power && !xyb_power::supports(info, color) {
-        return Err(Error::Corrupt(
-            "V4 power transfer requires full-precision sRGB U8 or U16 XYB",
+            "lossy color does not match the sample type, range, or CICP transfer",
         ));
     }
     let mut qp = QParams::from_quality(90.0, color, envelope::default_matrix(color));
@@ -325,6 +363,17 @@ fn parameters<C: Fn() -> bool + Sync>(
             *m = float(&mut r)?;
         }
     }
+    let qybr = if has_qybr_params {
+        let g1 = float(&mut r)?;
+        let g2 = float(&mut r)?;
+        let k0 = float(&mut r)?;
+        let k2 = float(&mut r)?;
+        let alpha = float(&mut r)?;
+        qybr::QYbrParams::new(g1, g2, k0, k2, alpha)
+            .ok_or(Error::Corrupt("invalid V4 QYbr parameters"))?
+    } else {
+        qybr::QYbrParams::SRGB
+    };
     if r.remaining() != 0 {
         return Err(Error::Corrupt("V4 quantizer trailing bytes"));
     }
@@ -333,7 +382,6 @@ fn parameters<C: Fn() -> bool + Sync>(
         let mut r = ByteReader::new(bytes);
         let feature = match id {
             H_EXPLICIT => Some(crate::Feature::ExplicitTables),
-            H_TRANSFORM => Some(crate::Feature::ColorTransform),
             // These meanings were replaced by mandatory V4 setup fields.
             1 | 3 | 9 | 10 | 11 | 12 | 21 | 23 | 27 | 37 | 39 | 41 | 43 | 45 => {
                 return Err(Error::Corrupt("replaced V3 record in V4 lossy setup"));
@@ -351,7 +399,6 @@ fn parameters<C: Fn() -> bool + Sync>(
                 }
                 qp.explicit = Some(envelope::read_explicit(&mut r)?);
             }
-            H_TRANSFORM => qp.transform = Some(envelope::read_transform(&mut r)?),
             _ => return Ok(()),
         }
         if r.remaining() != 0 {
@@ -362,42 +409,34 @@ fn parameters<C: Fn() -> bool + Sync>(
     if qp.matrix == envelope::MATRIX_EXPLICIT && qp.explicit.is_none() {
         return Err(Error::Corrupt("explicit tables without their record"));
     }
-    if qp.transform.is_some()
-        && (color != LossyColor::YCoCg || kind != InputKind::U8 || info.has_custom_precision())
-    {
-        return Err(Error::Corrupt("color transform needs YCoCg U8 samples"));
-    }
     if !scale.iter().all(|s| s.is_finite() && *s > 1e-6 && *s < 1e9) || !qp.valid() {
         return Err(Error::Corrupt("bad V4 quantization parameters"));
     }
-    let transfer_bytes = if xyb_power {
-        0
-    } else {
-        decoder_transfer_table_bytes(info, color)
-    };
+    let table_free_xyb =
+        xyb_power::supports(info, color) || transfer.is_some_and(|t| !t.uses_table());
+    let transfer_bytes = decoder_transfer_table_bytes(info, color);
     session
         .v4_models()
         .hint(usize::try_from(transfer_bytes + 64 * 1024).map_err(|_| Error::TooLarge)?)?;
-    let xfer16 = if xyb_power {
+    let xfer16 = if table_free_xyb {
         None
     } else {
         match (kind, color, transfer) {
-            (InputKind::U16 | InputKind::U32, LossyColor::Xyb, Some(t)) => {
-                Some((t.table(), t.linear_max_f32()))
-            }
-            (InputKind::U8, LossyColor::Xyb, Some(t)) if precision::custom_color(info) => {
-                Some((t.table(), t.linear_max_f32()))
-            }
+            (InputKind::U8 | InputKind::U16 | InputKind::U32, LossyColor::Xyb, Some(t)) => Some((
+                t.try_table_checked(|| session.adapter_work(0))?,
+                t.linear_max_f32(),
+            )),
             _ => None,
         }
     };
     let steps = qp.steps();
     Ok(Parameters {
-        xyb_power,
+        qybr,
+        #[cfg(test)]
+        quantizer_present: present,
         scale,
         dq: steps.map(|s| dct::dequant_factors(&s)),
         steps,
-        transform: qp.transform.and_then(|t| t.decode()).map(Box::new),
         xfer16,
         merged: declared
             .contains(Feature::Superblocks)
@@ -452,9 +491,6 @@ impl LossySetup {
             .ok()
             .filter(|&v| v <= 4)
             .ok_or(Error::Unsupported("V4 block control"))?;
-        if matches!(control, 3 | 4) && info.channels != Channels::Rgb {
-            return Err(Error::Corrupt("keep blocks outside RGB"));
-        }
         if control == 2
             && (!matches!(info.channels, Channels::Rgb | Channels::Rgba)
                 || info.sample != SampleType::U8

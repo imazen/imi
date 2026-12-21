@@ -44,6 +44,7 @@ fn decode(t: transfer::Transfer, c: f64) -> f64 {
                 (((c - 0.55991073) / 0.17883277).exp() + 0.28466892) / 12.0
             }) * 3.78125
         }
+        other => other.decode(c),
     }
 }
 fn encode(t: transfer::Transfer, l: f64) -> f64 {
@@ -68,6 +69,17 @@ fn encode(t: transfer::Transfer, l: f64) -> f64 {
                 0.17883277 * (12.0 * e - 0.28466892).ln() + 0.55991073
             }
         }
+        transfer::Transfer::Linear => l,
+        transfer::Transfer::Bt709 => {
+            if l < 0.018_053_968_510_807 {
+                4.5 * l
+            } else {
+                1.099_296_826_809_44 * l.powf(0.45) - 0.099_296_826_809_44
+            }
+        }
+        transfer::Transfer::Gamma22 => l.powf(1.0 / 2.2),
+        transfer::Transfer::Gamma28 => l.powf(1.0 / 2.8),
+        transfer::Transfer::Gamma(g) => l.powf(1.0 / f64::from(g)),
     }
     .clamp(0.0, 1.0)
 }
@@ -154,7 +166,6 @@ fn inverse_matrix64(v: [f32; 3], inv: [f32; 3]) -> [f64; 3] {
 fn production_forward(planes: &mut [Vec<f32>; 3]) {
     let [a, b, c] = planes;
     enc_simd::color_rows(
-        true,
         LossyColor::Xyb.default_scales(),
         &color::OPSIN_F32,
         color::OPSIN_BIAS,

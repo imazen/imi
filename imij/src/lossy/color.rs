@@ -6,21 +6,132 @@
 //! produces the same bits.
 
 /// Coding color space.
+///
+/// Every lossy color space carries its wire ID, sample admission, default
+/// quantization parameters, and linear-light / trellis properties as methods on
+/// this enum so encoders, decoders, headers, and memory planners stay generic
+/// over all color spaces rather than hardcoding per-space special cases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LossyColor {
     /// JPEG XL's XYB (opsin) space; the third channel is coded as B - Y.
     Xyb = 0,
-    /// YCoCg in float form (Co = R - B, Cg = G - (B + Co / 2)).
-    YCoCg = 1,
+    /// Quadratic constant-luminance opponent space `(Y_cl, By, Rg)` with
+    /// zero-`sqrt` polynomial decode parameterized by [`super::QYbrParams`].
+    QYbr = 1,
 }
 
 impl LossyColor {
-    /// Default per-channel plane scales (see the header's `color_scale`).
-    pub(crate) fn default_scales(self) -> [f32; 3] {
+    /// All active lossy color spaces, for exhaustive tests and sweeps.
+    #[cfg(test)]
+    #[allow(dead_code)]
+    pub(crate) const ALL: [Self; 2] = [Self::Xyb, Self::QYbr];
+
+    /// Header wire `coding` byte (1 = XYB, 2 = QYbr; 0 = lossless).
+    pub(crate) const fn wire_coding(self) -> u8 {
+        match self {
+            Self::Xyb => 1,
+            Self::QYbr => 2,
+        }
+    }
+
+    /// Decode a header wire `coding` byte into a lossy color space (`None` for
+    /// lossless 0 or unknown codes).
+    pub(crate) const fn from_wire_coding(code: u8) -> Option<Self> {
+        match code {
+            1 => Some(Self::Xyb),
+            2 => Some(Self::QYbr),
+            _ => None,
+        }
+    }
+
+    /// Human-readable short name for diagnostics and tests.
+    #[allow(dead_code)]
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Xyb => "XYB",
+            Self::QYbr => "QYbr",
+        }
+    }
+
+    /// Whether this color space operates in linear light (applying an EOTF /
+    /// OETF or table-free `SrgbPower` transfer) rather than directly on integer
+    /// code values.
+    pub(crate) const fn uses_linear_light(self) -> bool {
+        matches!(self, Self::Xyb)
+    }
+
+    /// Whether this color space admits `sample` for lossy coding.
+    ///
+    /// Float samples (`F16`, `F32`) require linear-light `Xyb`; unsigned
+    /// integer samples (`U8`, `U16`, `U32`) are admitted by both color spaces.
+    pub(crate) const fn supports_sample(self, sample: crate::SampleType) -> bool {
+        use crate::SampleType as S;
+        match self {
+            Self::Xyb => matches!(sample, S::U8 | S::U16 | S::U32 | S::F16 | S::F32),
+            Self::QYbr => matches!(sample, S::U8 | S::U16 | S::U32),
+        }
+    }
+
+    /// Whether effort-9/10 AC trellis + lambda AQ + DC RDO is enabled on this
+    /// color space (both `Xyb` and `QYbr` gain BD-rate across all five metrics).
+    #[cfg(feature = "encode")]
+    pub(crate) const fn supports_trellis(self) -> bool {
+        let _ = self;
+        true
+    }
+
+    /// Default per-channel plane scales for 8-bit / 32-bit / float inputs (see
+    /// the header's `color_scale`).
+    pub(crate) const fn default_scales(self) -> [f32; 3] {
         match self {
             Self::Xyb => [300.0, 2400.0, 300.0],
-            Self::YCoCg => [1.0, 1.0, 1.0],
+            Self::QYbr => super::qybr::DEFAULT_SCALES_U8,
+        }
+    }
+
+    /// Default per-channel plane scales specialized by decoded sample grid.
+    pub(in crate::lossy) const fn default_scales_for(self, kind: super::InputKind) -> [f32; 3] {
+        match (kind, self) {
+            (super::InputKind::U16, Self::QYbr) => super::qybr::DEFAULT_SCALES_U16,
+            _ => self.default_scales(),
+        }
+    }
+
+    /// Wire default base matrix ID when quantizer bit 0 is clear.
+    pub(crate) const fn default_wire_matrix(self) -> u8 {
+        match self {
+            Self::Xyb => 2,
+            Self::QYbr => 6,
+        }
+    }
+
+    /// Default base matrix ID selected by the encoder when `cfg.matrix` is auto.
+    #[cfg(feature = "encode")]
+    pub(crate) const fn preferred_encoder_matrix(self) -> u8 {
+        match self {
+            Self::Xyb => 2,
+            Self::QYbr => 6,
+        }
+    }
+
+    /// Default DC step multipliers in 1/64 units (quantizer bit 1 clear).
+    pub(crate) const fn default_dc_step(self) -> [u8; 3] {
+        match self {
+            Self::Xyb => [48, 48, 48],
+            Self::QYbr => [32, 32, 32],
+        }
+    }
+
+    /// Default per-channel quantizer multipliers (quantizer bit 4 clear).
+    pub(crate) const fn default_channel_mul(self, matrix: u8) -> [f32; 3] {
+        match (self, matrix) {
+            // jpegli's own channel balance.
+            (Self::Xyb, 1) => [1.0, 1.0, 1.0],
+            // B - Y slightly coarser: neutral on SSIMULACRA2, -1.5% at equal
+            // zensim (benchmarks/lossy_qmul_2026-10-02.txt).
+            (Self::Xyb, _) => [1.0, 1.0, 1.4],
+            (Self::QYbr, _) => [1.0, 1.4, 1.4],
         }
     }
 }
@@ -324,21 +435,26 @@ pub(crate) fn rne_pos(v: f32) -> f32 {
 #[inline]
 pub(crate) fn forward(color: LossyColor, scale: [f32; 3], p: [u8; 3]) -> [f32; 3] {
     match color {
-        LossyColor::YCoCg => {
-            let (r, g, b) = (p[0] as f32, p[1] as f32, p[2] as f32);
-            let co = r - b;
-            let t = b + co * 0.5;
-            let cg = g - t;
-            [t + cg * 0.5, co, cg]
-        }
         LossyColor::Xyb => {
             let l = [0, 1, 2].map(|i| SRGB8_TO_LINEAR[p[i] as usize] as f32);
             forward_xyb_linear(scale, l)
         }
+        LossyColor::QYbr => {
+            let mut a = [p[0] as f32];
+            let mut b = [p[1] as f32];
+            let mut c = [p[2] as f32];
+            super::qybr::forward_rows(
+                super::qybr::QYbrParams::SRGB,
+                255.0,
+                scale,
+                &mut a,
+                &mut b,
+                &mut c,
+            );
+            [a[0], b[0], c[0]]
+        }
     }
 }
-
-pub(crate) use super::srgb_table::{SRGB8_LOG_BASE, SRGB8_LOG_N, SRGB8_LOG8K};
 
 /// Encoder: linear RGB (1.0 = SDR white; HDR above) -> scaled XYB planes.
 /// Same operations as a SIMD encoder kernel would use (magetypes cbrt_midp).
@@ -408,169 +524,9 @@ pub(crate) fn f32_to_f16_rne(f: f32) -> u16 {
     sign | r as u16
 }
 
-/// Normative YCoCg inverse to 16-bit code values.
-#[inline]
-pub(crate) fn inverse_ycocg(inv_scale: [f32; 3], v: [f32; 3]) -> [f32; 3] {
-    let y = v[0] * inv_scale[0];
-    let co = v[1] * inv_scale[1];
-    let cg = v[2] * inv_scale[2];
-    let t = y - cg * 0.5;
-    let g = cg + t;
-    let b = t - co * 0.5;
-    let r = b + co;
-    [r, g, b]
-}
-
-#[inline]
-pub(crate) fn inverse_ycocg16(inv_scale: [f32; 3], v: [f32; 3]) -> [u16; 3] {
-    inverse_ycocg(inv_scale, v).map(|c| rne_pos(c.clamp(0.0, 65535.0)) as u16)
-}
-
-/// Linear light -> sRGB8, normative: a table indexed by the f32 bits of
-/// clamp(lin, 0, 1) shifted right by 14 (exponent and 9 mantissa bits),
-/// offset by [`SRGB8_LOG_BASE`] and clamped to the table. Integer-only, so
-/// every backend agrees; within 0.1 code of the exact transfer function.
-#[inline(always)]
-pub(crate) fn lin_to_srgb8(c: f32) -> u8 {
-    let b = c.clamp(0.0, 1.0).to_bits() as i32;
-    let i = ((b >> 14) - SRGB8_LOG_BASE).clamp(0, SRGB8_LOG_N - 1);
-    SRGB8_LOG8K[i as usize & 8191]
-}
-
-/// Normative inverse for one pixel: coded planes -> sRGB8.
-#[inline]
-pub(crate) fn inverse_px(color: LossyColor, inv_scale: [f32; 3], v: [f32; 3]) -> [u8; 3] {
-    match color {
-        LossyColor::YCoCg => {
-            let y = v[0] * inv_scale[0];
-            let co = v[1] * inv_scale[1];
-            let cg = v[2] * inv_scale[2];
-            let t = y - cg * 0.5;
-            let g = cg + t;
-            let b = t - co * 0.5;
-            let r = b + co;
-            [r, g, b].map(|c| rne_pos(c.clamp(0.0, 255.0)) as u8)
-        }
-        LossyColor::Xyb => inverse_xyb_linear(inv_scale, v).map(lin_to_srgb8),
-    }
-}
-
-/// Normative inverse of a signalled linear color transform (Lossy 0.4) for
-/// one pixel: coded planes -> sRGB8. `m[j] = [M_j0, M_j1, M_j2, O_j]`;
-/// each output is `M_j0*c0 + M_j1*c1 + M_j2*c2 + O_j` in that order (no FMA).
-#[inline]
-pub(crate) fn inverse_linear_px(m: &[[f32; 4]; 3], inv_scale: [f32; 3], v: [f32; 3]) -> [u8; 3] {
-    let c = [
-        v[0] * inv_scale[0],
-        v[1] * inv_scale[1],
-        v[2] * inv_scale[2],
-    ];
-    core::array::from_fn(|j| {
-        let t = m[j][0] * c[0] + m[j][1] * c[1] + m[j][2] * c[2] + m[j][3];
-        rne_pos(t.clamp(0.0, 255.0)) as u8
-    })
-}
-
-/// Normative decode matrices of the signalled transform presets (Lossy 0.4),
-/// on 0..255 code values: BT.601 and BT.709 YCbCr inverses. Identity is the
-/// identity; the YCoCg preset is the lifting in [`inverse_px`], not a matrix.
-pub(crate) const TRANSFORM_IDENTITY: [[f32; 4]; 3] = [
-    [1.0, 0.0, 0.0, 0.0],
-    [0.0, 1.0, 0.0, 0.0],
-    [0.0, 0.0, 1.0, 0.0],
-];
-pub(crate) const TRANSFORM_BT601: [[f32; 4]; 3] = [
-    [1.0, 0.0, 1.402, -179.456],
-    [1.0, -0.344_136, -0.714_136, 135.458_82],
-    [1.0, 1.772, 0.0, -226.816],
-];
-pub(crate) const TRANSFORM_BT709: [[f32; 4]; 3] = [
-    [1.0, 0.0, 1.574_8, -201.574_4],
-    [1.0, -0.187_324, -0.468_124, 83.897_34],
-    [1.0, 1.855_6, 0.0, -237.516_8],
-];
-
-/// Encoder forward of a decode matrix `[M | O]`: `A = M^-1`, `B = -A O`,
-/// computed in f64 from the normative f32 values. The coded planes are
-/// `A * rgb + B` (then scaled). A singular matrix is rejected.
-#[cfg(feature = "encode")]
-pub(crate) fn forward_linear(decode: &[[f32; 4]; 3]) -> Option<[[f32; 4]; 3]> {
-    let m: [[f64; 3]; 3] = core::array::from_fn(|j| core::array::from_fn(|i| decode[j][i] as f64));
-    let o: [f64; 3] = core::array::from_fn(|j| decode[j][3] as f64);
-    let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
-        - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
-        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
-    if !det.is_finite() || det == 0.0 {
-        return None;
-    }
-    let inv = |r: usize, c: usize| {
-        let (a, b, d, e) = match (r, c) {
-            (0, 0) => (m[1][1], m[1][2], m[2][1], m[2][2]),
-            (0, 1) => (m[1][0], m[1][2], m[2][0], m[2][2]),
-            (0, 2) => (m[1][0], m[1][1], m[2][0], m[2][1]),
-            (1, 0) => (m[0][1], m[0][2], m[2][1], m[2][2]),
-            (1, 1) => (m[0][0], m[0][2], m[2][0], m[2][2]),
-            (1, 2) => (m[0][0], m[0][1], m[2][0], m[2][1]),
-            (2, 0) => (m[0][1], m[0][2], m[1][1], m[1][2]),
-            (2, 1) => (m[0][0], m[0][2], m[1][0], m[1][2]),
-            _ => (m[0][0], m[0][1], m[1][0], m[1][1]),
-        };
-        // cofactor / det, transposed indexing done by the caller's (r, c)
-        let cof = a * e - b * d;
-        let s = if (r + c).is_multiple_of(2) { 1.0 } else { -1.0 };
-        s * cof / det
-    };
-    let a: [[f64; 3]; 3] = core::array::from_fn(|i| core::array::from_fn(|j| inv(j, i)));
-    let mut out = [[0.0f32; 4]; 3];
-    for j in 0..3 {
-        for i in 0..3 {
-            out[j][i] = a[j][i] as f32;
-        }
-        let b = -(a[j][0] * o[0] + a[j][1] * o[1] + a[j][2] * o[2]);
-        out[j][3] = b as f32;
-        if !out[j].iter().all(|v| v.is_finite()) {
-            return None;
-        }
-    }
-    Some(out)
-}
-
 #[cfg(all(test, feature = "encode"))]
 mod tests {
     use super::*;
-
-    /// The signalled transform presets: the encoder's f64 forward of the
-    /// normative decode matrix round-trips every sampled RGB8 color to
-    /// within one code (exact for identity).
-    #[test]
-    fn linear_transform_presets_round_trip_rgb8() {
-        for (name, decode) in [
-            ("identity", TRANSFORM_IDENTITY),
-            ("bt601", TRANSFORM_BT601),
-            ("bt709", TRANSFORM_BT709),
-        ] {
-            let fwd = forward_linear(&decode).unwrap();
-            let mut worst = 0i32;
-            for r in (0..256).step_by(3) {
-                for g in (0..256).step_by(5) {
-                    for b in (0..256).step_by(7) {
-                        let rgb = [r as f32, g as f32, b as f32];
-                        let coded: [f32; 3] = core::array::from_fn(|j| {
-                            fwd[j][0] * rgb[0] + fwd[j][1] * rgb[1] + fwd[j][2] * rgb[2] + fwd[j][3]
-                        });
-                        let back = inverse_linear_px(&decode, [1.0; 3], coded);
-                        for c in 0..3 {
-                            worst = worst.max((back[c] as i32 - [r, g, b][c]).abs());
-                        }
-                    }
-                }
-            }
-            let bound = if name == "identity" { 0 } else { 1 };
-            assert!(worst <= bound, "{name}: worst {worst}");
-        }
-        // A singular decode matrix has no forward.
-        assert!(forward_linear(&[[0.0; 4]; 3]).is_none());
-    }
 
     #[test]
     fn inverse_opsin_is_inverse() {
@@ -603,31 +559,8 @@ mod tests {
     }
 
     #[test]
-    fn ycocg_rgb8_exhaustive() {
-        // Exercise the actual dispatched encoder color kernel, then the
-        // normative inverse. No DCT/quantization: every RGB8 color must survive.
-        // Co is signed, Cg has half steps and Y has quarter steps; none are u8.
-        for r in 0..256 {
-            for g in 0..256 {
-                let mut p0 = [r as f32; 256];
-                let mut p1 = [g as f32; 256];
-                let mut p2 = core::array::from_fn::<_, 256, _>(|b| b as f32);
-                super::super::enc_simd::color_rows(
-                    false, [1.0; 3], &OPSIN_F32, OPSIN_BIAS, CBRT_BIAS, &mut p0, &mut p1, &mut p2,
-                );
-                for b in 0..256 {
-                    let rgb = [r as u8, g as u8, b as u8];
-                    let coded = [p0[b], p1[b], p2[b]];
-                    assert_eq!(coded, forward(LossyColor::YCoCg, [1.0; 3], rgb));
-                    assert_eq!(inverse_px(LossyColor::YCoCg, [1.0; 3], coded), rgb);
-                }
-            }
-        }
-    }
-
-    #[test]
     fn roundtrip_without_quantization() {
-        for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+        for color in [LossyColor::Xyb, LossyColor::QYbr] {
             let sc = color.default_scales();
             let inv = sc.map(|s| 1.0 / s);
             let mut worst = 0;
@@ -635,17 +568,36 @@ mod tests {
                 for g in (0..256).step_by(7) {
                     for b in (0..256).step_by(3) {
                         let p = [r as u8, g as u8, b as u8];
-                        let o = inverse_px(color, inv, forward(color, sc, p));
+                        let coded = forward(color, sc, p);
+                        let o = match color {
+                            LossyColor::Xyb => {
+                                let mut dst = [0u8; 3];
+                                super::super::xyb_power::row_u8(
+                                    false,
+                                    &[coded[0]; 8],
+                                    &[coded[1]; 8],
+                                    &[coded[2]; 8],
+                                    inv,
+                                    &mut dst,
+                                    1,
+                                );
+                                dst
+                            }
+                            LossyColor::QYbr => super::super::qybr::inverse_px(
+                                super::super::qybr::QYbrParams::SRGB,
+                                255.0,
+                                inv,
+                                coded,
+                            )
+                            .map(|c| rne_pos(c).min(255.0) as u8),
+                        };
                         for c in 0..3 {
                             worst = worst.max((o[c] as i32 - p[c] as i32).abs());
                         }
                     }
                 }
             }
-            assert!(
-                worst <= if color == LossyColor::Xyb { 1 } else { 0 },
-                "{color:?} {worst}"
-            );
+            assert!(worst <= 1, "{color:?} {worst}");
         }
     }
 }

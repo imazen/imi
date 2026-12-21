@@ -64,6 +64,7 @@ impl RangePyramid {
             .with_work_bytes(16 << 20, 64 << 20)
             .with_decode_workers(workers.unwrap_or(1) as usize)
             .with_checksum_verification(verify)
+            .with_bitmap_checksum_verification(verify)
             .with_scoped_pixel_verification(verify);
         if let Some(profile) = profile {
             limits = limits.with_v4_profile(profile);
@@ -217,7 +218,8 @@ impl RangePyramid {
         Ok(out)
     }
 
-    /// Decode an RGB8 pyramid region directly as opaque RGBA8 using SIMD expansion.
+    /// Decode an RGB8 pyramid region directly as opaque RGBA8 without an
+    /// intermediate RGB8 raster or separate expansion pass.
     #[wasm_bindgen(js_name = decodeRegionRgba)]
     pub fn decode_region_rgba(
         &mut self,
@@ -227,10 +229,16 @@ impl RangePyramid {
         width: u32,
         height: u32,
     ) -> Result<Uint8ClampedArray, JsError> {
-        let rgb_len = self.decode_rgb_into(id, x, y, width, height)?;
-        let rgba_len = (width as usize)
+        let rect = region_rect(x, y, width, height)?;
+        let info = self.reader.view_info(id).map_err(super::js_err)?;
+        if info.channels() != imij::Channels::Rgb || info.sample() != imij::SampleType::U8 {
+            return Err(JsError::new("native range viewer requires RGB8"));
+        }
+        let stride = (width as usize)
+            .checked_mul(4)
+            .ok_or_else(|| JsError::new("region RGBA stride overflow"))?;
+        let rgba_len = stride
             .checked_mul(height as usize)
-            .and_then(|px| px.checked_mul(4))
             .ok_or_else(|| JsError::new("region RGBA byte extent overflow"))?;
         if self.rgba.len() < rgba_len {
             self.rgba
@@ -238,16 +246,14 @@ impl RangePyramid {
                 .map_err(|_| super::js_err(imij::Error::TooLarge))?;
             self.rgba.resize(rgba_len, 0);
         }
-        let converted =
-            garb::bytes::rgb_to_rgba(&self.pixels[..rgb_len], &mut self.rgba[..rgba_len]);
-        if self.pixels.capacity() > MAX_RETAINED_SCRATCH {
-            self.pixels = Vec::new();
-        }
-        if converted.is_err() {
+        let decoded = self
+            .reader
+            .decode_view_region_rgba(id, rect, &mut self.rgba[..rgba_len], stride);
+        if let Err(err) = decoded {
             if self.rgba.capacity() > MAX_RETAINED_SCRATCH {
                 self.rgba = Vec::new();
             }
-            return Err(JsError::new("RGB8 to RGBA8 expansion failed"));
+            return Err(super::js_err(err));
         }
         let out = Uint8ClampedArray::from(&self.rgba[..rgba_len]);
         if self.rgba.capacity() > MAX_RETAINED_SCRATCH {

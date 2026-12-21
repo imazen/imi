@@ -1241,8 +1241,17 @@ pub(crate) fn encode_subplane(
                 }
             };
             let mut lossy_cfg = lossy_cfg;
-            // Lossy planar uses standard 1-ch V4 DCT (coding_byte == 1, XYB/identity).
+            // Planar lossy sub-planes are wire-constrained to 1-ch V4 XYB
+            // (`coding_byte == 1`; `parse/header.rs` forbids planar QYbr).
+            if (lossy_cfg.color_explicit && lossy_cfg.color != crate::LossyColor::Xyb)
+                || lossy_cfg.qybr_params.is_some()
+            {
+                return Err(Error::Unsupported(
+                    "planar lossy encoding supports only XYB",
+                ));
+            }
             lossy_cfg.color = crate::LossyColor::Xyb;
+            lossy_cfg.color_explicit = true;
             crate::lossy::encode_lossy_v4_frame(
                 src.data,
                 src.stride,
@@ -1255,6 +1264,11 @@ pub(crate) fn encode_subplane(
     };
     let session = DecodeSession::new(DecodePolicy::default().with_output_limits(Limits::NONE));
     let parsed = crate::v4::file::parse_file(&encoded_file, &session)?;
+    if plane_coding == Coding::Lossy && parsed.header.lossy_color != Some(crate::LossyColor::Xyb) {
+        return Err(Error::Unsupported(
+            "planar lossy sub-plane must encode as XYB",
+        ));
+    }
     let mut payload = parsed.data.to_vec();
     if directory == DirectoryPlacement::Front {
         let placement = check_subplane_directory_placement(&payload);

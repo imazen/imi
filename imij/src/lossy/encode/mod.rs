@@ -11,12 +11,12 @@ mod trellis_stage;
 use alloc::vec::Vec;
 use how_far::{Complete, PhaseSpec, ProgressExt, Pulse, Stages, Total};
 
-#[cfg(feature = "lab")]
-use super::{ColorTransform, MATRIX_EXPLICIT, MATRIX_LAST_PRESET, envelope, lab_dc_step};
 use super::{
     Geom, InputKind, LossyChannelLayout, LossyColor, LossyConfig, QParams, RowPlanes, StripeCoefs,
     aq_map, aq_on_cfg, exact, layout, local_ans, lossy_group_cols, partition, trellis,
 };
+#[cfg(feature = "lab")]
+use super::{MATRIX_EXPLICIT, MATRIX_LAST_PRESET, envelope, lab_dc_step, xyb_power};
 #[cfg(feature = "lab")]
 use super::{NCH, coef};
 #[cfg(feature = "lab")]
@@ -56,10 +56,7 @@ pub(crate) fn encode_lossy_v4_with_progress(
         ],
     )
     .complete_with(|stages| {
-        let target = assemble::AssemblyTarget::V4 {
-            fresh_xyb_power: true,
-            checksum: None,
-        };
+        let target = assemble::AssemblyTarget::V4 { checksum: None };
         let out = stages
             .run(|p| encode_lossy_frame_target(pixels, stride, info, meta, cfg, None, target, p))?;
         stages.run(|p| {
@@ -84,8 +81,7 @@ pub(crate) fn encode_lossy_v4_with_progress(
     })
 }
 
-/// Emits a nested V4 lossy frame or tile directly (no outer checksum, no fresh
-/// XYB power flag).
+/// Emits a nested V4 lossy frame or tile directly (no outer checksum).
 pub(crate) fn encode_lossy_v4_frame(
     pixels: &[u8],
     stride: usize,
@@ -115,10 +111,7 @@ pub(crate) fn encode_lossy_v4_frame_with_progress(
     previous: Option<(&[u8], usize)>,
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
-    let target = assemble::AssemblyTarget::V4 {
-        fresh_xyb_power: false,
-        checksum: None,
-    };
+    let target = assemble::AssemblyTarget::V4 { checksum: None };
     encode_lossy_frame_target(pixels, stride, info, meta, cfg, previous, target, pulse)
 }
 
@@ -134,7 +127,7 @@ fn encode_lossy_frame_target(
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
     pulse.check().map_err(|_| Error::Cancelled)?;
-    let (cfg, setup, previous) = setup::prepare_frame(pixels, stride, info, cfg, previous)?;
+    let (cfg, setup, previous) = setup::prepare_frame(pixels, stride, info, cfg, previous, pulse)?;
     let cfg: &LossyConfig = &cfg;
     let (trellis_aq, field_codes) = {
         let filler = setup::RowFiller::new(pixels, stride, &setup);
@@ -170,6 +163,7 @@ fn encode_lossy_frame_target(
             let fill_row = |by: usize, planes: &mut [f32], extremes: &mut Vec<(u64, bool)>| {
                 filler.fill_block_row(by, planes, extremes);
             };
+            let trellis_xyb = setup.color.supports_trellis();
             let (stripes, sb_on, open_lambda_map) = partition::select_partitions(
                 stripes,
                 info,
@@ -178,7 +172,7 @@ fn encode_lossy_frame_target(
                 setup.plan,
                 &setup.g,
                 setup.pw,
-                setup.xyb,
+                trellis_xyb,
                 &setup.steps,
                 setup.round,
                 setup.layouts,
@@ -267,7 +261,7 @@ fn finish_lossy_frame_target(
     crate::seeds::validate_id(cfg.seed_bank)?;
     let stop = pulse.live();
     let nested = how_far::WithStop::borrowed(&how_far::NoPulse, &stop);
-    let xyb = color == LossyColor::Xyb;
+    let xyb = color.supports_trellis();
     let adaptive_mask = layout::adaptive_mask(&layouts);
     let aq_on = aq_on_cfg(cfg);
     // Column groups: the DC image's groups cover the same blocks.
@@ -581,9 +575,9 @@ fn finish_lossy_frame_target(
 /// (`aq_gamma`, `aq_map`, `aq_field`), subblock layouts, lab trellis
 /// (`trellis` passes), RDOQ, LF prediction, exact blocks, forced
 /// superblocks or a decoder-memory plan. The effort's trellis is never run
-/// (it would re-decide AC); `effort` still drives the entropy-table
-/// search. `color` must be YCoCg: the coefficients are code-value domain,
-/// which is also what a signalled `lab.color_transform` is defined on.
+/// (it would re-decide AC); `effort` still drives the entropy-table search.
+/// Color space and `qybr_params` follow the shared encoder color policy
+/// (`xyb_power::resolve_encoder_color_and_transfer`).
 #[cfg(feature = "lab")]
 pub(crate) fn encode_lossy_coefs(
     info: &ImageInfo,
@@ -591,7 +585,7 @@ pub(crate) fn encode_lossy_coefs(
     cfg: &LossyConfig,
     q: &[i32],
 ) -> Result<Vec<u8>, Error> {
-    encode_lossy_coefs_color(info, meta, cfg, q, LossyColor::YCoCg)
+    encode_lossy_coefs_color(info, meta, cfg, q, cfg.color, cfg.color_explicit)
 }
 
 #[cfg(feature = "lab")]
@@ -600,7 +594,8 @@ pub(crate) fn encode_lossy_coefs_color(
     meta: &Metadata,
     cfg: &LossyConfig,
     q: &[i32],
-    color: LossyColor,
+    req_color: LossyColor,
+    color_explicit: bool,
 ) -> Result<Vec<u8>, Error> {
     let pinned_lab;
     let cfg = {
@@ -618,6 +613,14 @@ pub(crate) fn encode_lossy_coefs_color(
             "coefficient input supports U8 RGB or Gray image infos",
         ));
     }
+    let (color, qybr_params, _) = xyb_power::resolve_encoder_color_and_transfer(
+        info,
+        InputKind::U8,
+        req_color,
+        color_explicit,
+        cfg.decode_speed,
+        cfg.qybr_params,
+    )?;
     let effort = crate::effort::Effort::new(cfg.effort)?;
     // The coefficient path has no pixels: every stage that recomputes or
     // edits coefficients must be off, or the file would not hold `q`.
@@ -675,12 +678,8 @@ pub(crate) fn encode_lossy_coefs_color(
         qp.explicit = Some(envelope::round_trip_explicit(**t)?);
         qp.matrix = MATRIX_EXPLICIT;
     }
-    qp.transform = cfg.lab.color_transform;
-    if let Some(t) = qp.transform
-        && let ColorTransform::Explicit(m) = t
-        && (!ColorTransform::explicit_valid(&m) || t.forward().is_none())
-    {
-        return Err(Error::InvalidInput("invalid explicit color transform"));
+    if color == LossyColor::QYbr {
+        qp.qybr = qybr_params;
     }
     for (i, v) in lab_dc_step(cfg).into_iter().enumerate() {
         if v != 0 {
@@ -693,12 +692,13 @@ pub(crate) fn encode_lossy_coefs_color(
     if !qp.valid() {
         return Err(Error::InvalidInput("invalid quantization parameters"));
     }
-    finish_quantized_coefficients(info, meta, cfg, effort, &g, sb, qp, q)
+    finish_quantized_coefficients(info, meta, cfg, effort, &g, sb, color, qp, q)
 }
 
 /// Entropy/DC assembly shared by native coefficient import and the study
 /// hook. It never transforms pixels or changes the supplied coefficients.
 #[cfg(feature = "lab")]
+#[allow(clippy::too_many_arguments)]
 pub(in crate::lossy) fn finish_quantized_coefficients(
     info: &ImageInfo,
     meta: &Metadata,
@@ -706,10 +706,10 @@ pub(in crate::lossy) fn finish_quantized_coefficients(
     effort: crate::effort::Effort,
     g: &Geom,
     sb: u32,
+    color: LossyColor,
     qp: QParams,
     q: &[i32],
 ) -> Result<Vec<u8>, Error> {
-    let color = LossyColor::YCoCg;
     let kind = InputKind::U8;
     let steps = qp.steps();
     // The zigzag nonzero masks the entropy coders emit, from `q` (bit k:
@@ -763,10 +763,7 @@ pub(in crate::lossy) fn finish_quantized_coefficients(
         &[],
         None,
         stripes,
-        assemble::AssemblyTarget::V4 {
-            fresh_xyb_power: true,
-            checksum: None,
-        },
+        assemble::AssemblyTarget::V4 { checksum: None },
         &how_far::NoPulse,
     )
 }

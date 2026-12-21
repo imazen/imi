@@ -26,7 +26,7 @@ fn f32_bytes(v: &[f32]) -> Vec<u8> {
 fn artifacts() -> Vec<(&'static str, Vec<u8>)> {
     let bases: Vec<f32> = (0..=4u8)
         .flat_map(|m| {
-            let qp = QParams::from_quality(90.0, LossyColor::YCoCg, m);
+            let qp = QParams::from_quality(90.0, LossyColor::QYbr, m);
             (0..3).flat_map(move |c| qp.base(c))
         })
         .collect();
@@ -36,7 +36,6 @@ fn artifacts() -> Vec<(&'static str, Vec<u8>)> {
             include_bytes!("../seeds/bank1.bin").to_vec(),
         ),
         ("`metadata_pack::SEED`", crate::metadata_pack::SEED.to_vec()),
-        ("`srgb_table::SRGB8_LOG`", srgb_table::SRGB8_LOG.to_vec()),
         (
             "`Transfer::Srgb.table()`",
             f32_bytes(&transfer::Transfer::Srgb.table()),
@@ -59,6 +58,11 @@ fn artifacts() -> Vec<(&'static str, Vec<u8>)> {
         ),
         ("`imij/src/lossy/dct.rs`", lf(include_bytes!("dct.rs"))),
         ("`imij/src/lossy/color.rs`", lf(include_bytes!("color.rs"))),
+        ("`imij/src/lossy/qybr.rs`", lf(include_bytes!("qybr.rs"))),
+        (
+            "`imij/src/lossy/xyb_power.rs`",
+            lf(include_bytes!("xyb_power.rs")),
+        ),
         (
             "`imij/src/lossy/transfer.rs`",
             lf(include_bytes!("transfer.rs")),

@@ -288,7 +288,7 @@ fn generate(dir: &Path) {
                 for (ei, entropy) in [(0, LossyEntropy::RunLevel), (3, LossyEntropy::SplitHuf)] {
                     for quality in [1.0, 85.0, 116.0] {
                         for (col, color) in
-                            [LossyColor::YCoCg, LossyColor::Xyb].into_iter().enumerate()
+                            [LossyColor::QYbr, LossyColor::Xyb].into_iter().enumerate()
                         {
                             let mut cfg = imij::ImiEncoderConfig::lossy(quality)
                                 .tune_lossy(|t| t.set_color(color))

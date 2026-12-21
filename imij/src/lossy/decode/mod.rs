@@ -11,6 +11,7 @@ pub(crate) use parse::{decoder_recon_bytes, decoder_table_bytes};
 pub(crate) use recon::IDCT_FMA;
 #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
 pub(crate) use recon::aq_dequant_in;
+pub(in crate::lossy) use recon::expand_rgb8_to_rgba8_in_place;
 #[cfg(all(target_arch = "x86_64", any(test, feature = "lab")))]
 pub(crate) use recon::force_gather;
 #[cfg(all(target_arch = "x86_64", feature = "lab"))]

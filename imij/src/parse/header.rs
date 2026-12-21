@@ -98,7 +98,8 @@ pub enum DecodeSpeed {
     ///   non-Tag-2 formats).
     Fast = 2,
     /// Fastest decode (multi-GP/s native 1t, ~1 GP/s WASM128):
-    /// - **Lossy:** fixed 8x8 YCoCg blocks skipping the XYB color transform.
+    /// - **Lossy:** fixed 8x8 `QYbr` blocks by default on unsigned integer
+    ///   samples (falls back to `XYB` on F16/F32).
     /// - **Lossless:** V4 Tag-2 zero-alloc LZ77 Fast-LZ (`Heavy` / `Light` /
     ///   `UltraFast` by effort on admitted exact formats; falls back to fast
     ///   Zstd L1–L3 + Baseline on non-Tag-2 formats).
@@ -144,8 +145,6 @@ pub enum Feature {
     DequantPresets = crate::registry::FEATURE_DEQUANT_PRESETS as isize,
     /// Explicit lossy quantization tables (matrix id 63).
     ExplicitTables = crate::registry::FEATURE_EXPLICIT_TABLES as isize,
-    /// A signalled lossy color transform.
-    ColorTransform = crate::registry::FEATURE_COLOR_TRANSFORM as isize,
     /// The `Offset` channel map (mode 7).
     OffsetMap = crate::registry::FEATURE_OFFSET_MAP as isize,
     /// Lossy superblocks (Compact tier): 16x16, 16x8 and 8x16 DCTs merged
@@ -214,9 +213,9 @@ pub enum Feature {
     Planar = crate::registry::FEATURE_PLANAR as isize,
 }
 
-/// Number of implemented feature ids; retired bit 9, unassigned bit 18,
+/// Number of implemented feature ids; retired bits 9 and 10, unassigned bit 18,
 /// and higher reservations are unsupported until their syntax is implemented.
-const FEATURE_COUNT: usize = 37;
+const FEATURE_COUNT: usize = 36;
 /// Every assigned feature's bit.
 const FEATURES_ALL: u64 = {
     let mut bits = 0u64;
@@ -240,7 +239,6 @@ impl Feature {
         Feature::MixedPages,
         Feature::DequantPresets,
         Feature::ExplicitTables,
-        Feature::ColorTransform,
         Feature::OffsetMap,
         Feature::Superblocks,
         Feature::Bilevel,
@@ -287,7 +285,6 @@ impl Feature {
             Feature::MixedPages => "mixed_pages",
             Feature::DequantPresets => "dequant_presets",
             Feature::ExplicitTables => "explicit_tables",
-            Feature::ColorTransform => "color_transform",
             Feature::OffsetMap => "offset_map",
             Feature::Superblocks => "superblocks",
             Feature::Bilevel => "bilevel",
@@ -330,7 +327,6 @@ impl Feature {
             Feature::MixedPages => "feature mixed_pages",
             Feature::DequantPresets => "feature dequant_presets (Lossy 0.4 dequantization)",
             Feature::ExplicitTables => "feature explicit_tables (Lossy 0.4 dequantization)",
-            Feature::ColorTransform => "feature color_transform (Lossy 0.4 color transform)",
             Feature::OffsetMap => "feature offset_map",
             Feature::Superblocks => "feature superblocks (Compact)",
             Feature::Bilevel => "feature bilevel (Bilevel)",
@@ -561,13 +557,7 @@ const fn set(features: &[Feature]) -> Features {
 /// sets so claims made against them stay true.
 const PROFILE_VERSIONS: [(ProfileVersion, Features); 19] = {
     use Feature::*;
-    const LOSSY_0_4: Features = set(&[
-        Lossy,
-        SeedBank1,
-        DequantPresets,
-        ExplicitTables,
-        ColorTransform,
-    ]);
+    const LOSSY_0_4: Features = set(&[Lossy, SeedBank1, DequantPresets, ExplicitTables]);
     [
         (version(Profile::Lossless, 1), Features::EMPTY),
         (version(Profile::Lossless, 2), set(&[SignedSamples])),
@@ -953,11 +943,12 @@ fn read_header_sized_for<const V4: bool>(
     } else {
         0
     };
-    let (coding, lossy_color) = match coding_byte {
-        0 => (Coding::Lossless, None),
-        1 => (Coding::Lossy, Some(crate::LossyColor::Xyb)),
-        2 => (Coding::Lossy, Some(crate::LossyColor::YCoCg)),
-        _ => return Err(Error::Unsupported("unknown coding")),
+    let (coding, lossy_color) = if coding_byte == 0 {
+        (Coding::Lossless, None)
+    } else if let Some(color) = crate::LossyColor::from_wire_coding(coding_byte) {
+        (Coding::Lossy, Some(color))
+    } else {
+        return Err(Error::Unsupported("unknown coding"));
     };
     let sample = if has(F_SAMPLE) {
         // A sample type this decoder does not know needs a newer decoder.
@@ -1119,7 +1110,7 @@ fn read_header_sized_for<const V4: bool>(
             ));
         }
         if coding_byte == 2 {
-            return Err(Error::Corrupt("planar header forbids YCoCg coding"));
+            return Err(Error::Corrupt("planar header forbids QYbr coding"));
         }
         let p = crate::PlanarInfo::parse_header_record(
             record,
@@ -1260,7 +1251,9 @@ mod tests {
 
     #[test]
     fn feature_ids_and_sets() {
-        let ids: Vec<_> = (0..39usize).filter(|&id| id != 9 && id != 18).collect();
+        let ids: Vec<_> = (0..39usize)
+            .filter(|&id| id != 9 && id != 10 && id != 18)
+            .collect();
         assert_eq!(Feature::ALL.len(), ids.len());
         for (id, f) in ids.into_iter().zip(Feature::ALL) {
             assert_eq!(f as usize, id);
@@ -1341,30 +1334,30 @@ mod tests {
             Features::from_bits(1 << 38),
             Some(Features::EMPTY.with(Feature::Planar))
         );
-        // Retired bit 9 and unassigned bit 18 are rejected.
+        // Retired bits 9 and 10 and unassigned bit 18 are rejected.
         assert_eq!(Features::from_bits(1 << 9), None);
+        assert_eq!(Features::from_bits(1 << 10), None);
         assert_eq!(Features::from_bits(1 << 18), None);
         assert_eq!(Features::from_bits(1 << 39), None);
         assert_eq!(Features::from_bits(u64::MAX), None);
         let f = Features::EMPTY
             .with(Feature::SeedBank1)
-            .with(Feature::ColorTransform);
-        assert_eq!(f.bits(), 1 | 1 << 10);
+            .with(Feature::ExplicitTables);
+        assert_eq!(f.bits(), 1 | 1 << 8);
         assert_eq!(
             f.iter().map(Feature::name).collect::<Vec<_>>(),
-            ["seed_bank_1", "color_transform"]
+            ["seed_bank_1", "explicit_tables"]
         );
         assert!(f.allows(Feature::SeedBank1) && !f.allows(Feature::ExactBlocks));
-        assert!(f.covers(Features::EMPTY.with(Feature::ColorTransform)));
+        assert!(f.covers(Features::EMPTY.with(Feature::ExplicitTables)));
         assert!(!f.covers(Features::EMPTY.with(Feature::ExactBlocks)));
-        assert_eq!(f.without(Feature::ColorTransform).bits(), 1);
+        assert_eq!(f.without(Feature::ExplicitTables).bits(), 1);
         assert!(Features::ALL.covers(Features::implemented()));
         // The Lossy 0.4 dequantization features and superblocks (Compact) are
         // implemented.
         for g in [
             Feature::DequantPresets,
             Feature::ExplicitTables,
-            Feature::ColorTransform,
             Feature::Superblocks,
         ] {
             assert!(Features::implemented().contains(g));
@@ -1448,7 +1441,7 @@ mod tests {
                 Coding::Lossy,
                 SampleType::U8,
                 none.with(Feature::SignedSamples)
-                    .with(Feature::ColorTransform)
+                    .with(Feature::ExplicitTables)
             )),
             [version(Profile::Lossless, 2), version(Profile::Lossy, 4)]
         );

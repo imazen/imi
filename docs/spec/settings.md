@@ -14,7 +14,7 @@ The lossy setup contains this sequence:
 | `object_integrity` | 0 absent, 1 XXH3-128 per encoded object, or 2 per object plus aggregate spatial-tile digest, section 6.1. Unknown modes are Unsupported before pixels. |
 | `ac_coder` | 0 run-level ANS or 3 split-Huffman. Other values are Unsupported. |
 | `quantizer_len, quantizer` | Image quantizer parameters below. |
-| `block_control` | 0 ordinary, 1 AQ, 2 exact, 3 keep, 4 AQ+keep; other values Unsupported. Existing channel/code interpretations apply. |
+| `block_control` | 0 ordinary, 1 AQ, 2 exact (8-bit RGB/RGBA), 3 keep (all lossy channel layouts), 4 AQ+keep (all lossy channel layouts); other values Unsupported. |
 | `dc_storage` | 0 biased U16 or 1 I32, with existing precision admission. |
 | `settings_len, settings` | Image delta and reusable settings sets, section 3. |
 | `coverage_len, coverage` | Complete DC coverage declaration, section 5. |
@@ -32,24 +32,59 @@ bank in this declaration; bank 0 means explicitly serialized unseeded tables.
 `quantizer` contains `present`, `quant_scale:f32`, then present fields in bit
 order: bit 0 matrix:uvarint, bit 1 three nonzero DC multipliers:uvarint,
 bit 2 floor:f32, bit 3 three color scales:f32, bit 4 three channel multipliers:f32.
-Bit 5 selects the sRGB XYB power reconstruction below and carries no value.
+Bit 5 carries explicit `QYbr` parameters (`g1, g2, k0, k2, alpha`: five
+little-endian `f32`, 20 bytes) and is valid only for `coding == 2` (`QYbr`);
+when bit 5 is clear on `QYbr`, the default sRGB/BT.709 parameter set applies.
 Defaults, bounds, matrix code points and operation order follow [the quantization rules](transforms.md#28-lossy-quantization-and-matrix-5)
 and [LOSSY.md](../LOSSY.md). DC multipliers remain 1..255. Higher presence
-bits are Unsupported. Extension records 13 and 17 retain explicit
-tables and color-transform meanings; record 15 (`recon_bias`) is retired
-pre-freeze and fails closed with `Unsupported`. There is no packed
+bits (bit 6 and up) are Unsupported. Extension record 13 retains explicit
+tables; records 15 (`recon_bias`) and 17 (`color_transform`) are retired
+pre-freeze and fail closed with `Unsupported`. There is no packed
 seed field, global restart field or AC-table blob in this setup.
+
+#### Unified Lossy Color Space Matrix
+
+Both lossy color spaces share the same DCT, quantization, superblock,
+small-transform, entropy, and alpha pipeline; they differ only in the header
+`coding` byte, default quantizer parameters, and the color-to-sample stage:
+
+| Property | `Xyb` (`coding = 1`) | `QYbr` (`coding = 2`) |
+|---|---|---|
+| Domain | Linear-light cube-root opsin `(Y, X, B−Y)` | Quadratic CL opponent `(Y_cl, By, Rg)` |
+| Admitted samples | `U8`, `U16`, `U32`, `F16`, `F32` (full & custom sig-bits) | `U8`, `U16`, `U32` (full & custom sig-bits) |
+| Transfer requirement (integers) | Known CICP transfer (`tc` 1/4/5/6/8/13/14/15/16/18 or `ParametricCicp::Gamma`) | None (works on code values for any CICP / `UNSPECIFIED`) |
+| Default wire matrix (bit 0 clear) | `2` (jpegli XYB) | `6` (chroma-capped jpegli distance law) |
+| Default DC step codes (`dc / 64`) | `[48, 48, 48]` | `[32, 32, 32]` |
+| Default channel multipliers | `[1.0, 1.0, 1.4]` (`[1, 1, 1]` on matrix `1`) | `[1.0, 1.4, 1.4]` |
+| Default color scales (U8 / U16) | `[300, 2400, 300]` / same | `[1, 0.5389094, 0.5]` / `÷ 257` |
+| Quantizer bit 5 (`1 << 5`) | Reserved (must be 0) | Explicit 20 B `QYbrParams` (omitted when `SRGB`) |
+| Decoder transfer LUT RAM | `0 B` (`sRGB`/`Linear`), else `22.5 KiB` | `0 B` |
+| Effort 9–10 AC trellis + DC RDO | Enabled | Enabled |
+| Default `DecodeSpeed` tier | `Compact`, `Balanced`, `Fast` (+ float `Fastest`) | `Fastest` (unsigned integers) and `Auto` on unknown-transfer integers |
 
 #### sRGB XYB power reconstruction
 
-Quantizer bit 5 is valid only for XYB with full-precision U8 or U16 samples and
-full-range sRGB CICP `(1, 13, 0, 1)`. A mismatched declaration is Corrupt.
-With bit 5 clear, use the existing inverse and table. With bit 5 set, use
-the following binary32 operations for each output pixel. Decimal constants
-round to binary32. Round each arithmetic operation to nearest-even,
-including square root, and do not contract multiply and add. `Y`, `X`, `Z`
-are the reconstructed Y, X, B−Y planes in coded units. `iy`, `ix`, `iz`
-are their reciprocal scales.
+For XYB (`coding == 1`) with unsigned integer samples (U8, U16, or U32, full or
+custom significant bits), decoders require a known CICP transfer (unknown
+transfer is Corrupt; `Auto` encoders select `QYbr` instead, and explicit `Xyb`
+returns `Unsupported`):
+- Full-range RGB sRGB transfer (`transfer_characteristics == 13`,
+  `matrix_coefficients == 0`, `full_range == 1`, any `color_primaries`
+  including sRGB/BT.709, Display P3, BT.2020, Unspecified, or
+  `ParametricCicp` custom primaries with no custom gamma override) **unconditionally**
+  uses the table-free `SrgbPower` reconstruction below (`0 B` transfer table).
+- Linear-light (`transfer_characteristics == 8`) uses the direct table-free
+  linear inverse (`0 B` transfer table).
+- BT.709 (`tc = 1/6/14/15`), Gamma 2.2 (`tc = 4`), Gamma 2.8 (`tc = 5`),
+  PQ (`tc = 16`), HLG (`tc = 18`), `ParametricCicp::Gamma` (`tc = 2`), and
+  limited-range or non-identity-matrix sRGB use the `Transfer` table in
+  `imij/src/lossy/transfer.rs` (`22.5 KiB`).
+
+For `SrgbPower`, use the following binary32 operations for each output pixel.
+Decimal constants round to binary32. Round each arithmetic operation to
+nearest-even, including square root, and do not contract multiply and add.
+`Y`, `X`, `Z` are the reconstructed Y, X, B−Y planes in coded units.
+`iy`, `ix`, `iz` are their reciprocal scales.
 
 ```text
 cube(t) = (clamp(t, -64, 64) * clamp(t, -64, 64)) * clamp(t, -64, 64)
@@ -97,6 +132,64 @@ code = p03 + (p46 * a)
 ```
 
 Round `code` to nearest-even and saturate to 0 through 65535.
+
+For custom significant-bit U8/U16 and U32 samples using `SrgbPower`, evaluate
+`u16_dsqrt_d6` without rounding or clamping `code` to an integer.
+- For custom significant-bit U8/U16 with channel maximum `max_c`, compute the
+  binary32 factor `f_c = f32(max_c) / 65535.0`, multiply `code * f_c` in
+  binary32, clamp to `[0, f32(max_c)]`, and round once with `rne_pos`.
+- For U32 with channel maximum `max_c`, widen `code` to binary64, compute
+  `u = clamp(f64(code) / 65535.0, 0.0, 1.0)`, multiply by `f64(max_c)`, and
+  round once half-to-even (`unit_to_u32`). The normative source file is
+  `imij/src/lossy/xyb_power.rs` in the [normative bundle](bundle.md).
+
+#### `QYbr` quadratic constant-luminance opponent color (`coding == 2`)
+
+`coding == 2` selects `QYbr`, valid for unsigned integer samples (U8, U16, or
+U32) across any CICP primaries, transfer characteristics, and `ParametricCicp`
+declarations; float samples (`F16`, `F32`) and `HEADER_PLANAR` are Corrupt.
+
+Defaults when their quantizer presence bits are clear:
+
+| Parameter | Default for `QYbr` |
+|---|---|
+| Base matrix (bit 0) | Matrix 6 (requires feature `dequant_presets`) |
+| DC step multipliers (bit 1) | `[32, 32, 32]` (`dc / 64 = 0.5` on all planes) |
+| Quantizer floor (bit 2) | `1.0` |
+| Color scales (bit 3) | U8 / U32: `[1.0, 0.5389094, 0.5]`; U16: `[1.0 / 257.0, 0.5389094 / 257.0, 0.5 / 257.0]` |
+| Channel multipliers (bit 4) | `[1.0, 1.4, 1.4]` |
+| `QYbrParams` (bit 5) | `SRGB`: `g1 = 0.22914636`, `g2 = 0.07781849`, `k0 = 0.447567`, `k2 = 0.265320`, `alpha = 0.9` |
+
+When quantizer bit 5 is set on `QYbr`, read five little-endian binary32 floats
+`(g1, g2, k0, k2, alpha)` in order. Reject non-finite values or values outside
+`g1, g2 in [0, 1]`, `k0, k2 in [0, 4]`, `alpha in [0, 2]` as Corrupt. Setting
+bit 5 on any coding other than `QYbr` is Corrupt. Encoders derive `(g1, g2)`
+from the declared primaries (including `ParametricCicp` custom primaries) and
+`(k0, k2, alpha)` analytically via 27-point RGB-cube least squares for custom
+`ParametricCicp` gamma or `tc = 5` (Gamma 2.8) when not using a preset.
+
+For each reconstructed pixel `(p0, p1, p2)` with reciprocal plane scales
+`(i0, i1, i2)` and `full = 255.0` (U8 and U32) or `65535.0` (U16), evaluate the
+following non-FMA IEEE binary32 graph (nearest-even rounding, no contraction):
+
+```text
+s_cl  = clamp(p0 * i0, 0, full * 1.2)
+by    = clamp(p1 * i1, -full * 2.0, full * 2.0)
+rg    = clamp(p2 * i2, -full * 2.0, full * 2.0)
+q     = (k0 / full) * (rg * rg) + (k2 / full) * (by * by)
+s_gam = s_cl - q * (1.0 - (alpha / full) * s_cl)
+g_raw = (s_gam - g1 * rg) - g2 * by
+b     = clamp(s_gam + by, 0, full)
+g     = clamp(g_raw, 0, full)
+r     = clamp(g_raw + rg, 0, full)
+```
+
+For full-precision U8 and U16, round `(r, g, b)` to nearest-even and saturate
+to `0..=255` or `0..=65535`. For custom significant-bit U8/U16, scale each
+unrounded component by `max_c / full`, clamp to `[0, max_c]`, and round once
+with `rne_pos`. For U32, divide by `255.0` in binary64 and round once to the
+declared U32 channel maximum (ties to even). The normative source file is
+`imij/src/lossy/qybr.rs` in the [normative bundle](bundle.md).
 
 Exact blocks and alpha retain their existing reconstruction. Checks over
 decoded pixels use the selected reconstruction.

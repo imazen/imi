@@ -68,6 +68,7 @@ pub(crate) fn sel_f32x8_neon(
 }
 
 #[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
 #[inline(always)]
 pub(crate) fn sel_f32x8_wasm128(
     token: archmage::Wasm128Token,

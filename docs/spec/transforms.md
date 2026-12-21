@@ -9,7 +9,7 @@ framing are specified in [SPEC_V4 §§2.2–6](settings.md#22-lossy-setup).
 The shared lossy semantics below apply to V4 lossy payloads:
 
 - **Entropy modes:** `0` = run-level, `3` = split-Huffman (`1` and `2` are retired/Unsupported).
-- **Base matrices:** `0` = Annex K, `1`/`2` = jpegli XYB, `3`/`4`/`5` = presets (`dequant_presets`; `5` is §2.8.1 below), `63` = explicit tables (`explicit_tables`).
+- **Base matrices:** `0` = Annex K, `1`/`2` = jpegli XYB, `3`/`4`/`5`/`6` = presets (`dequant_presets`; `5` is §2.8.1 and `6` is §2.8.2 below), `63` = explicit tables (`explicit_tables`).
 - **AQ block codes:** the fourth raw DC-image sample, without the DC offset, clamped to `0..255` before computing `a/64`. It multiplies AC dequantization steps (`1..63`), not the DC step.
 - **DC value clamping:** a block's DC value (`u16 - 32768`, or `i32` for 32-bit DC) is clamped to `[-2^22, 2^22]` before dequantization in 8x8 and merged blocks alike.
 
@@ -149,6 +149,32 @@ changes it too; at scale 0.04 `d` is below 1.5 and `q` is exactly 1, so
 
 `imij/src/lossy/tests.rs::matrix_5_conformance_vectors` and
 `matrix_5_operation_order` pin these values.
+
+#### 2.8.2 Matrix 6: chroma-capped distance-dependent tables (4:4:4 `QYbr` default)
+
+Matrix id 6 (feature `dequant_presets`) uses the exact same constants,
+deterministic `dts(d, i)` function, and non-FMA IEEE binary32 operation order
+as Matrix 5 (§2.8.1), except that chroma base entries (`c > 0`) are clamped to
+`7.0` (`0x40E00000`) before multiplying by `F`:
+
+```
+for i in 1..=63:
+  v = B_c[i] if c == 0 else min(B_c[i], 7.0)   // 7.0 is 0x40E00000
+  b = v * F                                     // f32 multiply (60.888103 = 0x42738d6b when capped)
+  r = dts(d, i)                                 // f32 (§2.8.1)
+  q = r / d                                     // f32 divide
+  t_c[i] = b * q                                // f32 multiply
+```
+
+Channel 0 (`Y`), DC entries (`t_c[0]`), and uncapped chroma entries (`B_c[i] <= 7.0`,
+including `t_1[1]`, `t_1[8]`, `t_2[1]`, `t_2[8]`) are bit-identical to Matrix 5.
+All capped high-frequency chroma entries with `e[i] == 1.0` (including `t_1[63]`
+and `t_2[63]`) equal `0x42738d6b` across all scales; with `QYbr`'s default
+`mul = [1.0, 1.4, 1.4]`, `step[2][63]` is `0x418863ad` at `s = 0.2` (q90),
+`0x42aa7c98` at `s = 1.0` (q50), and `0x43d51bbe` at `s = 5.0` (q10), remaining
+below the 65536 step bound down to q1.
+`imij/src/lossy/tests.rs::matrix_6_follows_the_scale` and
+`matrix_6_conformance_vectors` pin these values.
 
 ### 2.9 Superblocks (feature `superblocks`)
 

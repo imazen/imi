@@ -147,18 +147,18 @@ enum Unit {
 
 fn table(unit: Unit, color: LossyColor, width: u32, height: u32) -> &'static Table {
     use ButteraugliNorm::{Max, P3};
-    use LossyColor::{Xyb, YCoCg};
+    use LossyColor::{QYbr, Xyb};
     let set = match (unit, color) {
         (Unit::Ssim2, Xyb) => &tables::SSIM2_XYB,
-        (Unit::Ssim2, YCoCg) => &tables::SSIM2_YCOCG,
+        (Unit::Ssim2, QYbr) => &tables::SSIM2_QYBR,
         (Unit::Butteraugli(Max), Xyb) => &tables::BUTTERAUGLI_MAX_XYB,
-        (Unit::Butteraugli(Max), YCoCg) => &tables::BUTTERAUGLI_MAX_YCOCG,
+        (Unit::Butteraugli(Max), QYbr) => &tables::BUTTERAUGLI_MAX_QYBR,
         (Unit::Butteraugli(P3), Xyb) => &tables::BUTTERAUGLI_P3_XYB,
-        (Unit::Butteraugli(P3), YCoCg) => &tables::BUTTERAUGLI_P3_YCOCG,
+        (Unit::Butteraugli(P3), QYbr) => &tables::BUTTERAUGLI_P3_QYBR,
         (Unit::JpegQuality, Xyb) => &tables::JPEG_QUALITY_XYB,
-        (Unit::JpegQuality, YCoCg) => &tables::JPEG_QUALITY_YCOCG,
+        (Unit::JpegQuality, QYbr) => &tables::JPEG_QUALITY_QYBR,
         (Unit::JxlDistance, Xyb) => &tables::JXL_DISTANCE_XYB,
-        (Unit::JxlDistance, YCoCg) => &tables::JXL_DISTANCE_YCOCG,
+        (Unit::JxlDistance, QYbr) => &tables::JXL_DISTANCE_QYBR,
     };
     set[bucket(width, height)]
 }
@@ -208,5 +208,64 @@ impl LossyQuality {
     /// The approximately equivalent JPEG XL distance (see [`Self::JxlDistance`]).
     pub fn approx_jxl_distance(self, color: LossyColor, width: u32, height: u32) -> f32 {
         self.approx(Unit::JxlDistance, color, width, height)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn qybr_tables_are_strictly_monotone_and_invert() {
+        for (w, h) in [(64, 64), (256, 256), (512, 512), (1024, 768)] {
+            for unit in [
+                Unit::Ssim2,
+                Unit::Butteraugli(ButteraugliNorm::Max),
+                Unit::Butteraugli(ButteraugliNorm::P3),
+                Unit::JpegQuality,
+                Unit::JxlDistance,
+            ] {
+                let t = table(unit, LossyColor::QYbr, w, h);
+                assert_eq!(t.x.len(), t.scale.len());
+                assert!(t.x.len() >= 17);
+                let rising = t.scale[0] < t.scale[t.scale.len() - 1];
+                for i in 1..t.x.len() {
+                    assert!(t.x[i] > t.x[i - 1], "x not rising at {i}");
+                    if rising {
+                        assert!(t.scale[i] > t.scale[i - 1], "scale not rising at {i}");
+                    } else {
+                        assert!(t.scale[i] < t.scale[i - 1], "scale not falling at {i}");
+                    }
+                }
+                let mid = 0.5 * (t.x[1] + t.x[t.x.len() - 2]);
+                let s = t.forward(mid);
+                let inv = t.inverse(s);
+                assert!(
+                    (inv - mid).abs() < 1e-3,
+                    "roundtrip mismatch {mid} -> {s} -> {inv}"
+                );
+            }
+            // Calibrated QYbr tables must be distinct from XYB and land in sensible q range.
+            assert!(!core::ptr::eq(
+                table(Unit::Ssim2, LossyColor::QYbr, w, h),
+                table(Unit::Ssim2, LossyColor::Xyb, w, h),
+            ));
+            let q_qybr = LossyQuality::Ssim2(80.0).to_scale(LossyColor::QYbr, w, h);
+            assert!(q_qybr > 65.0 && q_qybr < 99.0, "q_qybr={q_qybr}");
+            let ba_qybr = LossyQuality::Butteraugli {
+                distance: 1.5,
+                norm: ButteraugliNorm::Max,
+            }
+            .to_scale(LossyColor::QYbr, w, h);
+            let ba_xyb = LossyQuality::Butteraugli {
+                distance: 1.5,
+                norm: ButteraugliNorm::Max,
+            }
+            .to_scale(LossyColor::Xyb, w, h);
+            assert!(
+                (ba_qybr - ba_xyb).abs() > 1.0,
+                "expected distinct BA Max calibration: qybr={ba_qybr}, xyb={ba_xyb}"
+            );
+        }
     }
 }

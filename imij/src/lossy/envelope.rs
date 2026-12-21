@@ -6,44 +6,31 @@
 use super::*;
 
 /// Base matrix ids of the Lossy 0.4 dequantization (feature
-/// `dequant_presets`: 3, 4 and 5; `explicit_tables`: 63). Lab builds add
-/// the tablemath study's probes 6-9, presets that did not qualify and are
-/// never written unless an encoder asks for them; lab readers keep the
-/// study's files reproducible.
+/// `dequant_presets`: 3, 4, 5 and 6; `explicit_tables`: 63). Lab builds add
+/// the rejected tablemath study's probes at 7-10 (shifted from 6-9 when
+/// chroma-capped preset 6 was promoted pre-freeze; historical 2026-10-10
+/// study artifacts require a pre-promotion commit to replay).
 #[cfg(feature = "lab")]
-pub(crate) const MATRIX_PRESETS: core::ops::RangeInclusive<u8> = 3..=9;
+pub(crate) const MATRIX_PRESETS: core::ops::RangeInclusive<u8> = 3..=10;
 /// Base matrix ids of the Lossy 0.4 dequantization (feature
-/// `dequant_presets`: 3, 4 and 5; `explicit_tables`: 63).
+/// `dequant_presets`: 3, 4, 5 and 6; `explicit_tables`: 63).
 #[cfg(not(feature = "lab"))]
-pub(crate) const MATRIX_PRESETS: core::ops::RangeInclusive<u8> = 3..=5;
+pub(crate) const MATRIX_PRESETS: core::ops::RangeInclusive<u8> = 3..=6;
 pub(crate) const MATRIX_EXPLICIT: u8 = 63;
 /// Highest preset id ([`MATRIX_PRESETS`]' end).
 #[cfg(feature = "lab")]
 #[cfg(feature = "encode")]
-pub(crate) const MATRIX_LAST_PRESET: u8 = 9;
+pub(crate) const MATRIX_LAST_PRESET: u8 = 10;
 /// Highest preset id ([`MATRIX_PRESETS`]' end).
 #[cfg(not(feature = "lab"))]
 #[cfg(feature = "encode")]
-pub(crate) const MATRIX_LAST_PRESET: u8 = 5;
+pub(crate) const MATRIX_LAST_PRESET: u8 = 6;
 
-#[cfg(feature = "encode")]
-fn floats(out: &mut Vec<u8>, values: &[f32]) {
-    for v in values {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-}
 pub(super) fn defaults(color: LossyColor, kind: InputKind) -> [f32; 3] {
-    if kind == InputKind::U16 && color == LossyColor::YCoCg {
-        [1.0 / 257.0; 3]
-    } else {
-        color.default_scales()
-    }
+    color.default_scales_for(kind)
 }
 pub(super) fn default_matrix(color: LossyColor) -> u8 {
-    if color == LossyColor::Xyb { 2 } else { 0 }
-}
-fn read_f32(r: &mut impl crate::parse::payload::HeadInput) -> Result<f32, Error> {
-    Ok(f32::from_le_bytes(r.bytes(4)?.try_into().unwrap()))
+    color.default_wire_matrix()
 }
 
 /// The head's parameters.
@@ -150,36 +137,4 @@ pub(super) fn read_explicit(p: &mut ByteReader<'_>) -> Result<[[f32; 64]; 3], Er
         t[c] = t[c - 1];
     }
     Ok(t)
-}
-
-/// Signalled color transform (Lossy 0.4, head record 17): the transform id,
-/// then an explicit 3x4 f32 decode matrix for id 63.
-#[cfg(feature = "encode")]
-pub(super) fn write_transform(out: &mut Vec<u8>, t: ColorTransform) {
-    out.push(t.id());
-    if let ColorTransform::Explicit(m) = t {
-        floats(out, &m.iter().flatten().copied().collect::<Vec<_>>());
-    }
-}
-
-pub(super) fn read_transform(r: &mut ByteReader<'_>) -> Result<ColorTransform, Error> {
-    Ok(match r.u8()? {
-        1 => ColorTransform::Identity,
-        2 => ColorTransform::Bt601,
-        3 => ColorTransform::Bt709,
-        4 => ColorTransform::YCoCg,
-        63 => {
-            let mut m = [[0.0f32; 4]; 3];
-            for row in &mut m {
-                for v in row {
-                    *v = read_f32(r)?;
-                }
-            }
-            if !ColorTransform::explicit_valid(&m) {
-                return Err(Error::Corrupt("color transform value"));
-            }
-            ColorTransform::Explicit(m)
-        }
-        _ => return Err(Error::Unsupported("unknown color transform")),
-    })
 }

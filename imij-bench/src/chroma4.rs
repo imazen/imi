@@ -434,7 +434,7 @@ pub fn decode(file: &[u8]) -> Result<Vec<u8>, String> {
     let quality = f32::from_bits(read(16));
     let color = match file[20] {
         0 => LossyColor::Xyb,
-        1 => LossyColor::YCoCg,
+        1 => LossyColor::QYbr,
         _ => return Err("color".into()),
     };
     if w == 0

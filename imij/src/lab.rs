@@ -961,12 +961,8 @@ pub fn lossy_quantized(
 /// The stages that would recompute or edit coefficients must be off in
 /// `cfg` (AQ, subblock layouts, the trellis, RDOQ, LF prediction, exact
 /// blocks, superblocks, a decoder-memory plan) — checked, returning
-/// `Unsupported`. The color transform and quantization the decoder applies
-/// come from `cfg` as in a pixel encode: for imported JPEG coefficients the
-/// settings are `quality` 50 (scale 1), `channel_mul` `[1, 1, 1]`, the lab
-/// `dc_step` `[64, 64]` (unit DC steps), `lab.explicit_matrix` the JPEG
-/// tables, `lab.color_transform` the centered YCbCr matrix, YCoCg (the
-/// hook's fixed color) and `entropy`/`effort` the coders to measure.
+/// `Unsupported`. The color space and quantization the decoder applies
+/// come from `cfg` as in a pixel encode.
 /// [`lossy_quantized`] reads the coefficients back for the round-trip
 /// oracle.
 pub fn encode_lossy_quantized(
@@ -978,12 +974,6 @@ pub fn encode_lossy_quantized(
     let cfg = lossy_of(cfg)?;
     let file = crate::lossy::encode_lossy_coefs(info, meta, &cfg, q)?;
     crate::checksum::finish_file(file, cfg.checksum.then_some(cfg.hash))
-}
-
-/// LAB: apply the record-17 explicit matrix with unit channel scales and the
-/// normative output clamp and nearest-even rounding. One pixel, no row layout.
-pub fn linear_rgb(matrix: &[[f32; 4]; 3], values: [f32; 3]) -> [u8; 3] {
-    crate::lossy::linear_rgb_lab(matrix, values)
 }
 
 /// LAB (coefgap study, 2026-10-09): run-level decodes do the extra work of

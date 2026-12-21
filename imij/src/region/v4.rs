@@ -151,6 +151,7 @@ pub(super) struct Reader<R: ReadAt> {
     request: V4Resume,
     pub(super) limits: Limits,
     pub(super) verify_scoped_pixels: bool,
+    pub(super) verify_bitmap_checksum: bool,
 }
 fn policy(limits: Limits) -> DecodePolicy {
     DecodePolicy::default()
@@ -204,8 +205,41 @@ impl<R: ReadAt> Reader<R> {
             request: session.v4_resume(),
             limits,
             verify_scoped_pixels: true,
+            verify_bitmap_checksum: true,
         })
     }
+    pub(crate) fn region_decoded_bytes(&self, rect: Rect) -> Result<u64, Error> {
+        let info = &self.file.header().info;
+        if rect.width() == 0
+            || rect.height() == 0
+            || rect
+                .x()
+                .checked_add(rect.width())
+                .is_none_or(|v| v > info.width)
+            || rect
+                .y()
+                .checked_add(rect.height())
+                .is_none_or(|v| v > info.height)
+        {
+            return Err(Error::InvalidInput("region outside the image"));
+        }
+        let first = self.file.group_rect(0)?;
+        let (gx, gy) = self.file.layout().group_grid();
+        let g0 = rect.x() / first.width();
+        let g1 = (rect.x() + rect.width()).div_ceil(first.width()).min(gx);
+        let s0 = rect.y() / first.height();
+        let s1 = (rect.y() + rect.height()).div_ceil(first.height()).min(gy);
+        let x0 = u64::from(g0) * u64::from(first.width());
+        let x1 = (u64::from(g1) * u64::from(first.width())).min(u64::from(info.width));
+        let y0 = u64::from(s0) * u64::from(first.height());
+        let y1 = (u64::from(s1) * u64::from(first.height())).min(u64::from(info.height));
+        let bpp = info.bytes_per_pixel() as u64;
+        (x1 - x0)
+            .checked_mul(y1 - y0)
+            .and_then(|px| px.checked_mul(bpp))
+            .ok_or(Error::TooLarge)
+    }
+
     fn selection<C: Fn() -> bool + Sync>(
         &self,
         rect: Rect,
@@ -308,7 +342,10 @@ impl<R: ReadAt> Reader<R> {
         pulse: Option<&dyn how_far::Pulse>,
     ) -> Result<(), Error> {
         let verify = self.verify_scoped_pixels;
-        let policy = policy(self.limits).with_scoped_pixel_checks(verify, verify);
+        let verify_bitmap = self.verify_bitmap_checksum;
+        let policy = policy(self.limits)
+            .with_bitmap_checks(verify_bitmap)
+            .with_scoped_pixel_checks(verify, verify);
         let session = self
             .request
             .request(policy, || pulse.is_some_and(|p| p.check().is_err()));

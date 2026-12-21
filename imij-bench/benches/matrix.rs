@@ -66,8 +66,11 @@ impl Default for Profile {
 
 impl Profile {
     fn validate(&self) -> Result<()> {
+        if self.color == "ycocg" {
+            return Err("color ycocg is retired".into());
+        }
         if !["lossless", "runlevel", "packed", "split", "huffman"].contains(&self.mode.as_str())
-            || !["xyb", "ycocg"].contains(&self.color.as_str())
+            || !["xyb", "qybr"].contains(&self.color.as_str())
             || !self.quality.is_finite()
             || !(0.0..=116.0).contains(&self.quality)
             || self.encode_threads == 0
@@ -116,7 +119,7 @@ impl Profile {
                 cfg = cfg.with_threads(self.encode_threads);
                 cfg = cfg.with_effort(self.effort);
                 cfg = cfg.tune_lossless(|t| {
-                    t.stripe_rows = self.stripe_rows;
+                    t.set_stripe_rows(self.stripe_rows);
                 });
                 cfg = cfg.with_column_groups(self.group_cols);
                 cfg = cfg.with_decoder_memory_limit(memory_limit);
@@ -130,30 +133,35 @@ impl Profile {
             let mut cfg = imij::ImiEncoderConfig::lossy(self.quality)
                 .with_threads(self.encode_threads)
                 .with_effort(self.effort);
-            cfg = cfg.tune_lossy(|t| { t.color = if self.color == "xyb" {
-                LossyColor::Xyb
-            } else {
-                LossyColor::YCoCg
-            }; });
-            cfg = cfg.tune_lossy(|t| { t.entropy = match self.mode.as_str() {
-                "runlevel" => LossyEntropy::RunLevel,
-                "packed" => panic!("mode {}: packed is retired", self.mode),
-                "split" => panic!("mode {}: split is retired", self.mode),
-                "huffman" => LossyEntropy::SplitHuf,
-                _ => unreachable!(),
-            }; });
             cfg = cfg.tune_lossy(|t| {
-                t.aq_gamma = self.aq_gamma;
+                t.set_color(match self.color.as_str() {
+                    "xyb" => LossyColor::Xyb,
+                    "qybr" => LossyColor::QYbr,
+                    "ycocg" => panic!("color ycocg is retired"),
+                    other => panic!("unknown color {other}"),
+                });
+            });
+            cfg = cfg.tune_lossy(|t| {
+                t.set_entropy(match self.mode.as_str() {
+                    "runlevel" => LossyEntropy::RunLevel,
+                    "packed" => panic!("mode {}: packed is retired", self.mode),
+                    "split" => panic!("mode {}: split is retired", self.mode),
+                    "huffman" => LossyEntropy::SplitHuf,
+                    _ => unreachable!(),
+                });
+            });
+            cfg = cfg.tune_lossy(|t| {
+                t.set_aq_gamma(self.aq_gamma);
             });
             #[cfg(feature = "lab")]
             {
                 cfg = cfg.tune_lossy(|t| {
-                    t.lab.rdoq_lambda = self.rdoq_lambda;
+                    t.lab_mut().rdoq_lambda = self.rdoq_lambda;
                 });
             }
             if let Some(rows) = self.stripe_rows {
                 cfg = cfg.tune_lossy(|t| {
-                    t.stripe_block_rows = rows / 8;
+                    t.set_stripe_block_rows(rows / 8);
                 });
             }
             cfg = cfg.with_column_groups(self.group_cols);

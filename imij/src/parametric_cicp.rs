@@ -333,6 +333,16 @@ impl CustomPrimaries {
     pub const fn white_point(self) -> Chromaticity {
         self.white
     }
+
+    /// CIE luminance row `[w_r, w_g, w_b]` of the RGB-to-XYZ matrix for these
+    /// validated primaries and white point.
+    #[inline]
+    pub(crate) const fn luminance_weights(self) -> [f64; 3] {
+        match rgb_to_xyz_from_xy(self.r.xy(), self.g.xy(), self.b.xy(), self.white.xy()) {
+            Some(m) => m[1],
+            None => unreachable!(),
+        }
+    }
 }
 
 /// Validated pure decoding (EOTF) gamma exponent (`L = v^gamma`, `0.0 < gamma <= 100.0`).

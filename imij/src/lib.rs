@@ -1,7 +1,7 @@
 //! imij — fast lossless, lossy, planar, and scientific image format (IMI V4).
 //!
 //! Design goals: multi-GB/s SIMD decode across x86-64, aarch64, and wasm32,
-//! competitive lossy XYB/YCoCg and lossless rANS/Zstd/Fast-LZ compression,
+//! competitive lossy XYB/QYbr and lossless rANS/Zstd/Fast-LZ compression,
 //! 8/16/32/64-bit integer and f16/f32/f64 samples (`extended` feature for
 //! signed and 32-/64-bit), authoritative CICP + parametric color signaling,
 //! planar YCbCr/multispectral images, and seekable gigapixel pyramids. See `SPEC.md` and `SPEC_V4.md`.
@@ -294,7 +294,6 @@ pub use frames::{
     decode_indexed_nested, decode_indexed_nested_with_icc, decode_indexed_nested_with_metadata,
     probe_indexed_nested, probe_indexed_nested_summary,
 };
-pub use lossy::ColorTransform;
 #[cfg(feature = "lab")]
 #[doc(hidden)]
 pub use lossy::LossyAqField;
@@ -315,7 +314,7 @@ pub use lossy::chroma_lab;
 pub use lossy::lab_base_tables;
 pub use lossy::{
     ButteraugliNorm, ChannelSampling, LossyChannelLayout, LossyColor, LossyEntropy, LossyQuality,
-    LossyTransform,
+    LossyTransform, QYbrParams,
 };
 pub use metadata::compress_metadata;
 pub use parse::header::{

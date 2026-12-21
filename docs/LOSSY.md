@@ -74,8 +74,14 @@ test images (73 sources, 789 renditions):
   (benchmarks/quality_scale_2026-10-07/effort_validate.md).
 
 The enum is `#[non_exhaustive]`, so zensim-next and a 0–100 scale whose 100 is
-lossless can be added as new variants without changing these. Tables, method
-and full bands: benchmarks/quality_scale_2026-10-07.
+lossless can be added as new variants without changing these. Dedicated `QYbr`
+(matrix 6) tables (`SSIM2_QYBR`, `BUTTERAUGLI_MAX_QYBR`, `BUTTERAUGLI_P3_QYBR`,
+`JPEG_QUALITY_QYBR`, `JXL_DISTANCE_QYBR`) were calibrated on
+`imazen-26@fd457cfb` (`cleanpicker-ladder11@2026-08-23`, 384 TRAIN → 192
+VALIDATE renditions), achieving `QYbr` VALIDATE MAE of `2.084` SSIMULACRA2 (vs
+XYB `3.724`), `0.063` Butteraugli max (vs XYB `0.091`), `0.032` Butteraugli p3
+(vs XYB `0.056`), `0.044` JXL distance, and `1.005` JPEG quality. Legacy XYB
+tables and bands: `benchmarks/quality_scale_2026-10-07`.
 
 ## Why JPEG decodes slowly, and what to do instead
 
@@ -90,7 +96,7 @@ carry: quantized transform coefficients instead of prediction residuals.
 
 ```
 RGB / gray samples (8-16 bit, or HDR transfer-encoded)
-  -> color transform        XYB (default)  |  YCoCg (float form)
+  -> color transform        XYB (default)  |  QYbr (quadratic CL opponent)
   -> 8x8 block transform    float DCT, exactly specified operation order
   -> quantization           per-channel, per-coefficient f32 steps
   -> DC plane               coded with the existing lossless codec (MED/gradient predictors)
@@ -133,33 +139,60 @@ These are Callgrind instruction counts for a planar color-and-pack probe
 with magemath 0.1.0 and magetypes 0.9.33. Full-codec timing and rate–distortion
 remain unmeasured. The probe and logs are in `~/tmp/imi-bounded-landing.iBv0f1/`.
 
-#### V4 sRGB XYB power reconstruction (`u8_dsqrt_d4` and `u16_dsqrt_d6`)
+#### V4 table-free sRGB XYB (`SrgbPower`) and `QYbr` (`coding = 2`)
 
-Reserved quantizer presence bit 5 (`1 << 5`) selects a table-free, non-FMA
-IEEE binary32 power transfer in `t = sqrt(sqrt(a))` paired with the factored
-XYB inverse for freshly encoded full-precision sRGB (`Cicp::SRGB`) XYB U8 and
-U16 outputs, including the bounded V4 writer. Previously encoded V4 files and
-V2/V3 migrations leave bit 5 clear and retain their established reconstruction
-and pixel checksums. The
-[wire specification](spec/settings.md#srgb-xyb-power-reconstruction) defines the
-exact non-FMA operation order, constants, rounding, and checksum semantics.
-
-- **U8 (`u8_dsqrt_d4`):** degree-4 Estrin polynomial in `t = sqrt(sqrt(a))`,
-  pre-scaled by 255 with `c0 = -16.476618` (`0xc183d01d`). Requires 0 bytes of
-  table memory, achieves maximum continuous error `0.00886` U8 codes against
-  exact IEC sRGB, `0 / 109,051,905` quantized U8 monotonicity reversals across
-  binary32 `[0, 1]`, and `0 / 256` sRGB8 roundtrip misses.
-- **U16 (`u16_dsqrt_d6`):** fused single-pass XYB to RGB16 with a degree-6
-  Estrin polynomial in `t = sqrt(sqrt(a))`, pre-scaled by 65535. Eliminates the
-  22.5 KiB `transfer::table()` allocation and intermediate linear RGB pass,
-  achieves maximum continuous error `0.10433` U16 codes, and `0 / 65,536`
-  sRGB16 roundtrip misses.
-- **Cross-ISA determinism:** Because every arithmetic step is explicit non-FMA
-  IEEE binary32 (`mul` then `add`, IEEE `sqrt`, nearest-even rounding), x86-64
-  AVX-512 VBMI (32 px/iter U8, 16 px/iter U16), x86-64 AVX2 (8 px/iter),
-  AArch64 NEON (8 px/iter), Wasm SIMD128 (8 px/iter with `1.5 * 2^23`
-  magic-adder RNE and bit-exact relaxed `min`/`max`/`laneselect`), and scalar
-  produce bit-identical RGB8 and RGB16 pixels.
+- **Unconditional `SrgbPower` (`u8_dsqrt_d4` / `u16_dsqrt_d6`):**
+  table-free non-FMA IEEE binary32 power transfer in `t = sqrt(sqrt(a))` paired
+  with the factored XYB inverse is the sole normative inverse for unsigned
+  integer XYB (`U8`, `U16`, `U32`, full and custom 1–32-bit significant bits,
+  including inter frames, sequences, and `PlaneSet` tiles) with full-range RGB
+  sRGB transfer (`transfer_characteristics == 13`, `matrix_coefficients == 0`,
+  `full_range == 1`, any primaries including sRGB/BT.709, Display P3, BT.2020,
+  Unspecified, or `ParametricCicp` custom primaries with no custom gamma). Non-sRGB
+  XYB transfers support BT.709 (`tc = 1/6/14/15`), Gamma 2.2 (`4`), Gamma 2.8
+  (`5`), Linear (`8`, 0 B table), PQ (`16`), HLG (`18`), and
+  `ParametricCicp::Gamma` (`2`) across U8, U16, U32, custom sig-bits, and
+  `PlaneSet`. Integer XYB requires a known CICP transfer (unknown-transfer
+  integers default to `QYbr` under `Auto`, and explicit `Xyb` returns
+  `Unsupported`); the legacy 6.6 KiB `SRGB8_LOG` table, lossy `YCoCg`,
+  `ColorTransform` (record 17), and research candidate `SqXyb` were retired
+  pre-freeze.
+  - **U8 (`u8_dsqrt_d4`):** degree-4 Estrin polynomial pre-scaled by 255
+    (`c0 = -16.476618`, `0xc183d01d`), 0 B table, `0.00886` max continuous code
+    error, `0 / 109,051,905` U8 monotonicity reversals, `0 / 256` sRGB8 RT misses.
+  - **U16 / U32 / custom bits (`u16_dsqrt_d6`):** degree-6 Estrin polynomial
+    pre-scaled by 65535, eliminates the 22.5 KiB `transfer::table()` allocation
+    and intermediate linear pass, `0.10433` max continuous error, `0 / 65,536`
+    sRGB16 RT misses. Measured +51% AVX-512, +19% AVX2, +7% Apple M6 NEON,
+    +23% V8 WASM128 vs U16 table.
+- **`QYbr` (`coding = 2`, optional quantizer bit 5 `QYbrParams`):** quadratic
+  constant-luminance opponent color space (`15` non-FMA binary32
+  multiplies/adds per pixel plus 3 plane-unscale multiplies, zero `sqrt`, zero
+  division, zero LUT), the default color space for `DecodeSpeed::Fastest` on
+  unsigned integers and for `Auto` on unknown-transfer integers (float
+  `Fastest` falls back to `Xyb`). Default sRGB/BT.709 parameters take 0
+  wire bytes; non-default CICP or `ParametricCicp` parameters (Display P3,
+  BT.2020, BT.601, BT.2100 HLG/PQ, Linear, Gamma 2.8, and analytical 27-point
+  least-squares fit for custom `ParametricCicp` primaries/gamma) serialize 5
+  validated LE `f32` values (20 bytes) under quantizer bit 5. Combinatorial
+  across U8, U16, U32, custom significant bits (SIMD `row_range`),
+  Gray/GrayAlpha/RGB/RGBA, whole-image, bounded streaming (including bounded
+  AQ), inter keep-blocks across all channel layouts, region decode,
+  multi-threaded decode, effort-9/10 trellis, and `PlaneSet`. On the matched-`1.889 bpp`
+  2.79 MP photo benchmark (`qybr-data.json`), `QYbr` reaches 590 Mpx/s U8 1T
+  (1,122 Mpx/s 2T) on Zen 4 AVX-512, 535 Mpx/s 1T on Apple M6 NEON, and
+  260.9 Mpx/s 1T on V8 Wasm128-relaxed (+31% / +45% / +68% vs XYB `SrgbPower`),
+  with U16 PQ at 571 Mpx/s AVX-512 / 202.8 Mpx/s WASM, 12-bit at 483 Mpx/s
+  AVX-512 / 100.0 Mpx/s WASM (`prod_speed.u16_u12_arms`), and SIMD encode at
+  91.0 Mpx/s U8 / 76.7 Mpx/s U16.
+- **Cross-ISA determinism:** Both `SrgbPower` and `QYbr` use explicit non-FMA
+  IEEE binary32 arithmetic and produce bit-identical reconstructed pixels
+  across x86-64 AVX-512 VBMI, x86-64 AVX2, AArch64 NEON, Wasm SIMD128 (strict
+  and bit-exact relaxed), and scalar (`0 / 18` mismatches across the 18
+  benchmark fixtures, plus forced-tier conformance unit tests in
+  `imij/src/lossy/qybr.rs` and `imij/src/lossy/xyb_power.rs`). See the
+  [wire specification](spec/settings.md#srgb-xyb-power-reconstruction) and
+  [normative bundle](spec/bundle.md).
 
 ### Transform (originally proposed: lifting integer DCT; replaced by float, see Measured)
 
@@ -593,9 +626,9 @@ neighbors), one lossless stripe per lossy stripe.
 
 ## Dequantization (Lossy 0.4)
 
-The one format bump for dequantization parameters (SPEC 2.8: matrix ids 3, 4
-and 5 under the `dequant_presets` feature, id 63 under `explicit_tables`,
-record 17 under `color_transform`; record 15 / `recon_bias` was retired
+The one format bump for dequantization parameters (SPEC 2.8: matrix ids 3, 4,
+5 and 6 under the `dequant_presets` feature, id 63 under `explicit_tables`;
+record 15 / `recon_bias` and record 17 / `color_transform` were retired
 pre-freeze). A file
 that uses any of it declares the matching feature, so a decoder without it
 rejects the file at the header with `Unsupported`.
@@ -615,8 +648,12 @@ rejects the file at the header with `Unsupported`.
   setting negative; it misses the pre-written -1.0% bar, and the maintainer
   chose to ship it; `benchmarks/ycocgq_2026-10-09`). At quality 1.52 and
   below its chroma steps exceed the 65536 step bound, so the encoder writes
-  Annex K there. XYB keeps matrix 2. Lab builds also carry study probes
-  6-9, matrix-5 variants the tablemath study measured and rejected; a
+  Annex K there. Id 6 is matrix 5 with chroma base entries (`c > 0`) capped
+  at 7.0 before multiplying by 8.6983005 (SPEC 2.8.2): it removes jpegli's
+  4:2:0 bottom-right chroma cliffs (`63..115`) and brings `By` AC steps in
+  line with `Rg`, staying inside the 65536 bound down to q1, and ships as
+  the `QYbr` default. XYB keeps matrix 2. Lab builds also carry study probes
+  7-10, matrix-5 variants the tablemath study measured and rejected; a
   default build rejects those ids as unknown. The table math, the measured
   TRAIN statistics and the ranked follow-up proposals are
   [QUANT_TABLES.md](archive/QUANT_TABLES.md).

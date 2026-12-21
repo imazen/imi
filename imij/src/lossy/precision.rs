@@ -1,7 +1,7 @@
 //! Explicit source code ranges. These are independent of transformed channel
 //! scales and of the signed coefficient width. Full-storage inputs keep their
 //! existing kernels; custom ranges share this path across all bit counts.
-use super::{LossyColor, color, color_index, transfer};
+use super::{LossyColor, color, color_index, qybr, transfer, xyb_power};
 #[cfg(feature = "encode")]
 use crate::Error;
 use crate::{ImageInfo, SampleType};
@@ -75,9 +75,7 @@ impl Input {
     // Validate without materializing a code-value table. Bounded preparation
     // shares this check with the actual conversion startup.
     pub(super) fn validate(info: &ImageInfo, color: LossyColor) -> Result<(), Error> {
-        if color == LossyColor::Xyb
-            && transfer::Transfer::from_cicp(info.cicp.transfer_characteristics).is_none()
-        {
+        if color == LossyColor::Xyb && transfer::Transfer::from_info(info).is_none() {
             return Err(Error::Unsupported(if info.sample == SampleType::U32 {
                 "unknown transfer for U32 XYB"
             } else {
@@ -87,7 +85,16 @@ impl Input {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn new(info: &ImageInfo, color: LossyColor) -> Result<Self, Error> {
+        Self::new_checked(info, color, || Ok(()))
+    }
+
+    pub(super) fn new_checked(
+        info: &ImageInfo,
+        color: LossyColor,
+        mut check: impl FnMut() -> Result<(), Error>,
+    ) -> Result<Self, Error> {
         Self::validate(info, color)?;
         let indices = color_index(info.channels);
         let bits = indices.map(|c| info.channel_bits(c).unwrap());
@@ -102,7 +109,7 @@ impl Input {
         if info.sample == SampleType::U32 {
             let transfer = if color == LossyColor::Xyb {
                 Some(
-                    transfer::Transfer::from_cicp(info.cicp.transfer_characteristics)
+                    transfer::Transfer::from_info(info)
                         .ok_or(Error::Unsupported("unknown transfer for U32 XYB"))?,
                 )
             } else {
@@ -112,16 +119,23 @@ impl Input {
             return Ok(result);
         }
         if color == LossyColor::Xyb {
-            let t = transfer::Transfer::from_cicp(info.cicp.transfer_characteristics).ok_or(
-                Error::Unsupported("unknown transfer for significant-bit XYB"),
-            )?;
+            let t = transfer::Transfer::from_info(info).ok_or(Error::Unsupported(
+                "unknown transfer for significant-bit XYB",
+            ))?;
             for c in 0..3 {
                 if let Some(previous) = (0..c).find(|&p| bits[p] == bits[c]) {
                     result.table_index[c] = result.table_index[previous];
                 } else {
-                    result.table[c] = (0..=max[c])
-                        .map(|v| t.decode(v as f64 / max[c] as f64) as f32)
-                        .collect();
+                    let len = (max[c] as usize).checked_add(1).ok_or(Error::TooLarge)?;
+                    let mut tbl = Vec::new();
+                    tbl.try_reserve_exact(len).map_err(|_| Error::TooLarge)?;
+                    for v in 0..=max[c] {
+                        if (v & 4095) == 0 {
+                            check()?;
+                        }
+                        tbl.push(t.decode(v as f64 / max[c] as f64) as f32);
+                    }
+                    result.table[c] = tbl;
                 }
             }
         }
@@ -147,32 +161,47 @@ impl Input {
 
 /// Requantize directly from the reconstructed float to each source code grid.
 /// No intermediate rounded 8/16-bit RGB value is introduced.
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[allow(clippy::too_many_arguments)]
 pub(super) fn output_row(
     info: &ImageInfo,
     color: LossyColor,
+    qybr_params: qybr::QYbrParams,
     inv_scale: [f32; 3],
     planes: [&[f32]; 3],
     xfer: Option<&(Vec<f32>, f32)>,
     row: &mut [u8],
     n: usize,
 ) {
+    let srgb_power = xyb_power::supports(info, color);
+    let linear_int = color == LossyColor::Xyb
+        && !srgb_power
+        && info.cicp.transfer_characteristics == 8
+        && info
+            .parametric_cicp()
+            .is_none_or(|p| p.custom_gamma().is_none());
     if info.sample == SampleType::U32 {
         let max = color_index(info.channels)
             .map(|c| crate::mask_of(info.channel_bits(c).unwrap() as u32));
         for x in 0..n {
             let v = planes.map(|p| p[x]);
-            let rgb = if color == LossyColor::Xyb {
-                color::inverse_xyb_linear(inv_scale, v)
+            let units: [f64; 3] = if srgb_power {
+                xyb_power::srgb_power_d6_px(inv_scale, v).map(|c| f64::from(c) / 65535.0)
+            } else if linear_int {
+                xyb_power::linear_px(inv_scale, v).map(f64::from)
             } else {
-                color::inverse_ycocg(inv_scale, v)
+                let rgb = match color {
+                    LossyColor::Xyb => color::inverse_xyb_linear(inv_scale, v),
+                    LossyColor::QYbr => qybr::inverse_px(qybr_params, 255.0, inv_scale, v),
+                };
+                if let Some((table, lmax)) = xfer {
+                    rgb.map(|r| f64::from(transfer::unrounded_code(table, *lmax, r)) / 65535.0)
+                } else {
+                    rgb.map(|r| f64::from(r) / 255.0)
+                }
             };
             for c in 0..3 {
-                let unit = if let Some((table, lmax)) = xfer {
-                    f64::from(transfer::unrounded_code(table, *lmax, rgb[c])) / 65535.0
-                } else {
-                    f64::from(rgb[c]) / 255.0
-                };
-                let code = unit_to_u32(unit, max[c]);
+                let code = unit_to_u32(units[c], max[c]);
                 row[(x * 3 + c) * 4..][..4].copy_from_slice(&code.to_ne_bytes());
             }
         }
@@ -181,19 +210,30 @@ pub(super) fn output_row(
     let max = color_index(info.channels)
         .map(|c| crate::mask_of(info.channel_bits(c).unwrap() as u32) as f32);
     let full = crate::mask_of(info.sample.depth()) as f32;
+    let scale = max.map(|m| m / full);
+    let d6_scale = max.map(|m| m / 65535.0);
     let bps = info.sample.bytes();
     for x in 0..n {
         let v = planes.map(|p| p[x]);
-        let rgb = if color == LossyColor::Xyb {
-            color::inverse_xyb_linear(inv_scale, v)
+        let rgb = if srgb_power {
+            xyb_power::srgb_power_d6_px(inv_scale, v)
+        } else if linear_int {
+            xyb_power::linear_px(inv_scale, v)
         } else {
-            color::inverse_ycocg(inv_scale, v)
+            match color {
+                LossyColor::Xyb => color::inverse_xyb_linear(inv_scale, v),
+                LossyColor::QYbr => qybr::inverse_px(qybr_params, full, inv_scale, v),
+            }
         };
         for c in 0..3 {
-            let code = if let Some((table, lmax)) = xfer {
+            let code = if linear_int {
+                color::rne_pos((rgb[c] * max[c]).max(0.0).min(max[c])) as u16
+            } else if srgb_power {
+                color::rne_pos((rgb[c] * d6_scale[c]).max(0.0).min(max[c])) as u16
+            } else if let Some((table, lmax)) = xfer {
                 transfer::encode_code(table, *lmax, rgb[c], max[c])
             } else {
-                color::rne_pos((rgb[c] * (max[c] / full)).max(0.0).min(max[c])) as u16
+                color::rne_pos((rgb[c] * scale[c]).max(0.0).min(max[c])) as u16
             };
             let offset = (x * 3 + c) * bps;
             if bps == 1 {
@@ -277,11 +317,11 @@ mod tests {
                 .unwrap();
             for cicp in [Cicp::SRGB, Cicp::BT2100_PQ, Cicp::BT2100_HLG] {
                 info.cicp = cicp;
-                for color in [LossyColor::YCoCg, LossyColor::Xyb] {
+                for color in [LossyColor::QYbr, LossyColor::Xyb] {
                     let input = Input::new(&info, color).unwrap();
                     assert!(input.table.iter().all(|table| table.capacity() == 0));
                     let max = [crate::mask_of(bits as u32), u32::MAX, 1];
-                    let end = if color == LossyColor::YCoCg {
+                    let end = if color == LossyColor::QYbr {
                         255.0
                     } else {
                         transfer::Transfer::from_cicp(cicp.transfer_characteristics)
@@ -307,12 +347,13 @@ mod tests {
         let info = ImageInfo::new(4, 1, Channels::Rgb, SampleType::U32)
             .with_significant_bits(&[17, 24, 32])
             .unwrap();
-        let y = [0.0, 255.0, 255.0 * 0.25, -1.0];
+        let y = [0.0, 255.0, 127.5, -1.0];
         let zero = [0.0; 4];
         let mut bytes = [0; 48];
         output_row(
             &info,
-            LossyColor::YCoCg,
+            LossyColor::QYbr,
+            qybr::QYbrParams::SRGB,
             [1.0; 3],
             [&y, &zero, &zero],
             None,
@@ -327,7 +368,9 @@ mod tests {
             .collect();
         assert_eq!(&values[..3], &[0, 0, 0]);
         assert_eq!(&values[3..6], &[131071, 16777215, u32::MAX]);
-        assert_eq!(&values[6..9], &[32768, 4194304, 1073741824]);
+        assert!(values[6] > 0 && values[6] < 131071);
+        assert!(values[7] > 0 && values[7] < 16777215);
+        assert!(values[8] > 0 && values[8] < u32::MAX);
         assert_eq!(&values[9..], &[0, 0, 0]);
         assert_ne!(
             values[8] % 65537,
@@ -362,14 +405,11 @@ mod tests {
                         transfer::Transfer::Srgb => Cicp::SRGB,
                         transfer::Transfer::Pq => Cicp::BT2100_PQ,
                         transfer::Transfer::Hlg => Cicp::BT2100_HLG,
+                        _ => unreachable!(),
                     };
                     let table = (t.table(), t.linear_max_f32());
-                    for color in [LossyColor::Xyb, LossyColor::YCoCg] {
-                        let inv = if color == LossyColor::YCoCg && sample == SampleType::U16 {
-                            [257.0; 3]
-                        } else {
-                            color.default_scales().map(|v| 1.0 / v)
-                        };
+                    for color in [LossyColor::Xyb, LossyColor::QYbr] {
+                        let inv = color.default_scales().map(|v| 1.0 / v);
                         for n in 1..=23 {
                             let mut expected = vec![0; n * 3 * sample.bytes()];
                             let mut actual = expected.clone();
@@ -377,13 +417,41 @@ mod tests {
                             output_row(
                                 &info,
                                 color,
+                                qybr::QYbrParams::SRGB,
                                 inv,
                                 p,
-                                (color == LossyColor::Xyb).then_some(&table),
+                                (color == LossyColor::Xyb && t != transfer::Transfer::Srgb)
+                                    .then_some(&table),
                                 &mut expected,
                                 n,
                             );
-                            if color == LossyColor::Xyb {
+                            if color == LossyColor::QYbr {
+                                qybr::row_range(
+                                    true,
+                                    qybr::QYbrParams::SRGB,
+                                    p[0],
+                                    p[1],
+                                    p[2],
+                                    inv,
+                                    ranges,
+                                    full,
+                                    sample.bytes(),
+                                    &mut actual,
+                                    n,
+                                );
+                            } else if t == transfer::Transfer::Srgb {
+                                xyb_power::row_range_srgb_power(
+                                    true,
+                                    p[0],
+                                    p[1],
+                                    p[2],
+                                    inv,
+                                    ranges,
+                                    sample.bytes(),
+                                    &mut actual,
+                                    n,
+                                );
+                            } else {
                                 let mut lin = vec![0.0; n * 3];
                                 super::super::simd::xyb_row_linear(
                                     p[0], p[1], p[2], inv, &mut lin, n,
@@ -394,18 +462,6 @@ mod tests {
                                     table.1,
                                     &mut actual,
                                     ranges,
-                                    sample.bytes(),
-                                );
-                            } else {
-                                super::super::simd::ycocg_range_row(
-                                    p[0],
-                                    p[1],
-                                    p[2],
-                                    inv,
-                                    &mut actual,
-                                    n,
-                                    ranges,
-                                    full,
                                     sample.bytes(),
                                 );
                             }

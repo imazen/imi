@@ -100,7 +100,7 @@ fn trellis_files_decode_and_ignore_thread_count() {
     for channels in [Channels::Rgb, Channels::Rgba, Channels::Gray] {
         let info = ImageInfo::new(139, 25, channels, SampleType::U8);
         let px = image(&info);
-        for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+        for color in [LossyColor::Xyb, LossyColor::QYbr] {
             for group in [0, 136, 16] {
                 for q in [5.0, 20.0, 70.0, 95.0] {
                     let mut cfg = imij::ImiEncoderConfig::lossy(q)
@@ -160,20 +160,28 @@ fn every_configuration_encodes_and_the_trellis_runs_on_xyb_run_level_and_split_h
     let mut cfgs: Vec<(String, ImiEncoderConfig, Option<bool>)> = Vec::new();
     for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
         cfgs.push((
-            format!("{entropy:?}"),
+            format!("XYB {entropy:?}"),
             base.clone().tune_lossy(|t| t.set_entropy(entropy)),
+            Some(true),
+        ));
+        cfgs.push((
+            format!("QYbr {entropy:?}"),
+            base.clone().tune_lossy(|t| {
+                t.set_color(LossyColor::QYbr);
+                t.set_entropy(entropy);
+            }),
             Some(true),
         ));
     }
     // Images up to 64K pixels under a tier also code split-Huffman (the
     // split-Huffman trellis of the pass-1 coefficients) and keep the smaller
-    // file, so the tier decides;
-    // Fastest codes YCoCg. Compact on larger images: below.
+    // file, so the tier decides; Fastest defaults to QYbr (trellis-eligible).
+    // Compact and Fastest on larger images: below.
     for (speed, runs) in [
         (DecodeSpeed::Compact, None),
         (DecodeSpeed::Balanced, None),
         (DecodeSpeed::Fast, None),
-        (DecodeSpeed::Fastest, Some(false)),
+        (DecodeSpeed::Fastest, None),
     ] {
         cfgs.push((
             format!("{speed:?}"),
@@ -181,11 +189,6 @@ fn every_configuration_encodes_and_the_trellis_runs_on_xyb_run_level_and_split_h
             runs,
         ));
     }
-    cfgs.push((
-        "YCoCg".into(),
-        base.clone().tune_lossy(|t| t.set_color(LossyColor::YCoCg)),
-        Some(false),
-    ));
     // Adaptive quantization: the trellis uses each block's scaled steps.
     let mut aq = base.clone();
     aq = aq.tune_lossy(|t| {
@@ -220,15 +223,21 @@ fn every_configuration_encodes_and_the_trellis_runs_on_xyb_run_level_and_split_h
             None => {}
         }
     }
-    // Above 64K pixels Compact always codes run-level: the trellis runs.
+    // Above 64K pixels Compact always codes XYB run-level and Fastest always
+    // codes QYbr split-Huffman: the trellis runs deterministically on both.
     let big = ImageInfo::new(260, 260, Channels::Rgb, SampleType::U8);
     let big_px = image(&big);
-    let compact = base.clone().with_decode_speed(DecodeSpeed::Compact);
-    let below = imij::decode(&encode(&big_px, &big, &compact.clone().with_effort(BELOW)).unwrap())
-        .unwrap()
-        .1;
-    let (_, on) = encode_checked(&big_px, &big, &compact.with_effort(10.0), "Compact 260x260");
-    assert_ne!(on, below, "Compact 260x260: the trellis did not run");
+    for (label, speed) in [
+        ("Compact 260x260", DecodeSpeed::Compact),
+        ("Fastest 260x260", DecodeSpeed::Fastest),
+    ] {
+        let tier = base.clone().with_decode_speed(speed);
+        let below = imij::decode(&encode(&big_px, &big, &tier.clone().with_effort(BELOW)).unwrap())
+            .unwrap()
+            .1;
+        let (_, on) = encode_checked(&big_px, &big, &tier.with_effort(10.0), label);
+        assert_ne!(on, below, "{label}: the trellis did not run");
+    }
 }
 
 /// Two small objects moving one pixel a frame over a static background.
@@ -348,7 +357,7 @@ mod lab {
         for channels in [Channels::Rgb, Channels::Rgba, Channels::Gray] {
             let info = ImageInfo::new(139, 25, channels, SampleType::U8);
             let px = image(&info);
-            for color in [LossyColor::Xyb, LossyColor::YCoCg] {
+            for color in [LossyColor::Xyb, LossyColor::QYbr] {
                 for group in [0, 136, 16] {
                     for q in [5.0, 20.0, 70.0, 95.0] {
                         let mut cfg = imij::ImiEncoderConfig::lossy(q)
@@ -517,7 +526,7 @@ fn lossy_encode_bytes_identical_across_token_permutations() {
             10.0,
             LossyColor::Xyb,
         ),
-        // e9 trellis, YCoCg.
+        // e9 trellis, QYbr.
         (
             139,
             25,
@@ -525,7 +534,7 @@ fn lossy_encode_bytes_identical_across_token_permutations() {
             SampleType::U8,
             75.0,
             TRELLIS_FROM,
-            LossyColor::YCoCg,
+            LossyColor::QYbr,
         ),
         // Below trellis: FDCT/quant/recon SIMD without the trellis.
         (
@@ -535,7 +544,7 @@ fn lossy_encode_bytes_identical_across_token_permutations() {
             SampleType::U8,
             50.0,
             7.0,
-            LossyColor::YCoCg,
+            LossyColor::QYbr,
         ),
         (
             32,
