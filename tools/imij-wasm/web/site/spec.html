@@ -633,8 +633,8 @@
 <a href="#v4-floating-point-error-bounds" data-terms="" class="level-1">Floating-point error bounds</a>
 <a href="#v4-1-4-reconstructed-floating-point-guarantees" data-terms="" class="level-3">1.4 Reconstructed floating-point guarantees</a>
 <a href="#v4-numeric-setup-and-adaptive-models" data-terms="" class="level-1">Numeric setup and adaptive models</a>
-<a href="#v4-2-1-numeric-and-quick-setup" data-terms="" class="level-3">2.1 Numeric and Quick setup</a>
-<a href="#v4-2-1-1-unified-adaptive-rans-models-feature-19-adaptive-models" data-terms="adaptive_models AdaptiveModelTable" class="level-4">2.1.1 Unified Adaptive rANS Models (Feature 19: adaptive_models)</a>
+<a href="#v4-2-1-numeric-setup" data-terms="" class="level-3">2.1 Numeric setup</a>
+<a href="#v4-2-1-1-unified-adaptive-rans-models-feature-16-adaptive-models" data-terms="adaptive_models AdaptiveModelTable" class="level-4">2.1.1 Unified Adaptive rANS Models (Feature 16: adaptive_models)</a>
 <a href="#v4-kind-59-group-selector" data-terms="" class="level-5">Kind-59 group selector</a>
 <a href="#v4-adaptivemodeltable-setup-grammar" data-terms="" class="level-5">AdaptiveModelTable setup grammar</a>
 <a href="#v4-unified-exact-frequency-table-codec-freq" data-terms="" class="level-5">Unified exact frequency-table codec (freq)</a>
@@ -652,10 +652,7 @@
 <a href="#imi-2-6-near-lossless-images-feature-near-lossless" data-terms="near_lossless" class="level-3">2.6 Near-lossless images (feature near_lossless)</a>
 <a href="#imi-2-7-unit-records-v4-data-framing" data-terms="UNIT_DC UNIT_ALPHA UNIT_AC UNIT_EXACT UNIT_STRIPE" class="level-3">2.7 Unit records (V4 DATA framing)</a>
 <a href="#imi-4-reconstruction" data-terms="" class="level-2">4. Reconstruction</a>
-<a href="#imi-bilevel-quick-and-template-coding" data-terms="" class="level-1">Bilevel, Quick and template coding</a>
-<a href="#imi-2-10-bilevel-stripes-feature-bilevel" data-terms="" class="level-3">2.10 Bilevel stripes (feature bilevel)</a>
-<a href="#imi-2-13-quick-pixel-units" data-terms="Quick-pixel" class="level-3">2.13 Quick-pixel units</a>
-<a href="#imi-2-13-1-exact-bit-smart-quick-units" data-terms="" class="level-3">2.13.1 Exact bit-smart quick units</a>
+<a href="#imi-template-palette-coding" data-terms="" class="level-1">Template palette coding</a>
 <a href="#imi-2-14-template-palette-stripes-feature-template-palettes" data-terms="" class="level-3">2.14 Template palette stripes (feature template_palettes)</a>
 <a href="#v4-byte-filtered-groups" data-terms="" class="level-1">Byte-filtered groups</a>
 <a href="#v4-12-byte-filtered-groups" data-terms="" class="level-2">12. Byte-filtered groups</a>
@@ -785,8 +782,8 @@
 </thead>
 <tbody>
 <tr>
-<td>Numeric samples or Quick pixels</td>
-<td><a href="#v4-numeric-setup-and-adaptive-models">Numeric setup</a>, <a href="#imi-lossless-and-bounded-numeric-coding">lossless reconstruction</a> and <a href="#imi-bilevel-quick-and-template-coding">specialized modes</a></td>
+<td>Numeric samples</td>
+<td><a href="#v4-numeric-setup-and-adaptive-models">Numeric setup</a>, <a href="#imi-lossless-and-bounded-numeric-coding">lossless reconstruction</a> and <a href="#imi-template-palette-coding">template palette coding</a></td>
 </tr>
 <tr>
 <td>Byte-filtered samples</td>
@@ -1514,7 +1511,7 @@ chunks       ...       <span class="syn-keyword">until</span> the end of the fil
     <span class="ft-name"><code>features</code></span>
     <span class="ft-type">LEB128</span>
     <span class="ft-default">none</span>
-    <span class="ft-desc">Capability mask, bits 0..24: <a href="#imi-0-1-features">signed/wide samples, lossy, quick, adaptive_models (19), zstd_groups (20), zstd_dict (21), fast_lz (22), parametric_cicp (23), planar (24), ...</a></span>
+    <span class="ft-desc">Capability mask, bits 0..21: <a href="#imi-0-1-features">signed/wide samples, lossy, adaptive_models (16), zstd_groups (17), zstd_dict (18), fast_lz (19), parametric_cicp (20), planar (21), ...</a></span>
   </div>
   <div class="ft-row b-cod-row">
     <span class="ft-bit">0</span>
@@ -2092,102 +2089,84 @@ image        rest      the gain map image: a complete nested IMI file (any
 </tr>
 <tr>
 <td>8</td>
-<td><code>bilevel</code></td>
-<td>a lossless payload has bilevel <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripes</a></td>
-<td>lossless head <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 25 and stripe layout bytes 0x81 and 0x82 (2.10)</td>
-</tr>
-<tr>
-<td>9</td>
 <td><code>samples_32</code></td>
 <td>implied by <code>sample</code> 3-5 and 8-10; declared for an i32 <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> image (<code><a class="term" href="#v4-2-2-lossy-setup" title="2.2 Lossy setup">dc_storage</a> = 1</code>) and for frames or pages that need it</td>
 <td>32-bit sample coding: the 32-bit sample maps (2.1), <code>ctx_shift</code> (3.1/3.3), the second extra-bits pull (3.1), 32-bit arithmetic</td>
 </tr>
 <tr>
-<td>10</td>
+<td>9</td>
 <td><code>lossy</code></td>
 <td>implied by <code>coding</code> 1 or 2; declared for frames or pages that are lossy when the outer header's <code>coding</code> is 0</td>
 <td>the lossy payload (2.8, docs/LOSSY.md)</td>
 </tr>
 <tr>
-<td>11</td>
+<td>10</td>
 <td><code><a class="term" href="#imi-2-11-small-transforms-feature-small-transforms" title="2.11 Small transforms (feature small_transforms)">small_transforms</a></code></td>
 <td>the lossy payload codes color <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a> as four 4x4 transforms</td>
 <td><a class="term" href="#term-plane-plan" title="The transform or sampling layout selected for one color plane of an 8 × 8 parent block.">plane plans</a>, joint partition map and 4x4 reconstruction (2.11)</td>
 </tr>
 <tr>
-<td>12</td>
+<td>11</td>
 <td><code>alpha_interpretation</code></td>
 <td>alpha mode 2 or 3</td>
 <td>explicit opaque alpha or undefined stored padding (1.0)</td>
 </tr>
 <tr>
-<td>13</td>
+<td>12</td>
 <td><code>pixel_models</code></td>
 <td>channel layouts 5–10</td>
 <td>native CMYK, Oklab, Scalar and Perceptual storage and <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> order (1.0, 2.2)</td>
 </tr>
 <tr>
-<td>14</td>
-<td><code>quick_pixels</code></td>
-<td>lossless head presence bit 3</td>
-<td>exact sample-word packets and raw units (2.13)</td>
-</tr>
-<tr>
-<td>15</td>
-<td><code>quick_bit_smarts</code></td>
-<td>lossless head presence bit 4</td>
-<td>exact byte-plane bit packing and optional packets (2.13.1)</td>
-</tr>
-<tr>
-<td>16</td>
+<td>13</td>
 <td><code>template_palettes</code></td>
-<td>a lossless payload has template palette <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripes</a></td>
-<td>lossless head <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 35 and stripe layout byte 0x83 (2.14)</td>
+<td>a lossless payload has template palette <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripes</a> (including 1-bit / 2-color binary stripes)</td>
+<td>lossless head <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 35 and stripe layout bytes 0x81, 0x83, 0x84 (2.14)</td>
 </tr>
 <tr>
-<td>17</td>
+<td>14</td>
 <td><code>value_tables</code></td>
 <td>a coded channel uses map mode 9</td>
 <td>that map mode and its table (2.1)</td>
 </tr>
 <tr>
-<td>18</td>
+<td>15</td>
 <td><code>adaptive_color</code></td>
 <td>a lossless payload has adaptive pixel-color <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripes</a></td>
 <td>stripe layout byte 4 and its per-lane weight bitstream (2.4.1)</td>
 </tr>
 <tr>
-<td>19</td>
-<td><code><a class="term" href="#v4-2-1-1-unified-adaptive-rans-models-feature-19-adaptive-models" title="2.1.1 Unified Adaptive rANS Models (Feature 19: adaptive_models)">adaptive_models</a></code></td>
+<td>16</td>
+<td><code><a class="term" href="#v4-2-1-1-unified-adaptive-rans-models-feature-16-adaptive-models" title="2.1.1 Unified Adaptive rANS Models (Feature 16: adaptive_models)">adaptive_models</a></code></td>
 <td>a V4 lossless payload uses the unified V4 Adaptive <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">Model</a> Table</td>
-<td>V4 lossless head presence bit 7 and <code>AdaptiveModelTable</code> for baseline <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">groups</a></td>
+<td>V4 lossless head presence bit 5 and <code>AdaptiveModelTable</code> for baseline <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">groups</a></td>
+</tr>
+<tr>
+<td>17</td>
+<td><code><a class="term" href="#v4-12-2-zstd-frames" title="12.2 Zstd frames">zstd_groups</a></code></td>
+<td>a V4 lossless payload uses bounded single-segment <a class="term" href="#pack-zstandard-frame" title="Zstandard frame">Zstd</a> filter <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">groups</a></td>
+<td>V4 lossless head presence bit 3 and <a href="#v4-byte-filtered-groups">method 2</a></td>
+</tr>
+<tr>
+<td>18</td>
+<td><code><a class="term" href="#v4-12-2-1-shared-zstd-context-h-zstd-dict" title="12.2.1 Shared Zstd context (H_ZSTD_DICT)">zstd_dict</a></code></td>
+<td>a V4 lossless payload carries a shared <a class="term" href="#pack-zstandard-frame" title="Zstandard frame">Zstd</a> context <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a></td>
+<td>V4 lossless head presence bit 4 and its flagged dictionary blob</td>
+</tr>
+<tr>
+<td>19</td>
+<td><code><a class="term" href="#v4-12-3-shared-byte-filters" title="12.3 Shared byte filters">fast_lz</a></code></td>
+<td>a V4 lossless payload uses bounded <a class="term" href="#pack-minlz-block" title="MinLZ block">MinLZ</a> or <a class="term" href="#pack-misa77-stream" title="misa77 stream">misa77</a> <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">groups</a></td>
+<td>V4 lossless head presence bit 6 and <a href="#v4-byte-filtered-groups">methods 3 and 4</a></td>
 </tr>
 <tr>
 <td>20</td>
-<td><code><a class="term" href="#v4-12-2-zstd-frames" title="12.2 Zstd frames">zstd_groups</a></code></td>
-<td>a V4 lossless payload uses bounded single-segment <a class="term" href="#pack-zstandard-frame" title="Zstandard frame">Zstd</a> filter <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">groups</a></td>
-<td>V4 lossless head presence bit 5 and <a href="#v4-byte-filtered-groups">method 2</a></td>
-</tr>
-<tr>
-<td>21</td>
-<td><code><a class="term" href="#v4-12-2-1-shared-zstd-context-h-zstd-dict" title="12.2.1 Shared Zstd context (H_ZSTD_DICT)">zstd_dict</a></code></td>
-<td>a V4 lossless payload carries a shared <a class="term" href="#pack-zstandard-frame" title="Zstandard frame">Zstd</a> context <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a></td>
-<td>V4 lossless head presence bit 6 and its flagged dictionary blob</td>
-</tr>
-<tr>
-<td>22</td>
-<td><code><a class="term" href="#v4-12-3-shared-byte-filters" title="12.3 Shared byte filters">fast_lz</a></code></td>
-<td>a V4 lossless payload uses bounded <a class="term" href="#pack-minlz-block" title="MinLZ block">MinLZ</a> or <a class="term" href="#pack-misa77-stream" title="misa77 stream">misa77</a> <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">groups</a></td>
-<td>V4 lossless head presence bit 8 and <a href="#v4-byte-filtered-groups">methods 3 and 4</a></td>
-</tr>
-<tr>
-<td>23</td>
 <td><code><a class="term" href="#v4-parametric-cicp" title="Parametric CICP">parametric_cicp</a></code></td>
 <td>header <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 31 or <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> directory record 103 carries parametric <a class="term" href="#term-cicp" title="Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range.">CICP</a> color parameters</td>
 <td>critical header record 31 (<code>HEADER_PARAMETRIC_CICP</code>), <code><a class="term" href="#imi-1-2-gain-map-gmap" title="1.2 Gain map (gMAP)">gMAP</a></code> bit 2, and plane directory record 103</td>
 </tr>
 <tr>
-<td>24</td>
+<td>21</td>
 <td><code>planar</code></td>
 <td>header <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 33 declares a native multi-plane V4 image with Option A <code><a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a></code> framing</td>
 <td>critical header record 33 (<code><a class="term" href="#v4-planar-images" title="Planar images">HEADER_PLANAR</a></code>) and Option A per-plane <code>DATA</code> framing</td>
@@ -2196,11 +2175,11 @@ image        rest      the gain map image: a complete nested IMI file (any
 </table></div>
 <ul>
 <li><strong>Gated syntax requires its feature.</strong> In a file whose feature set lacks a feature, its gated syntax is <code>Corrupt</code>; a decoder without the feature has already failed with <code>Unsupported</code> at the header. A decoder checks this where it reads the syntax, against its own file's feature set.</li>
-<li><strong>Unknown feature bits</strong> (ids 25 and up, wherever they sit in a mask of any length): <code>Unsupported</code> until implemented.</li>
+<li><strong>Unknown feature bits</strong> (ids 22 and up, wherever they sit in a mask of any length): <code>Unsupported</code> until implemented.</li>
 <li><strong>Over-declaring is allowed</strong>: a file may declare a feature it does not use, an implied one included.</li>
 <li><strong>Nested files.</strong> Previews, frames, pages, <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> tiles and gain-map images are complete files with their own feature sets, and each follows these rules for its own payload. In a file with frames or pages, the outer header's feature set covers every frame's and page's (it may hold more): a lossy frame or page under a lossless outer header needs <code>lossy</code> in the outer mask, a page with 32-bit samples or an i32 <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> image <code>samples_32</code>. A frame or page whose set has a feature the outer set lacks is <code>Corrupt</code>; readers check every frame's and page's header when they open the file, before decoding any of them. Previews, plane tiles and gain-map images are optional content outside the primary decode: the outer set does not cover them, and each is checked against its own header when it is read.</li>
 <li><strong>New critical syntax comes with a feature.</strong> A later version that adds syntax a decoder may lack (a value of an open field, a critical <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> id, a critical <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunk</a> tag, a presence bit that changes decoding) assigns it a feature id and gates it, so an older decoder fails at the header. Readers keep reporting such unknown syntax as <code>Unsupported</code> where they meet it (0.3); a file that follows this rule fails at the header first.</li>
-<li>Feature ids are dense (<code>0..=24</code>, zero gaps) pre-freeze and frozen once shipped; a changed meaning gets a new id. Ids 0-6 fit in one mask byte, 7-13 in two, 14-20 in three, 21-27 in four; the mask has no length limit (1.0), so ids never run out. <code>samples_32</code> and <code>lossy</code> sit in a mask only for lossy files above quality 100 and for documents with frames or pages.</li>
+<li>Feature ids are dense (<code>0..=21</code>, zero gaps) pre-freeze and frozen once shipped; a changed meaning gets a new id. Ids 0-6 fit in one mask byte, 7-13 in two, 14-20 in three, 21-27 in four; the mask has no length limit (1.0), so ids never run out. <code>samples_32</code> and <code>lossy</code> sit in a mask only for lossy files above quality 100 and for documents with frames or pages.</li>
 <li>Quantization matrices: V4 defines two normative matrices with no extra feature gate: matrix <code>0</code> (XYB default) and matrix <code>1</code> (QYbr default, with jpegli's nonlinear distance law and 7.0 chroma cap, multipliers <code>1.0, 1.4, 1.4</code>).</li>
 </ul>
 <h4 id="imi-0-2-profiles">0.2 Profiles <a class="permalink" aria-label="Link to this section" href="#imi-0-2-profiles">#</a></h4>
@@ -2400,14 +2379,6 @@ record        <span class="syn-op">:=</span> id <span class="syn-type">varint</s
 <td>HEAD_SMALL_TRANSFORMS</td>
 </tr>
 <tr>
-<td>25</td>
-<td>lossless head</td>
-<td>bilevel probability table</td>
-<td>critical</td>
-<td>bilevel</td>
-<td>HEAD_BILEVEL</td>
-</tr>
-<tr>
 <td>35</td>
 <td>lossless head</td>
 <td>template palette tables</td>
@@ -2603,7 +2574,7 @@ record        <span class="syn-op">:=</span> id <span class="syn-type">varint</s
 </tr>
 <tr>
 <td><code>exact-numeric</code></td>
-<td>Exact numeric coding, including Quick and supported signed, wide and floating-point samples. Typed metadata and <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> crop access are available.</td>
+<td>Exact numeric coding, including byte-filtered <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">groups</a> and supported signed, wide and floating-point samples. Typed metadata and <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> crop access are available.</td>
 </tr>
 <tr>
 <td><code>complete-v4</code></td>
@@ -2688,7 +2659,7 @@ record        <span class="syn-op">:=</span> id <span class="syn-type">varint</s
 <div class="wire-field b-meta"><span class="f-label">Setup</span><span class="f-size">geometry, settings, <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> and check controls</span></div>
 <div class="wire-field b-data"><span class="f-label">Objects</span><span class="f-size">selected grammar</span></div>
 </div>
-</figure><p>Every <a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a> payload begins with a canonical <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">uvarint</a> setup byte length followed by exactly that many immutable setup bytes, then the common directory-placement prefix of <a class="term" href="#v4-6-one-index-schema-including-model-definitions" title="6. One index schema, including model definitions">section 6</a>, then framed objects. The image header selects numeric/Quick or lossy setup grammar; readers do not probe both. Placement/reservation bytes are outside setup so a seekable writer can patch them without changing object integrity contexts.</p>
+</figure><p>Every <a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a> payload begins with a canonical <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">uvarint</a> setup byte length followed by exactly that many immutable setup bytes, then the common directory-placement prefix of <a class="term" href="#v4-6-one-index-schema-including-model-definitions" title="6. One index schema, including model definitions">section 6</a>, then framed objects. The image header selects numeric or lossy setup grammar; readers do not probe both. Placement/reservation bytes are outside setup so a seekable writer can patch them without changing object integrity contexts.</p>
 <p>Choose <a href="#v4-numeric-setup-and-adaptive-models">numeric setup</a> or <a href="#v4-lossy-setup-and-settings">lossy setup</a> from the image coding. For multi-plane images follow the <a href="#v4-planes-levels-and-image-views">plane rules</a>.</p>
 <h3 id="v4-4-one-model-definition-and-one-model-id-at-use">4. One model definition and one model ID at use <a class="permalink" aria-label="Link to this section" href="#v4-4-one-model-definition-and-one-model-id-at-use">#</a></h3>
 <figure class="wire-box b-file wire-layout" aria-label="Model definition and use">
@@ -2726,7 +2697,7 @@ AC unit <span class="syn-number">2</span>: model_id<span class="syn-op">=</span>
 </div>
 </figure><p>Setup carries <code>dc_span</code>, a single positive uniform span length counted in <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripes</a>. Repeat it within each <a class="term" href="#term-spatial-tile" title="A rectangle whose groups sit together on disk. One range read can supply several workers.">spatial tile</a>'s stripe range, clipping its final span, and apply it to every column <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a>. No span crosses a spatial tile-row boundary.</p>
 <p>There is no nested <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> height to reconcile with this declaration. Derive the maximum DC rectangle from <code>dc_span</code>. Numeric tables cannot change geometry. Counts must fit the <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> geometry and enclosing bytes before allocation.</p>
-<p>Within each <a class="term" href="#term-spatial-tile" title="A rectangle whose groups sit together on disk. One range read can supply several workers.">spatial tile</a> traverse its <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripes</a>, then its column <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">groups</a>. Emit <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> when its span starts, then alpha when present, AC, then each exact stripe whose first block belongs to that AC group. <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">Model</a> definitions may precede any main unit. Existing main <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> kinds retain their roles: 51 DC, 53 alpha, 55 AC and 57 exact. Standalone numeric/Quick uses kind 59. Each main body starts with its <strong>plane-local unit ID</strong>:</p>
+<p>Within each <a class="term" href="#term-spatial-tile" title="A rectangle whose groups sit together on disk. One range read can supply several workers.">spatial tile</a> traverse its <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripes</a>, then its column <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">groups</a>. Emit <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> when its span starts, then alpha when present, AC, then each exact stripe whose first block belongs to that AC group. <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">Model</a> definitions may precede any main unit. Existing main <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> kinds retain their roles: 51 DC, 53 alpha, 55 AC and 57 exact. Standalone numeric uses kind 59. Each main body starts with its <strong>plane-local unit ID</strong>:</p>
 <ul>
 <li><a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> and alpha: <code><a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> * NG + <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a></code>.</li>
 <li><a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a>: <code>span_start_stripe * NG + <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a></code>.</li>
@@ -2808,7 +2779,7 @@ record_len       <span class="syn-type">uvarint</span>   complete framed length,
 <p>The directory is authoritative for indexed boundaries and identity. A forward reader can walk framed objects before the tail arrives, but must reconcile its complete observed entry stream before validated file completion. Caller-owned scratch is allowed; no count-sized in-memory observation vector is required.</p>
 <p>An indexed query validates the complete directory structure, identity and tile schedule, then the prefixes/integrity of fetched objects and their dependencies. This is <strong>fetched-object validation</strong>, not validation of unread bodies. Prefix sums alone do not establish that unread physical prefixes match the directory. Full structural validation additionally reconciles every physical prefix; full pixel validation decodes all required entropy. APIs expose that scope.</p>
 <p>An <a class="term" href="#term-roi" title="Region of interest. A crop reader needs only the groups covering that region and their dependencies.">ROI</a> can locate <code>(<a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a>, <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a>, 17)</code> directly. It reads the definition <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a>, not an earlier AC unit prefix or entropy. It also verifies the definition precedes the dependent unit. Checksum coverage can require additional encoded bytes; that does not make the earlier entropy a decode dependency.</p>
-<p>Numeric-only lossless <a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a> uses the <a href="#imi-2-data-chunk">shared head and stripe arithmetic</a>. Its main <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">records</a> use role 0 and stripe-major plane-local unit IDs; its V4 index uses this same schema and common placement. Legacy head records 10, 12 and 37 are invalid; no index control is hidden inside the numeric <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> head. A standalone lossless main body is <code>unit_id</code> followed by the existing <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> bytes; its head supplies the fixed root model. This proposal does not introduce standalone lossless local model switching or change Quick's algorithms.</p>
+<p>Numeric-only lossless <a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a> uses the <a href="#imi-2-data-chunk">shared head and stripe arithmetic</a>. Its main <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">records</a> use role 0 and stripe-major plane-local unit IDs; its V4 index uses this same schema and common placement. Legacy head records 10, 12 and 37 are invalid; no index control is hidden inside the numeric <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> head. A standalone lossless main body is <code>unit_id</code> followed by the selected <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> coder or <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> bytes; its head supplies the fixed root model. Standalone lossless does not use record-63 local model switching.</p>
 <p>See <a href="#v4-group-and-tile-checks">group and tile checks</a> for the integrity suffixes. For a forward writer, see <a href="#imi-writing-an-image-index">directory placement</a>.</p>
 <h3 id="v4-7-decoder-structure-and-resource-contract">7. Decoder structure and resource contract <a class="permalink" aria-label="Link to this section" href="#v4-7-decoder-structure-and-resource-contract">#</a></h3>
 <figure class="wire-box b-file wire-layout" aria-label="Decoder admission">
@@ -2866,7 +2837,7 @@ record_len       <span class="syn-type">uvarint</span>   complete framed length,
 </article><article data-source="docs/spec/planes.md"><h2 id="v4-planes-levels-and-image-views">Planes, levels and image views <a class="permalink" aria-label="Link to this section" href="#v4-planes-levels-and-image-views">#</a></h2>
 <p><a href="#guide-reading-imi-images-and-archives">Format guide</a></p>
 <h5 id="v4-planar-images">Planar images <a class="permalink" aria-label="Link to this section" href="#v4-planar-images">#</a></h5>
-<p>A planar image describes each <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> separately. Declare feature 24 (<code>Planar</code>) and critical header <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 33 (<code>HEADER_PLANAR</code>).</p>
+<p>A planar image describes each <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> separately. Declare feature 21 (<code>Planar</code>) and critical header <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 33 (<code>HEADER_PLANAR</code>).</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -3035,7 +3006,7 @@ exact packed pIPG body
 <figcaption class="wire-label">Frames and pages</figcaption>
 <div class="wire-row">
 <div class="wire-field b-data"><span class="f-label">Primary image</span><span class="f-size">canvas and first item</span></div>
-<div class="wire-field b-meta"><span class="f-label">aNIM</span><span class="f-size">v1 unified animation/pages header</span></div>
+<div class="wire-field b-meta"><span class="f-label">aNIM</span><span class="f-size">v1 sequence control <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunk</a></span></div>
 <div class="wire-field b-geom"><span class="f-label">fRAM</span><span class="f-size">item controls and earlier reference</span></div>
 <div class="wire-field b-data"><span class="f-label">Nested image</span><span class="f-size">next selected item</span></div>
 </div>
@@ -3211,24 +3182,24 @@ excluded    <span class="syn-type">u8</span> × channel_count  stored channel or
 <p>A reader can inspect the bounded header before requesting pixels. Strict validation checks every reconstructed sample covered by a recognized guarantee. A checked crop or <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> establishes the guarantee for the samples it checks. A declaration from an untrusted producer requires sample verification before it can drive a specialized kernel. File checksums check the declared bytes and do not authenticate the producer or establish sample-class guarantees. The ordinary decoding contract returns the stored samples. Calibration ranges and missing-value rules in <a href="#imi-1-5-science-records-calb-axes-cord-smdt-catg">SPEC 1.5</a> are separate.</p>
 </article><article data-source="docs/spec/numeric.md"><h2 id="v4-numeric-setup-and-adaptive-models">Numeric setup and adaptive models <a class="permalink" aria-label="Link to this section" href="#v4-numeric-setup-and-adaptive-models">#</a></h2>
 <p><a href="#guide-reading-imi-images-and-archives">Format guide</a></p>
-<h4 id="v4-2-1-numeric-and-quick-setup">2.1 Numeric and Quick setup <a class="permalink" aria-label="Link to this section" href="#v4-2-1-numeric-and-quick-setup">#</a></h4>
-<figure class="wire-box b-file wire-layout" aria-label="Numeric and Quick">
-<figcaption class="wire-label">Numeric and Quick</figcaption>
+<h4 id="v4-2-1-numeric-setup">2.1 Numeric setup <a class="permalink" aria-label="Link to this section" href="#v4-2-1-numeric-setup">#</a></h4>
+<figure class="wire-box b-file wire-layout" aria-label="Numeric setup">
+<figcaption class="wire-label">Numeric setup</figcaption>
 <div class="wire-row">
 <div class="wire-field b-geom"><span class="f-label">Geometry</span><span class="f-size"><a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> size and layout</span></div>
-<div class="wire-field b-feat"><span class="f-label">Numeric or Quick settings</span><span class="f-size">representation + coding</span></div>
+<div class="wire-field b-feat"><span class="f-label">Numeric settings</span><span class="f-size">representation + coding</span></div>
 <div class="wire-field b-data"><span class="f-label">Independent <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">groups</a></span><span class="f-size">ordered samples</span></div>
 </div>
-</figure><p>A standalone lossless/Quick setup contains, in order:</p>
+</figure><p>A standalone lossless setup contains, in order:</p>
 <pre><code>tile_cols, tile_rows, tile_order                   uvarints
 numeric_head                                       see shared DATA grammar
 scoped_checks                                      optional suffix, section <span class="syn-number">6.1</span>
 </code></pre>
-<p>The three spatial fields have the same meanings as below; per-object and per-tile integrity use the unified <code><a class="term" href="#v4-6-1-counted-scoped-checks" title="6.1 Counted scoped checks">scoped_checks</a></code> suffix (section 6.1). Derive the coding-group grid from the numeric head's <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> rows/column width and image geometry. Its fixed root <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">models</a>, maps, sample arithmetic, Quick controls and remaining numeric head <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">records</a> follow the <a href="#imi-2-data-chunk">shared DATA rules</a>. Standalone research bank bit 2 is not allocated here. No record-63 model switching is introduced for standalone numeric/Quick; its main records remain kind 59 with mandatory <code>unit_id</code> followed directly by the existing stripe entropy.</p>
-<p>Writer policy is independent of this grammar. Completed ordinary numeric/Quick images use one coding-group column per <a class="term" href="#term-spatial-tile" title="A rectangle whose groups sit together on disk. One range read can supply several workers.">spatial tile</a> and a <a class="term" href="#term-image-directory" title="The image index. Its entries locate framed objects and spatial tiles. A writer can store it at the front or the end, or omit it.">front directory</a>. A tile contains one native <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a>, or enough shorter stripes for a nominal height of at least 64 pixel rows, clipped at the image edge. This bounds fetch granularity without a marker pair per tiny source stripe. Large-image crops avoid the previous image-sized tile policy and directory EOF probe. Explicit spatial writers retain caller-selected multi-group tiles and order; forward-only writers retain their publication and index strategy. Old valid V4 tile layouts and tail directories remain readable. Re-upgrading an already-V4 file retains its bytes rather than silently retuning its layout.</p>
+<p>The three spatial fields have the same meanings as below; per-object and per-tile integrity use the unified <code><a class="term" href="#v4-6-1-counted-scoped-checks" title="6.1 Counted scoped checks">scoped_checks</a></code> suffix (section 6.1). Derive the coding-group grid from the numeric head's <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> rows/column width and image geometry. Its fixed root <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">models</a>, maps, sample arithmetic, and remaining numeric head <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">records</a> follow the <a href="#imi-2-data-chunk">shared DATA rules</a>. Standalone lab research bank bit 7 is not allocated in conforming builds. No record-63 model switching is introduced for standalone numeric images; its main records remain kind 59 with mandatory <code>unit_id</code> followed directly by the selected <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> coder or stripe entropy.</p>
+<p>Writer policy is independent of this grammar. Completed ordinary numeric images use one coding-group column per <a class="term" href="#term-spatial-tile" title="A rectangle whose groups sit together on disk. One range read can supply several workers.">spatial tile</a> and a <a class="term" href="#term-image-directory" title="The image index. Its entries locate framed objects and spatial tiles. A writer can store it at the front or the end, or omit it.">front directory</a>. A tile contains one native <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a>, or enough shorter stripes for a nominal height of at least 64 pixel rows, clipped at the image edge. This bounds fetch granularity without a marker pair per tiny source stripe. Large-image crops avoid the previous image-sized tile policy and directory EOF probe. Explicit spatial writers retain caller-selected multi-group tiles and order; forward-only writers retain their publication and index strategy. Old valid V4 tile layouts and tail directories remain readable. Re-upgrading an already-V4 file retains its bytes rather than silently retuning its layout.</p>
 <p>Legacy index/reservation/ordinal head <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">records</a> 10, 12 and 37 are invalid. Directory placement is common to all payloads and is not a numeric <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> record. Numeric root models belong to setup rather than separate directory entries. A numeric directory's main entries use role 0 and follow each tile's complete <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> schedule. Ignorable even objects may occur before/between tiles or between their children, without advancing that schedule; their ordinal is global among ignorable objects.</p>
 <p>The semantic setup is the four spatial/integrity values and complete immutable numeric head above; its outer length and following placement are not part of those bytes. Directory/padding bytes have separate index/input/work admission rather than inflating the semantic header budget. Explicit numeric outer-file, forward-directory, ordinary entry points and indexed-tile adapters are implemented; their qualification is tracked in the implementation coverage.</p>
-<h5 id="v4-2-1-1-unified-adaptive-rans-models-feature-19-adaptive-models">2.1.1 Unified Adaptive rANS Models (Feature 19: <code>adaptive_models</code>) <a class="permalink" aria-label="Link to this section" href="#v4-2-1-1-unified-adaptive-rans-models-feature-19-adaptive-models">#</a></h5>
+<h5 id="v4-2-1-1-unified-adaptive-rans-models-feature-16-adaptive-models">2.1.1 Unified Adaptive rANS Models (Feature 16: <code>adaptive_models</code>) <a class="permalink" aria-label="Link to this section" href="#v4-2-1-1-unified-adaptive-rans-models-feature-16-adaptive-models">#</a></h5>
 <p>In V4 standalone numeric setup (header version 4), the numeric head's presence bitfield selects the available coders and shared dictionary.</p>
 <div class="table-wrap"><table>
 <thead>
@@ -3241,36 +3212,42 @@ scoped_checks                                      optional suffix, section <spa
 </thead>
 <tbody>
 <tr>
-<td>5 (<code>H_ZSTD_GROUPS</code>)</td>
-<td><code>0x20</code></td>
-<td>20 (<code><a class="term" href="#v4-12-2-zstd-frames" title="12.2 Zstd frames">zstd_groups</a></code>)</td>
+<td>2 (<code>H_NO_RANS</code>)</td>
+<td><code>0x04</code></td>
+<td>—</td>
+<td>Removes <a class="term" href="#term-rans" title="Range asymmetric numeral systems. The decoder recovers one symbol at a time from an integer state and a frequency table.">rANS</a> (requires bit 3 or 6, <code><a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lanes</a> = 1</code>, omits maps and <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">models</a>).</td>
+</tr>
+<tr>
+<td>3 (<code>H_ZSTD_GROUPS</code>)</td>
+<td><code>0x08</code></td>
+<td>17 (<code><a class="term" href="#v4-12-2-zstd-frames" title="12.2 Zstd frames">zstd_groups</a></code>)</td>
 <td>Enables <a class="term" href="#pack-zstandard-frame" title="Zstandard frame">Zstd</a> filter <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">groups</a> (method 2).</td>
 </tr>
 <tr>
-<td>6 (<code><a class="term" href="#v4-12-2-1-shared-zstd-context-h-zstd-dict" title="12.2.1 Shared Zstd context (H_ZSTD_DICT)">H_ZSTD_DICT</a></code>)</td>
-<td><code>0x40</code></td>
-<td>21 (<code>zstd_dict</code>)</td>
+<td>4 (<code><a class="term" href="#v4-12-2-1-shared-zstd-context-h-zstd-dict" title="12.2.1 Shared Zstd context (H_ZSTD_DICT)">H_ZSTD_DICT</a></code>)</td>
+<td><code>0x10</code></td>
+<td>18 (<code>zstd_dict</code>)</td>
 <td>Shared <a class="term" href="#pack-zstandard-frame" title="Zstandard frame">Zstd</a> dictionary setup <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a>.</td>
 </tr>
 <tr>
-<td>7 (<code>H_ADAPTIVE_MODELS</code>)</td>
-<td><code>0x80</code></td>
-<td>19 (<code>adaptive_models</code>)</td>
+<td>5 (<code>H_ADAPTIVE_MODELS</code>)</td>
+<td><code>0x20</code></td>
+<td>16 (<code>adaptive_models</code>)</td>
 <td>Replaces root <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">models</a> with the V4 <code>AdaptiveModelTable</code> below.</td>
 </tr>
 <tr>
-<td>8 (<code>H_FAST_LZ</code>)</td>
-<td><code>0x100</code></td>
-<td>22 (<code><a class="term" href="#v4-12-3-shared-byte-filters" title="12.3 Shared byte filters">fast_lz</a></code>)</td>
+<td>6 (<code>H_FAST_LZ</code>)</td>
+<td><code>0x40</code></td>
+<td>19 (<code><a class="term" href="#v4-12-3-shared-byte-filters" title="12.3 Shared byte filters">fast_lz</a></code>)</td>
 <td>Enables <a class="term" href="#pack-minlz-block" title="MinLZ block">MinLZ</a> and <a class="term" href="#pack-misa77-stream" title="misa77 stream">misa77</a> (methods 3 and 4).</td>
 </tr>
 </tbody>
 </table></div>
-<p>Presence bit 7 (<code>H_ADAPTIVE_MODELS</code>) is invalid in nested numeric heads. Setting bit 7 requires declaring feature 19 (<code>adaptive_models</code>), clearing bits 2 (<code>H_LAB_BANK</code>), 3 (<code>H_QUICK</code>), and 4 (<code>H_QUICK_BITS</code>), and setting <code><a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lanes</a> = 16</code> whenever any declared <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> uses <code>ClusteredRes</code> or <code>NorthOnly</code>. Presence bit 9 (<code>0x200</code>) and higher, and feature bit 25 and higher, are unallocated (<code>Unsupported</code>).</p>
+<p>Presence bit 5 (<code>H_ADAPTIVE_MODELS</code>) is invalid in nested numeric heads. Setting bit 5 requires declaring feature 16 (<code>adaptive_models</code>), clearing bit 2 (<code>H_NO_RANS</code>), and setting <code><a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lanes</a> = 16</code> whenever any declared <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> uses <code>ClusteredRes</code> or <code>NorthOnly</code>. Presence bit 7 (<code>0x80</code>) and higher, and feature bit 22 and higher, are unallocated (<code>Unsupported</code>).</p>
 <h6 id="v4-kind-59-group-selector">Kind-59 group selector <a class="permalink" aria-label="Link to this section" href="#v4-kind-59-group-selector">#</a></h6>
-<p>When either bit 5 or 8 is set, read a <a href="#v4-byte-filtered-groups">one-byte selector</a>. Zero selects baseline or adaptive <a class="term" href="#term-rans" title="Range asymmetric numeral systems. The decoder recovers one symbol at a time from an integer state and a frequency table.">rANS</a> when enabled. For filtered <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">groups</a>, the low three bits name the <a href="#pack-bounded-byte-packing">compression method</a> and the upper five bits name the <a href="#v4-shared-byte-filters">reversible transform</a>.</p>
+<p>When either bit 3 or 6 is set, read a <a href="#v4-byte-filtered-groups">one-byte selector</a>. Zero selects baseline or adaptive <a class="term" href="#term-rans" title="Range asymmetric numeral systems. The decoder recovers one symbol at a time from an integer state and a frequency table.">rANS</a> when enabled. For filtered <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">groups</a>, the low three bits name the <a href="#pack-bounded-byte-packing">compression method</a> and the upper five bits name the <a href="#v4-shared-byte-filters">reversible transform</a>.</p>
 <h6 id="v4-adaptivemodeltable-setup-grammar"><code>AdaptiveModelTable</code> setup grammar <a class="permalink" aria-label="Link to this section" href="#v4-adaptivemodeltable-setup-grammar">#</a></h6>
-<p>When bit 7 (<code>H_ADAPTIVE_MODELS</code>) is set, <a href="#imi-2-1-channel-maps">channel maps</a>, palette (bit 0), and optional head <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">records</a> (bit 1) govern coded <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> count (<code>num_slots</code>), per-slot coded depth, 64-bit hi/lo word splitting, and sample-domain inversion (including self-inverse <code>F16</code> ordering <code>f16_order(v) = v ^ (((v as i16) &gt;&gt; 15) as u16 &amp; 0x7FFF)</code>). The root slot <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">models</a> are omitted (when bit 0 is set, the <code>models_len</code> <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> carries only the palette <code>Model</code>; when bit 0 is clear, <code>models_len</code> is omitted). Immediately after the optional head records, read:</p>
+<p>When bit 5 (<code>H_ADAPTIVE_MODELS</code>) is set, <a href="#imi-2-1-channel-maps">channel maps</a>, palette (bit 0), and optional head <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">records</a> (bit 1) govern coded <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> count (<code>num_slots</code>), per-slot coded depth, 64-bit hi/lo word splitting, and sample-domain inversion (including self-inverse <code>F16</code> ordering <code>f16_order(v) = v ^ (((v as i16) &gt;&gt; 15) as u16 &amp; 0x7FFF)</code>). The root slot <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">models</a> are omitted (when bit 0 is set, the <code>models_len</code> <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> carries only the palette <code>Model</code>; when bit 0 is clear, <code>models_len</code> is omitted). Immediately after the optional head records, read:</p>
 <pre><code>adaptive_table_len   <span class="syn-type">uvarint</span>          (<span class="syn-number">1</span>..<span class="syn-op">=</span><span class="syn-number">262144</span>; <span class="syn-number">256</span> KiB cap)
 table_flags          <span class="syn-type">u8</span>               bit <span class="syn-number">0</span>: per_slot_select
                                       bit <span class="syn-number">1</span>: allow_const_slot
@@ -3351,20 +3328,10 @@ models[model_count]  AdaptiveModelDef (exact length <span class="syn-op">==</spa
 <td>All coded depths <code>1..=32</code> (including 64-bit hi/lo split); <code>inter</code> <strong>supported</strong>.</td>
 </tr>
 <tr>
-<td><code>P_CRES_L8</code></td>
-<td><code>ClusteredRes (1)</code></td>
-<td><code>8</code></td>
-<td><code>8</code></td>
-<td><code>Mod10 (1)</code></td>
-<td><code>SetupImmutable (0)</code></td>
-<td><code>allow_runs=1</code>, <code>cross_channel=(color_slots&gt;=3)</code>, <code>direct_u8=0</code>, <code>per_slot_predictors=1</code>, <code>k∈{3,4,5}, m=2, rk=k, rm=2</code>, <code>ctx_shift=0</code></td>
-<td>Exact identity U8 Gray/RGB/RGBA (including <code>MapMode::Const</code> alpha with 3 coded <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slots</a>); <code>inter</code> <strong>Unsupported</strong>.</td>
-</tr>
-<tr>
 <td><code>P_CRES_L9</code></td>
 <td><code>ClusteredRes (1)</code></td>
 <td><code>9</code></td>
-<td><code>8</code> or <code>16</code></td>
+<td><code>16</code></td>
 <td><code>Mod10 (1)</code></td>
 <td><code>SetupImmutable (0)</code></td>
 <td><code>allow_runs=1</code>, <code>cross_channel=(color_slots&gt;=3)</code>, <code>direct_u8=0</code>, <code>per_slot_predictors=1</code>, <code>k∈{3,4,5}, m=2, rk=k, rm=2</code>; <code>ctx_shift=0</code> (U8) or <code>ctx_shift∈0..=15</code> (U16/F16; <code>16..=24</code> <strong>Unsupported</strong>)</td>
@@ -3401,7 +3368,7 @@ models[model_count]  AdaptiveModelDef (exact length <span class="syn-op">==</spa
 <li><code>9 = Planar3Mod = W + (((3 * dn - 2 * dnw + 2) &gt;&gt; 2) truncated to D bits)</code> evaluated in <code>i32</code> with <code>dn = (N - W) as i8/i16</code>, <code>dnw = (NW - W) as i8/i16</code>.</li>
 </ul>
 <p><code>Base7</code> admits <code>0..=6</code> (and reuses <code>7 = Ref</code>, <code>8 = RefW</code>, <code>9 = RefN</code> exclusively when <code>inter == true</code> on <code>P_NSUM_STD</code>); <code>Mod10</code> admits <code>0..=9</code>; <code>Nctx5</code> admits <code>{0, 1, 2, 3, 7}</code> directly without remapping. Any predictor ID outside the <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a>'s admitted set is <code>Corrupt</code>.</p>
-<p>For <code>P_CRES_L8</code> and <code>P_CRES_L9</code>, each decoded zigzag residual <code>u</code> (<code>0..=255</code> on U8, <code>0..=65535</code> on U16/F16) is stored in the per-lane 8-bit <code>Grid3Res</code> residual history as <code>res_ctx8(u, ctx_shift) = min(u &gt;&gt; ctx_shift, 255)</code> (identity on U8 where <code>ctx_shift == 0</code>). Zero-run tokens emit <code>run_len</code> exact zeros (<code>u = 0</code>, <code>res_ctx8 = 0</code>). At <a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lane</a> step <code>(lx, dy)</code> with neighbor history codes <code>uw</code> (<code>0</code> if <code>lx == 0</code>), <code>un</code> (<code>0</code> if <code>dy == 0</code>), <code>unw</code> (<code>un</code> if <code>lx == 0</code>, <code>0</code> if <code>dy == 0</code>), <code>une</code> (<code>un</code> if <code>lx + 1 == w_l</code>, <code>0</code> if <code>dy == 0</code>), and slot-0 history <code>u_cr</code> (when <code>cross_channel</code> and <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> <code>s ∈ {1, 2}</code>):</p>
+<p>For <code>P_CRES_L9</code>, each decoded zigzag residual <code>u</code> (<code>0..=255</code> on U8, <code>0..=65535</code> on U16/F16) is stored in the per-lane 8-bit <code>Grid3Res</code> residual history as <code>res_ctx8(u, ctx_shift) = min(u &gt;&gt; ctx_shift, 255)</code> (identity on U8 where <code>ctx_shift == 0</code>). Zero-run tokens emit <code>run_len</code> exact zeros (<code>u = 0</code>, <code>res_ctx8 = 0</code>). At <a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lane</a> step <code>(lx, dy)</code> with neighbor history codes <code>uw</code> (<code>0</code> if <code>lx == 0</code>), <code>un</code> (<code>0</code> if <code>dy == 0</code>), <code>unw</code> (<code>un</code> if <code>lx == 0</code>, <code>0</code> if <code>dy == 0</code>), <code>une</code> (<code>un</code> if <code>lx + 1 == w_l</code>, <code>0</code> if <code>dy == 0</code>), and slot-0 history <code>u_cr</code> (when <code>cross_channel</code> and <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> <code>s ∈ {1, 2}</code>):</p>
 <pre><code class="language-text">base_sum <span class="syn-op">=</span> (uw + un) <span class="syn-keyword">if</span> (lx&gt;<span class="syn-number">0</span> &amp;&amp; dy&gt;<span class="syn-number">0</span>) <span class="syn-keyword">else</span> (<span class="syn-number">2</span>*uw) <span class="syn-keyword">if</span> lx&gt;<span class="syn-number">0</span> <span class="syn-keyword">else</span> (<span class="syn-number">2</span>*un) <span class="syn-keyword">if</span> dy&gt;<span class="syn-number">0</span> <span class="syn-keyword">else</span> <span class="syn-number">0</span>
 act      <span class="syn-op">=</span> (base_sum &lt;&lt; <span class="syn-number">1</span>) + unw + une
 act8     <span class="syn-op">=</span> min(bitlen(act), <span class="syn-number">7</span>)
@@ -3417,11 +3384,11 @@ ctx      <span class="syn-op">=</span> ctx_map[raw_ctx]                         
 <li>One byte packing 2 bits per <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> (low bits first, unused high bits must be 0, each entry <code>&lt; model_count</code>) when <code>per_slot_select == 1</code>, <code>model_count &lt;= 4</code>, and <code>num_slots &lt;= 4</code>.</li>
 <li><code>num_slots</code> <code>u8</code> bytes (each <code>&lt; model_count</code>) otherwise.</li>
 </ul>
-<p>All <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slots</a> selected in one <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> must belong to the same <code>ctx_model</code> family (<code>Unsupported</code> if mixed within one group). When <code>H_PALETTE</code> or <code>H_RECORDS</code> enables special <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripes</a> (<code>decor ∈ {0x80..=0x84}</code>: palette, bilevel, or template stripes), special stripes must select canonical <code>model_id == 0</code> on all slots (<code>Corrupt</code> otherwise) and follow their stripe grammar starting at <code>decor</code>.</p>
-<p>Otherwise, the <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> continues with <code>decor: u8</code> (<code>0</code> = None; <code>1..=3</code> on <code>P_NSUM_STD</code>; <code>1</code> = <a class="term" href="#v4-row-prediction" title="Row prediction">SubGreen</a> (<code>[G, R - G, B - G, (A)]</code>) on <code>P_CRES_*</code> and <code>P_NCTX_*</code>; <code>4</code> = <code>DECOR_ADAPT_PIX</code>, strictly requiring feature 18 <code>adaptive_color</code>, <strong>8-bit</strong> 3+-channel color <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slots</a>, and <code>!inter</code> — <code>Corrupt</code> on U16/F16 — followed by <code>AdaptWeights</code> for <code>active</code> <a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lanes</a>) and the profile payload:</p>
+<p>All <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slots</a> selected in one <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> must belong to the same <code>ctx_model</code> family (<code>Unsupported</code> if mixed within one group). When <code>H_PALETTE</code> or <code>H_RECORDS</code> enables special <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripes</a> (<code>decor ∈ {0x80, 0x81, 0x83, 0x84}</code>: palette or template palette stripes), special stripes must select canonical <code>model_id == 0</code> on all slots (<code>Corrupt</code> otherwise) and follow their stripe grammar starting at <code>decor</code>.</p>
+<p>Otherwise, the <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> continues with <code>decor: u8</code> (<code>0</code> = None; <code>1..=3</code> on <code>P_NSUM_STD</code>; <code>1</code> = <a class="term" href="#v4-row-prediction" title="Row prediction">SubGreen</a> (<code>[G, R - G, B - G, (A)]</code>) on <code>P_CRES_L9</code> and <code>P_NCTX_*</code>; <code>4</code> = <code>DECOR_ADAPT_PIX</code>, strictly requiring feature 15 <code>adaptive_color</code>, <strong>8-bit</strong> 3+-channel color <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slots</a>, and <code>!inter</code> — <code>Corrupt</code> on U16/F16 — followed by <code>AdaptWeights</code> for <code>active</code> <a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lanes</a>) and the profile payload:</p>
 <ul>
 <li><strong><code>P_NSUM_STD</code></strong>: <code>ceil(rows / 2)</code> nibble-packed shared row predictors (low nibble first, unused high nibble 0; row 0 in <code>{P_W}</code> or <code>{P_W, P_REF}</code> when <code>inter</code>), then for each <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a>: <code>active</code> LE <code>u32</code> initial <a class="term" href="#term-rans" title="Range asymmetric numeral systems. The decoder recovers one symbol at a time from an integer state and a frequency table.">rANS</a> states (<code>&gt;= 65536</code>), <code>word_count: <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">uvarint</a></code>, and <code>word_count</code> LE <code>u16</code> words.</li>
-<li><strong><code>P_CRES_L8</code> / <code>P_CRES_L9</code></strong>: for each coded <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a>: <code>ceil((rows - 1) / 2)</code> nibble-packed <code>Mod10</code> predictors for rows <code>1..rows</code> (row 0 implicit <code>P_W</code>, unused high nibble 0), <code>active</code> LE <code>u32</code> initial states (<code>&gt;= 65536</code>), <code>word_count: <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">uvarint</a></code>, and <code>word_count</code> LE <code>u16</code> words.</li>
+<li><strong><code>P_CRES_L9</code></strong>: for each coded <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a>: <code>ceil((rows - 1) / 2)</code> nibble-packed <code>Mod10</code> predictors for rows <code>1..rows</code> (row 0 implicit <code>P_W</code>, unused high nibble 0), <code>active</code> LE <code>u32</code> initial states (<code>&gt;= 65536</code>), <code>word_count: <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">uvarint</a></code>, and <code>word_count</code> LE <code>u16</code> words.</li>
 <li><strong><code>P_NCTX_U8</code> / <code>P_NCTX_U16</code></strong>: for each <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a>: when <code>allow_const_slot == 1</code>, <code>slot_mode: u8</code> (<code>0</code> = constant sample value <code>u8</code> for U8 or <code>u16 LE</code> for U16/F16, skipping predictors, tables, and <a class="term" href="#term-rans" title="Range asymmetric numeral systems. The decoder recovers one symbol at a time from an integer state and a frequency table.">rANS</a> stream; <code>1</code> = coded; <code>2..=255</code> = <code>Corrupt</code>). For each coded slot: <code>ceil((rows - 1) / 2)</code> nibble-packed <code>Nctx5</code> predictors for rows <code>1..rows</code> (row 0 implicit <code>P_W</code>, unused high nibble 0), four inline <code>freq</code> tables (<code>M = 512</code>, context 0 must be populated, cumulative inline table wire bytes across all slots in the <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> <code>&lt;= 16,384</code> bytes), <strong>16</strong> LE <code>u32</code> initial states (<code>&gt;= 65536</code>, covering all 16 SIMD <a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lanes</a>), <code>word_count: <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">uvarint</a></code> (<code>&lt;= rows * steps * 16 * (2 if wide else 1)</code>), and <code>word_count</code> LE <code>u16</code> words.</li>
 </ul>
 <p>All 16-lane <a class="term" href="#term-rans" title="Range asymmetric numeral systems. The decoder recovers one symbol at a time from an integer state and a frequency table.">rANS</a> profiles use lower bound <code>B = 2^16 = 65536</code> and scale <code>M = 2^log_m</code>. Upon completing the final row of every coded <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a>, the word cursor must equal <code>word_count</code>, every run counter must be zero, every <a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lane</a> state (<code>active</code> lanes for <code>P_NSUM_STD</code>/<code>P_CRES_*</code>, all 16 lanes for <code>P_NCTX_*</code>, and inactive lanes initialized to <code>65536</code>) must equal <code>65536</code>, no decoded symbol may reference an unused (<code>mode = 0</code>) inline context, and zero trailing bytes may remain in the <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> payload; any violation is <code>Corrupt</code>.</p>
@@ -3442,7 +3409,7 @@ ctx      <span class="syn-op">=</span> ctx_map[raw_ctx]                         
         </div>
         <div class="wire-field b-rec" style="flex:1">
           <span class="f-label">immutable setup &amp; shared banks</span>
-          <span class="f-size"><a class="term" href="#term-near-lossless" title="Numeric coding that allows a declared maximum reconstruction error in the sample domain.">near-lossless</a> bounds, <a class="term" href="#pack-zstandard-frame" title="Zstandard frame">Zstd</a> dict, bilevel/palette/value-table <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">models</a>, integrity policy</span>
+          <span class="f-size"><a class="term" href="#term-near-lossless" title="Numeric coding that allows a declared maximum reconstruction error in the sample domain.">near-lossless</a> bounds, <a class="term" href="#pack-zstandard-frame" title="Zstandard frame">Zstd</a> dict, template-palette/value-table <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">models</a>, integrity policy</span>
         </div>
       </div>
     </div>
@@ -3479,8 +3446,11 @@ ctx      <span class="syn-op">=</span> ctx_map[raw_ctx]                         
 <p>The payload's grammar follows from the header's <code>coding</code>: a lossless head (below) or a lossy head (2.8), then the <a class="term" href="#term-unit-record" title="A framed piece of image data. Its kind says whether it carries DC, alpha, AC, exact blocks or a numeric stripe.">unit records</a> (2.7), which fill the rest of the payload.</p>
 <pre><code>present      <span class="syn-type">varint</span>    bit <span class="syn-number">0</span>: palette stripes may occur (<span class="syn-number">2.5</span>);
                        bit <span class="syn-number">1</span>: a head record list follows the models;
-                       bit <span class="syn-number">3</span>: quick-pixel units (<span class="syn-number">2.13</span>), no maps/models;
-                       bit <span class="syn-number">4</span>: quick bit-smart units allowed (<span class="syn-number">2.13</span>.<span class="syn-number">1</span>), requires bit <span class="syn-number">3</span>;
+                       bit <span class="syn-number">2</span>: H_NO_RANS (requires bit <span class="syn-number">3</span> or <span class="syn-number">6</span>, <span class="syn-number">12.1</span>);
+                       bit <span class="syn-number">3</span>: H_ZSTD_GROUPS (<span class="syn-number">12.1</span>);
+                       bit <span class="syn-number">4</span>: H_ZSTD_DICT (<span class="syn-number">12.1</span>);
+                       bit <span class="syn-number">5</span>: H_ADAPTIVE_MODELS (numeric.md);
+                       bit <span class="syn-number">6</span>: H_FAST_LZ (<span class="syn-number">12.1</span>);
                        other bits: Unsupported
 lanes        <span class="syn-type">u8</span>        L, <span class="syn-number">1</span>..<span class="syn-op">=</span><span class="syn-number">16</span>
 stripe_rows  <span class="syn-type">varint</span>    H &gt; <span class="syn-number">0</span>
@@ -3499,7 +3469,6 @@ records      the head record list (section <span class="syn-number">1</span>):
                id <span class="syn-number">12</span>   (ignorable) the unit table reservation (<span class="syn-number">2.7</span>)
                id <span class="syn-number">19</span>  (critical) near-lossless bounds (<span class="syn-number">2.6</span>; feature
                       near_lossless)
-               id <span class="syn-number">25</span>  (critical) the bilevel table (<span class="syn-number">2.10</span>; feature bilevel)
                id <span class="syn-number">35</span>  (critical) the template tables (<span class="syn-number">2.14</span>; feature
                       template_palettes)
                other even ids: skipped; other odd ids: Unsupported
@@ -3637,10 +3606,8 @@ T[i], i &gt; <span class="syn-number">0</span>  <span class="syn-type">varint</s
 </figure><pre><code>decor        <span class="syn-type">u8</span>        <span class="syn-number">0</span>..<span class="syn-op">=</span><span class="syn-number">3</span> (must be <span class="syn-number">0</span> unless decorrelation is allowed),
                        <span class="syn-number">4</span>: an adaptive color stripe (<span class="syn-number">2.4</span>.<span class="syn-number">1</span>; feature
                        adaptive_color),
-                       <span class="syn-number">0x80</span>: a palette stripe (<span class="syn-number">2.5</span>), <span class="syn-number">0x81</span> / <span class="syn-number">0x82</span>: a
-                       bilevel stripe / bilevel palette stripe (<span class="syn-number">2.10</span>), or
-                       <span class="syn-number">0x83</span> / <span class="syn-number">0x84</span>: a template palette stripe with its own
-                       / the shared entries (<span class="syn-number">2.14</span>)
+                       <span class="syn-number">0x80</span>: a palette stripe (<span class="syn-number">2.5</span>), or
+                       <span class="syn-number">0x81</span> / <span class="syn-number">0x83</span> / <span class="syn-number">0x84</span>: a template palette stripe (<span class="syn-number">2.14</span>)
 weights      (decor<span class="syn-op">=</span><span class="syn-number">4</span>) LSB-first per-lane weight bitstream (<span class="syn-number">2.4</span>.<span class="syn-number">1</span>)
 predictors   ceil(rows/<span class="syn-number">2</span>) <span class="syn-type">bytes</span>, <span class="syn-number">4</span> bits per row (low nibble first), <span class="syn-number">0</span>..<span class="syn-op">=</span><span class="syn-number">6</span>
              (<span class="syn-number">0</span>..<span class="syn-op">=</span><span class="syn-number">9</span> <span class="syn-keyword">in</span> inter frames of samples of at most <span class="syn-number">32</span> bits, section
@@ -3659,7 +3626,7 @@ streams      one per slot (section <span class="syn-number">3</span>)
 </figure><p>An adaptive color <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> (<code>decor = 4</code>) applies a reversible per-lane integer lifting transform to the three 8-bit color <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slots</a> <code>(G, R, B)</code> in pixel space before spatial prediction, instead of fixed residual decorrelation (<code>1..=3</code>).</p>
 <p><strong>Eligibility.</strong> A <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> with <code>decor = 4</code> is valid only when:</p>
 <ul>
-<li>the file's header declares feature 18 (<code>adaptive_color</code>, 0.1),</li>
+<li>the file's header declares feature 15 (<code>adaptive_color</code>, 0.1),</li>
 <li>the payload is a standalone lossless image (not a nested <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a>, alpha or exact-block head of a lossy payload),</li>
 <li>the channel layout is RGB or RGBA with three 8-bit color <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slots</a> <code>[G, R, B]</code> (<code>slot_bits[0..3] = [8, 8, 8]</code>),</li>
 <li>the payload carries no <a class="term" href="#term-near-lossless" title="Numeric coding that allows a declared maximum reconstruction error in the sample domain.">near-lossless</a> bounds (2.6), and</li>
@@ -3731,7 +3698,7 @@ stream       one stream (section <span class="syn-number">3</span>) coded with t
 </div>
 </figure><p>Use the <code><a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a></code> framing in <a href="#v4-4-one-model-definition-and-one-model-id-at-use">SPEC_V4 §§4–6</a>. The framed object kind IDs in <code>DATA</code> remain assigned from the canonical registry above: <code>51</code> (<code>UNIT_DC</code>), <code>53</code> (<code>UNIT_ALPHA</code>), <code>55</code> (<code>UNIT_AC</code>), <code>57</code> (<code>UNIT_EXACT</code>), <code>59</code> (<code>UNIT_STRIPE</code>), <code>63</code> (<code><a class="term" href="#v4-4-one-model-definition-and-one-model-id-at-use" title="4. One model definition and one model ID at use">MODEL_DEFINITION</a></code>), <code>65</code> (<code><a class="term" href="#v4-5-1-spatial-tiles-and-physical-order" title="5.1 Spatial tiles and physical order">TILE_BEGIN</a></code>), and <code>67</code> (<code>TILE_END</code>).</p>
 <p>Inside a lossless <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> (<code>UNIT_STRIPE</code>, including nested <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> and alpha stripes) or compact <a class="term" href="#term-rans" title="Range asymmetric numeral systems. The decoder recovers one symbol at a time from an integer state and a frequency table.">rANS</a> lossy <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> record, trailing unread words at the end of a valid entropy stream are ignored so region decodes that stop early agree with full decodes; writers emit none. A compact rANS payload is still a whole number of 16-bit words, and an exact record must end where its record ends; otherwise the file is <code>Corrupt</code>.</p>
-<p>For bilevel <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripes</a>, Quick packets and template palettes see <a href="#imi-bilevel-quick-and-template-coding">specialized lossless modes</a>.</p>
+<p>For template palettes (including 1-bit bilevel scans) see <a href="#imi-template-palette-coding">template palette coding</a>.</p>
 <h3 id="imi-4-reconstruction">4. Reconstruction <a class="permalink" aria-label="Link to this section" href="#imi-4-reconstruction">#</a></h3>
 <figure class="wire-box b-file wire-layout" aria-label="Reconstruction">
 <figcaption class="wire-label">Reconstruction</figcaption>
@@ -3850,159 +3817,9 @@ stream       one stream (section <span class="syn-number">3</span>) coded with t
 </tbody>
 </table></div>
 <p>Values a map cannot represent reduce as written: Lsb keeps the low bits (through the final <code>mod 2^n</code>), Shift and Replicate drop the low bits, Scale rounds to the nearest step, Offset wraps, F16InF32 gives 0 and UnormF32 rounds and saturates. Under every other map a float's NaN payloads, infinities and signed zeros are bit patterns like any other: their order-mapped bits reduce. <code>RW</code> is the reference left of the pixel and <code>RN</code> the one above, with the edge rules of <code>W</code> and <code>N</code> (lane-local; at a <a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lane</a>'s first column <code>RW = RN</code>; on <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> row 0 <code>RN = R</code>). Only predictor 7 is allowed on stripe row 0. A decoder writing in place into the canvas reads a row's reference before overwriting the row (and keeps it for the next row's 8 or 9). Outside inter frames 7..=9 are invalid. They are also invalid in every image of 64-bit samples (Extended 0.2), inter frames included: <code>R</code> is a coded value of a sample of at most 32 bits, and a stripe of a 64-bit image whose row predictors include 7, 8 or 9 is corrupt. 32-bit frames may use them as specified (the reference encoder writes them only for samples of at most 16 bits).</p>
-</article><article data-source="docs/spec/special.md"><h2 id="imi-bilevel-quick-and-template-coding">Bilevel, Quick and template coding <a class="permalink" aria-label="Link to this section" href="#imi-bilevel-quick-and-template-coding">#</a></h2>
+</article><article data-source="docs/spec/special.md"><h2 id="imi-template-palette-coding">Template palette coding <a class="permalink" aria-label="Link to this section" href="#imi-template-palette-coding">#</a></h2>
 <p><a href="#guide-reading-imi-images-and-archives">Format guide</a></p>
-<p>These modes use the same <a href="#imi-lossless-and-bounded-numeric-coding">sample mapping and stripe geometry</a>. Follow the declared mode to read the <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> body.</p>
-<h4 id="imi-2-10-bilevel-stripes-feature-bilevel">2.10 Bilevel stripes (feature <code>bilevel</code>) <a class="permalink" aria-label="Link to this section" href="#imi-2-10-bilevel-stripes-feature-bilevel">#</a></h4>
-<figure class="wire-box b-file wire-layout" aria-label="Bilevel stripe">
-<figcaption class="wire-label">Bilevel <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a></figcaption>
-<div class="wire-row">
-<div class="wire-field b-meta"><span class="f-label">Bilevel representation</span><span class="f-size">two values</span></div>
-<div class="wire-field b-data"><span class="f-label">Bilevel <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> data</span><span class="f-size">reconstruct positions</span></div>
-</div>
-</figure><p>A payload may code units of two-valued pixels as <em>bilevel <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripes</a></em>: one binary symbol per pixel, coded with a probability that depends on ten nearby pixels, the three-line template of <a href="https://github.com/imazen/imi/blob/main/docs/REFERENCES.md#standards-and-format-specifications">JBIG</a> (ITU-T T.82). Lossless head <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 25 holds one probability per context. The record is gated syntax of feature <code>bilevel</code> and is corrupt in the nested images of a lossy payload. Two stripe layouts use it, each corrupt without record 25:</p>
-<ul>
-<li>0x81, a <em>bilevel <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a></em>: the payload's only <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> has depth 1 (a 1-bit gray image, with or without a Const alpha map); the decoded value is that slot's coded value (else corrupt).</li>
-<li>0x82, a <em>bilevel palette <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a></em>: a palette stripe (2.5) of one or two entries (more is corrupt) whose index <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> is coded as below instead of by predictors and tokens; the decoded value is the entry index (entry 0 for an index past the last entry). It does not need head present bit 0.</li>
-</ul>
-<pre><code>record <span class="syn-number">25</span>    bit stream, LSB-first, exactly ceil(bits / <span class="syn-number">8</span>) <span class="syn-type">bytes</span>:
-  inv        <span class="syn-number">1</span> bit     the coded value of a pixel is v <span class="syn-op">=</span> t xor inv
-  per context c <span class="syn-op">=</span> <span class="syn-number">0</span>..<span class="syn-op">=</span><span class="syn-number">1023</span>:
-    used     <span class="syn-number">1</span> bit
-    p_c      <span class="syn-number">11</span> bits   when used: the probability of t <span class="syn-op">=</span> <span class="syn-number">0</span>, <span class="syn-keyword">in</span> <span class="syn-number">1</span>/M, <span class="syn-op">&lt;=</span> M
-                       (an unused context has p_c <span class="syn-op">=</span> M / <span class="syn-number">2</span>)
-bilevel stripe:
-  decor      <span class="syn-type">u8</span>        <span class="syn-number">0x81</span>
-  stream     the rest of the unit record: one stream (section <span class="syn-number">3</span>)
-bilevel palette stripe:
-  decor      <span class="syn-type">u8</span>        <span class="syn-number">0x82</span>
-  count      <span class="syn-type">u8</span>        n - <span class="syn-number">1</span> (n <span class="syn-op">=</span> <span class="syn-number">1</span> or <span class="syn-number">2</span>)
-  entries    as <span class="syn-keyword">in</span> <span class="syn-number">2.5</span>
-  stream     the rest of the unit record
-</code></pre>
-<p><a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">Lanes</a> and steps are those of 2.3. Each step has one phase: for every active lane in ascending order, the lane's pixel at <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> row <code>r</code> and <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> column <code>c = l * lw + x</code> (lane <code>l</code>, lane column <code>x</code>) decodes <code>t</code> from the context</p>
-<pre><code>ctx <span class="syn-op">=</span> sum over k of t(r + dy_k, c + dx_k) &lt;&lt; k
-
-k          <span class="syn-number">0</span>    <span class="syn-number">1</span>    <span class="syn-number">2</span>    <span class="syn-number">3</span>    <span class="syn-number">4</span>    <span class="syn-number">5</span>    <span class="syn-number">6</span>    <span class="syn-number">7</span>    <span class="syn-number">8</span>    <span class="syn-number">9</span>
-(dy, dx)  -<span class="syn-number">2</span>-<span class="syn-number">1</span> -<span class="syn-number">2</span> <span class="syn-number">0</span> -<span class="syn-number">2</span>+<span class="syn-number">1</span> -<span class="syn-number">1</span>-<span class="syn-number">2</span> -<span class="syn-number">1</span>-<span class="syn-number">1</span> -<span class="syn-number">1</span> <span class="syn-number">0</span> -<span class="syn-number">1</span>+<span class="syn-number">1</span> -<span class="syn-number">1</span>+<span class="syn-number">2</span>  <span class="syn-number">0</span>-<span class="syn-number">2</span>  <span class="syn-number">0</span>-<span class="syn-number">1</span>
-</code></pre>
-<p>where <code>t(y, x)</code> is 0 for rows above the <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> (<code>y &lt; 0</code>) and for columns outside the <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> (<code>x &lt; 0</code> or <code>x &gt;= gw</code>), and a pixel of the current row left of the <a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lane</a>'s first column (<code>dy = 0</code>, <code>c + dx &lt; l * lw</code>) reads the pixel one row up at the same column instead (0 on stripe row 0): the lane to the left decodes it later in the same row. Template pixels on the rows above cross lane boundaries like any other pixel (unlike the lane-local neighbors of 2.3). With <code>p = p_ctx</code> and <code><a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> = x_l mod M</code>:</p>
-<pre><code>t   <span class="syn-op">=</span> <span class="syn-number">1</span> <span class="syn-keyword">if</span> slot <span class="syn-op">&gt;=</span> p, <span class="syn-keyword">else</span> <span class="syn-number">0</span>
-x_l <span class="syn-op">=</span> (t ? M - p : p) * (x_l &gt;&gt; <span class="syn-number">10</span>) + slot - (t ? p : <span class="syn-number">0</span>)
-renormalize (<span class="syn-number">3.1</span>)
-</code></pre>
-<p>The value <code>v = t xor inv</code> is the coded value of a bilevel <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a>, which goes through the <a class="term" href="#term-channel-map" title="The rule that translates a channel’s stored samples into coded values and back.">channel map</a> (section 4, step 4), or the entry index of a bilevel palette stripe. A unit of an inter frame decoded this way does not read the reference.</p>
-<h4 id="imi-2-13-quick-pixel-units">2.13 Quick-pixel units <a class="permalink" aria-label="Link to this section" href="#imi-2-13-quick-pixel-units">#</a></h4>
-<figure class="wire-box b-file wire-layout" aria-label="Quick-pixel unit">
-<figcaption class="wire-label">Quick-pixel unit</figcaption>
-<div class="wire-row">
-<div class="wire-field b-feat"><span class="f-label">Unit kind</span><span class="f-size">select packet grammar</span></div>
-<div class="wire-field b-data"><span class="f-label">Packets or raw samples</span><span class="f-size">exact numeric <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a></span></div>
-</div>
-</figure><p>Feature 22 <code>quick_pixels</code> selects a lossless coding alternative through head presence bit 3. It preserves every stored sample bit, including unused significant bits, signed representations, floating-point NaNs and negative zero. Channel and color meaning remain in the normal header; this mode performs no color conversion. Older decoders reject the feature at header admission.</p>
-<p>With bit 3 set, <code><a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lanes</a></code> MUST be 1. The <a class="term" href="#term-channel-map" title="The rule that translates a channel’s stored samples into coded values and back.">channel maps</a>, <code>models_len</code> and <code><a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">models</a></code> are absent. The optional head-record list follows <code>group_cols</code> directly. <a class="term" href="#v4-palette-rows" title="Palette rows">Palette</a>, seed-bank, <a class="term" href="#term-near-lossless" title="Numeric coding that allows a declared maximum reconstruction error in the sample domain.">near-lossless</a> and bilevel syntax MUST NOT accompany quick coding. Unit hints, reservations, indexes, checksums and unit ordering are unchanged. Each main <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> (id 59) contains a one-byte mode followed by its body:</p>
-<ul>
-<li><strong>0, raw:</strong> exactly <code>unit_width * unit_height * channels * sample_bytes</code> bytes, row-major interleaved, each sample little-endian.</li>
-<li><strong>1, packets:</strong> the packet stream below, with exactly that many pixels and no trailing bytes. No inner signature, dimensions or end marker occurs.</li>
-<li><strong>2, bit-smart <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a>:</strong> the exact byte-plane body in 2.13.1. It requires lossless head bit 4 and feature 15.</li>
-<li>Other modes are <code>Unsupported</code>; missing mode/body bytes are <code>Corrupt</code>.</li>
-</ul>
-<p>Each unit starts independently. Let <code>D</code> be the sample storage width (8, 16, 32 or 64). All arithmetic is unsigned modulo <code>2^D</code>, even for signed or float sample types. Maintain tuple <code>(r,g,b,a)</code>, initially <code>(0,0,0,2^D-1)</code>, and a 64-entry tuple cache initially all zero. One/two-channel storage represents <code>(x,x,x,a)</code>; three/four-channel storage represents <code>(x,y,z,a)</code>. A missing fourth component is internal state only. For CMYK the fourth component is K; this tuple convention never changes its channel identity or interpretation.</p>
-<p>Read the next byte, testing literal values before the top-two-bit families:</p>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th>Tag</th>
-<th>Operation</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>FE</code></td>
-<td>Read one color word for 1/2-channel images or three for 3/4-channel images; preserve <code>a</code>.</td>
-</tr>
-<tr>
-<td><code>FF</code></td>
-<td>As <code>FE</code>, followed by one word for <code>a</code>.</td>
-</tr>
-<tr>
-<td><code>00xxxxxx</code></td>
-<td>Replace the tuple with cache entry <code>xxxxxx</code>.</td>
-</tr>
-<tr>
-<td><code>01rrggbb</code></td>
-<td>Add each two-bit field minus 2 to <code>r,g,b</code>; preserve <code>a</code>.</td>
-</tr>
-<tr>
-<td><code>10gggggg</code> then <code>rrrrbbbb</code></td>
-<td>Let <code>dg=gggggg-32</code>; add <code>dg+rrrr-8</code>, <code>dg</code>, <code>dg+bbbb-8</code> to <code>r,g,b</code>; preserve <code>a</code>.</td>
-</tr>
-<tr>
-<td><code>11xxxxxx</code> (except <code>FE/FF</code>)</td>
-<td>Output the previous tuple <code>xxxxxx+1</code> times (1–62).</td>
-</tr>
-</tbody>
-</table></div>
-<p>Literal words are little-endian and <code>D/8</code> bytes each. For 1/2-channel storage, color literals set all three color tuple components to the same word. After <strong>every output pixel</strong>, insert its complete tuple into the cache. Its index is <code>(3*fold(r)+5*fold(g)+7*fold(b)+11*fold(a)) mod 64</code>, where <code>fold</code> sums all bytes of a word. For 1/2-channel images the three color components MUST be equal at every output pixel; otherwise the stream is <code>Corrupt</code>. Emit the storage's 1–4 components without interpreting their bits. Runs may cross rows within a unit but MUST NOT exceed its pixel count. A decoder validates the stream's end when the last unit row is decoded; region requests need not decode unrequested later rows.</p>
-<p>The initial zero tuples occupy every cache <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> even though their hash is zero. An INDEX selecting an untouched initial slot still inserts its tuple at the computed hash above; slot zero may previously have held another tuple.</p>
-<p>An encoder may choose raw whenever packets would be larger. This choice needs no separate feature or entropy <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> and cannot change reconstructed pixels. Quick units have no reference predictor; an animation may still inherit pixels outside a changed rectangle or reuse an empty frame through the common renderer.</p>
-<p>Decoder scheduling does not alter this grammar. Independent units may be reconstructed in any order into their corresponding output rectangles; tuple and cache state MUST NOT cross unit boundaries. An implementation may reconstruct several streams together or use fewer workers than requested, provided it preserves the per-unit packet state, output bits and extent checks above.</p>
-<p>The packet families follow Dominic Szablewski's <a href="https://qoiformat.org/qoi-specification.pdf">QOI v1.0 specification</a>. The generalized sample widths and IMI framing above are IMI syntax, not QOI files. The implementation is original; provenance and interoperability evidence are linked from <a href="https://github.com/imazen/imi/blob/main/tools/codec-speed/quick-pixels/README.md">the quick-pixel study</a>.</p>
-<h4 id="imi-2-13-1-exact-bit-smart-quick-units">2.13.1 Exact bit-smart quick units <a class="permalink" aria-label="Link to this section" href="#imi-2-13-1-exact-bit-smart-quick-units">#</a></h4>
-<figure class="wire-box b-file wire-layout" aria-label="Bit-smart Quick">
-<figcaption class="wire-label">Bit-smart Quick</figcaption>
-<div class="wire-row">
-<div class="wire-field b-meta"><span class="f-label">Bit layout</span><span class="f-size">sample depth and packing</span></div>
-<div class="wire-field b-data"><span class="f-label">Packed samples or packets</span><span class="f-size">exact <a class="term" href="#imi-2-13-quick-pixel-units" title="2.13 Quick-pixel units">Quick-pixel</a> unit</span></div>
-</div>
-</figure><p>Feature 15 <code>quick_bit_smarts</code> and lossless head bit 4 allow unit mode 2; head bit 4 without bit 3 or without feature 15 is <code>Corrupt</code>. A mode-2 unit without head bit 4 is <code>Corrupt</code>. Maps/<a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">models</a> remain absent. Encoding is opt-in; ordinary quick encoding keeps its existing wire bytes. Over-declaring the feature is allowed, and raw/ordinary packet units may coexist with mode 2.</p>
-<p>There are exactly <code>N = channels * sample_bytes</code> byte <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a>, in stored component order, least-significant byte first within each sample. After the unit mode byte, read N minimal <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">LEB128</a> plane-body lengths, then those N bodies consecutively. Lengths include each plane's kind and metadata. The bodies must occupy the unit exactly. Each plane reconstructs <code>unit_width * unit_height</code> bytes in row order. No per-plane dimensions, sample meaning or cross-unit state are introduced.</p>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th>Kind</th>
-<th>Body after the kind byte</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>0</td>
-<td>Exactly one raw byte per pixel.</td>
-</tr>
-<tr>
-<td>1</td>
-<td>The 2.13 packet stream with one stored component and 8-bit words; no signature/end marker.</td>
-</tr>
-<tr>
-<td>2</td>
-<td>Exactly one constant byte.</td>
-</tr>
-<tr>
-<td>3</td>
-<td><code>base u8</code>, <code>mask u8</code>, densely packed compact values, LSB-first.</td>
-</tr>
-<tr>
-<td>4</td>
-<td><code>base u8</code>, <code>mask u8</code>, compact values encoded with the same one-component 8-bit packets as kind 1.</td>
-</tr>
-<tr>
-<td>5</td>
-<td><code>entry_count_minus_one u8</code>, strictly increasing byte values, densely packed dictionary indices.</td>
-</tr>
-<tr>
-<td>6</td>
-<td>The same dictionary prefix as kind 5, then indices encoded as one-component 8-bit packets.</td>
-</tr>
-<tr>
-<td>7</td>
-<td>Exactly one earlier byte-plane ordinal, whose reconstructed bytes this <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> repeats.</td>
-</tr>
-</tbody>
-</table></div>
-<p>For kinds 3 and 4, <code>base &amp; mask</code> MUST be zero and <code>popcount(mask)</code> MUST be 1–7. The compact value's bit i fills the i-th set mask bit, from least to most significant; other output bits equal base. Kind 3 has exactly <code>ceil(pixel_count * popcount(mask) / 8)</code> packed bytes, with unused final bits zero. Kind 4 requires each decoded compact value to fit that bit count. Kinds 1, 4 and 6 retain the packet stream's hidden tuple component and cache rules; it does not become a stored alpha channel. Runs may cross <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> rows but not the plane's pixel count. Every packet stream ends exactly when its final row completes. Kinds 5/6 have 2–256 entries and index width <code>ceil(log2(entry_count))</code> (1–8). Kind 5 has exactly <code>ceil(pixel_count * index_width / 8)</code> packed bytes and zero unused final bits. Every decoded index MUST name an entry. Kind 7's ordinal MUST be less than this plane's ordinal; references are local to the unit and cannot form cycles or external dependencies. Unknown kinds are <code>Unsupported</code>; malformed lengths, masks, compact values, padding, packet streams or trailing bytes are <code>Corrupt</code>.</p>
-<p>Reinterleave the <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a> to exact little-endian stored samples. Bit patterns, including float NaNs/signed zero, opaque/undefined alpha and stored bits outside a significant-bit declaration, MUST be unchanged. This preprocessing uses the bits that actually occur; it does not discard bits based on metadata, convert float values, or reinterpret color/channels.</p>
-<p>The cheap encoder policy considers raw/constant/dense-mask/dictionary bodies and duplicate-plane reuse. The packet policy additionally considers packets on the original, compacted and dictionary-indexed byte values. An encoder may choose any exact valid representation, including an ordinary raw/packet unit when smaller. Policy/selection heuristics are not wire semantics. The renderer and metadata remain common to every mode.</p>
-<p>The decoder retains at most N <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> states plus one interleaved row's byte scratch for each live unit. It borrows bounded plane ranges from the unit; there is no full decoded-plane allocation in production. Admission charges that state/scratch and mask/packet reconstruction work before <a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a> decoding.</p>
+<p>Template palette <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripes</a> use the same <a href="#imi-lossless-and-bounded-numeric-coding">sample mapping and stripe geometry</a>, including 1-bit bilevel and 2-color palette scans.</p>
 <h4 id="imi-2-14-template-palette-stripes-feature-template-palettes">2.14 Template palette stripes (feature <code>template_palettes</code>) <a class="permalink" aria-label="Link to this section" href="#imi-2-14-template-palette-stripes-feature-template-palettes">#</a></h4>
 <figure class="wire-box b-file wire-layout" aria-label="Template palette">
 <figcaption class="wire-label">Template palette</figcaption>
@@ -4010,57 +3827,66 @@ renormalize (<span class="syn-number">3.1</span>)
 <div class="wire-field b-meta"><span class="f-label"><a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">Stripe</a> palette</span><span class="f-size">exact sample tuples</span></div>
 <div class="wire-field b-data"><span class="f-label">Template and exception tokens</span><span class="f-size">reconstruct indices</span></div>
 </div>
-</figure><p>A payload may code a palette <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> (2.5) of up to 256 entries with a template <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> instead of predictors and tokens. Per pixel, one binary symbol says whether the pixel's index differs from its left neighbor's, in a context of which nearby pixels equal that neighbor. A pixel that differs then tries up to five neighboring indices in turn, and an index none of them matches is coded directly. A row equal to the row above codes nothing (a <em>typical row</em>). Lossless head <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 35 holds the probabilities, the direct-index table and optionally entries shared by the payload's stripes. The record is gated syntax of feature <code>template_palettes</code> and is corrupt in the nested images of a lossy payload and in a payload of quick-pixel units (2.13). Stripe layouts 0x83 and 0x84 use it and are corrupt without record 35; they do not need head present bit 0.</p>
+</figure><p>A payload may code a palette <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> (2.5) of up to 256 entries (including 1-bit bilevel images via a 2-entry shared palette) with a template <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> instead of predictors and tokens. Per pixel, one binary symbol says whether the pixel's index differs from its left neighbor's, in a context of which nearby pixels equal that neighbor. When <code>n &gt;= 3</code>, a pixel that differs tries up to five neighboring indices in turn, and an index none of them matches is coded directly. A row equal to the row above codes nothing (a <em>typical row</em>). Lossless head <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 35 holds the probabilities, the optional direct-index table, and optional shared entries. The record is gated syntax of feature <code>template_palettes</code> (feature 13) and is corrupt in the nested images of a lossy payload and in a rANS-free head (<code>H_NO_RANS</code>). Stripe layouts <code>0x81</code> (shared entries without typical-row bitmap), <code>0x83</code> (own entries with typical-row bitmap), and <code>0x84</code> (shared entries with typical-row bitmap) use it and are corrupt without record 35; they do not need head present bit 0.</p>
 <pre><code>record <span class="syn-number">35</span>    bit stream, LSB-first, exactly ceil(bits / <span class="syn-number">8</span>) <span class="syn-type">bytes</span>:
   prec       <span class="syn-number">3</span> bits    probabilities have b <span class="syn-op">=</span> <span class="syn-number">4</span> + prec bits (<span class="syn-number">4</span>..<span class="syn-op">=</span><span class="syn-number">11</span>)
+  binary     <span class="syn-number">1</span> bit     <span class="syn-number">1</span> <span class="syn-op">=</span> binary-only (n <span class="syn-op">&lt;=</span> <span class="syn-number">2</span>, candidate/escape fields omitted)
   per context c <span class="syn-op">=</span> <span class="syn-number">0</span>..<span class="syn-op">=</span><span class="syn-number">1023</span> (phase <span class="syn-number">0</span>):
     used     <span class="syn-number">1</span> bit
     v_c      b bits    when used: p_c, the probability that the pixel
                        equals W (below); an unused context has p_c <span class="syn-op">=</span> M / <span class="syn-number">2</span>
-  per context c <span class="syn-op">=</span> <span class="syn-number">0</span>..<span class="syn-op">=</span><span class="syn-number">39</span> (candidate phases):
-    used     <span class="syn-number">1</span> bit
-    v_c      b bits    when used: q_c, the probability that the pixel
+  when binary <span class="syn-op">==</span> <span class="syn-number">0</span>:
+    per context c <span class="syn-op">=</span> <span class="syn-number">0</span>..<span class="syn-op">=</span><span class="syn-number">39</span> (candidate phases):
+      used   <span class="syn-number">1</span> bit
+      v_c    b bits    when used: q_c, the probability that the pixel
                        equals the candidate (unused: M / <span class="syn-number">2</span>)
-  escape     <span class="syn-number">1</span> bit
-  table      when escape is <span class="syn-number">1</span>: one table as <span class="syn-keyword">in</span> <span class="syn-number">3.3</span> over index symbols
+    escape   <span class="syn-number">1</span> bit
+    table    when escape is <span class="syn-number">1</span>: one table as <span class="syn-keyword">in</span> <span class="syn-number">3.3</span> over index symbols
              <span class="syn-number">0</span>..<span class="syn-op">=</span><span class="syn-number">255</span> (the direct-index table)
   shared     <span class="syn-number">1</span> bit
-  entries    when shared is <span class="syn-number">1</span>: count, <span class="syn-number">8</span> bits, n - <span class="syn-number">1</span> (n <span class="syn-op">=</span> <span class="syn-number">1</span>..<span class="syn-op">=</span><span class="syn-number">256</span>), <span class="syn-keyword">then</span> n
-             entries, each per slot <span class="syn-keyword">in</span> slot order the coded value <span class="syn-keyword">in</span> the
-             slot&#x27;s depth bits (every slot at most <span class="syn-number">16</span> bits deep)
+  entries    when shared is <span class="syn-number">1</span>: count, <span class="syn-number">8</span> bits, n - <span class="syn-number">1</span> (n <span class="syn-op">=</span> <span class="syn-number">1</span>..<span class="syn-op">=</span><span class="syn-number">256</span>; n <span class="syn-op">&lt;=</span> <span class="syn-number">2</span> when
+             binary <span class="syn-op">==</span> <span class="syn-number">1</span>), <span class="syn-keyword">then</span> n entries, each per slot <span class="syn-keyword">in</span> slot order the
+             coded value <span class="syn-keyword">in</span> the slot&#x27;s depth bits (every slot at most <span class="syn-number">16</span> bits deep)
 template palette stripe:
-  decor      <span class="syn-type">u8</span>        <span class="syn-number">0x83</span> (own entries) or <span class="syn-number">0x84</span> (the shared entries)
-  count      <span class="syn-type">u8</span>        <span class="syn-number">0x83</span> only: n - <span class="syn-number">1</span> (n <span class="syn-op">=</span> <span class="syn-number">1</span>..<span class="syn-op">=</span><span class="syn-number">256</span> entries)
+  decor      <span class="syn-type">u8</span>        <span class="syn-number">0x81</span> (shared entries, no typical-row bitmap),
+                       <span class="syn-number">0x83</span> (own entries, with typical-row bitmap), or
+                       <span class="syn-number">0x84</span> (shared entries, with typical-row bitmap)
+  count      <span class="syn-type">u8</span>        <span class="syn-number">0x83</span> only: n - <span class="syn-number">1</span> (n <span class="syn-op">=</span> <span class="syn-number">1</span>..<span class="syn-op">=</span><span class="syn-number">256</span>; n <span class="syn-op">&lt;=</span> <span class="syn-number">2</span> when binary <span class="syn-op">==</span> <span class="syn-number">1</span>)
   entries    <span class="syn-number">0x83</span> only: as <span class="syn-keyword">in</span> <span class="syn-number">2.5</span>
-  rows       ceil(rows / <span class="syn-number">8</span>) <span class="syn-type">bytes</span>, LSB-first: bit r is <span class="syn-number">1</span> when stripe row r
-             repeats the row above (row <span class="syn-number">0</span> repeats a row of index <span class="syn-number">0</span>); bits
-             past the last row are <span class="syn-number">0</span>
-  stream     the rest of the unit record: one stream (section <span class="syn-number">3</span>)
+  rows       <span class="syn-number">0x83</span> / <span class="syn-number">0x84</span> only: ceil(rows / <span class="syn-number">8</span>) <span class="syn-type">bytes</span>, LSB-first: bit r is <span class="syn-number">1</span> when
+             stripe row r repeats the row above (row <span class="syn-number">0</span> repeats a row of index <span class="syn-number">0</span>);
+             bits past the last row are <span class="syn-number">0</span>
+  stream     the rest of the unit record: empty when every row is typical
+             (Corrupt <span class="syn-keyword">if</span> nonempty), <span class="syn-keyword">else</span> one rANS stream (section <span class="syn-number">3</span>)
 </code></pre>
-<p>A probability is <code>v</code> itself when <code>b = 11</code> (corrupt above <code>M</code>), else <code>v * 2^(10 - b)</code>. Layout 0x84 is corrupt when <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 35 has no shared entries; its <code>n</code> and entries are the record's.</p>
-<p>The <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> decodes an index <code>i(r, c)</code> per pixel. <a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">Lanes</a> and steps are those of 2.3, and the ten template pixels <code>t_k = i(r + dy_k, c + dx_k)</code> are those of 2.10 with the same rules: 0 for rows above the stripe and columns outside the <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a>, and a pixel of the current row left of the lane's first column reads the pixel one row up at the same column. <code>W = t_9</code> is the left neighbor. A typical row (its bit set) copies the row above, decodes no symbol and <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaves</a> every state unchanged; the template of later rows reads the copied values. Every other row decodes, per step, these phases, each over the lanes taking part in ascending lane order, so words are consumed in order (step, phase, lane):</p>
+<p>A probability is <code>v</code> itself when <code>b = 11</code> (corrupt above <code>M</code>), else <code>v * 2^(10 - b)</code>. Layouts <code>0x81</code> and <code>0x84</code> are corrupt when <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 35 has no shared entries; their <code>n</code> and entries are the record's.</p>
+<p>The <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> decodes an index <code>i(r, c)</code> per pixel. <a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">Lanes</a> and steps are those of 2.3, and the ten template pixels <code>t_k = i(r + dy_k, c + dx_k)</code> are:</p>
+<pre><code>k          <span class="syn-number">0</span>    <span class="syn-number">1</span>    <span class="syn-number">2</span>    <span class="syn-number">3</span>    <span class="syn-number">4</span>    <span class="syn-number">5</span>    <span class="syn-number">6</span>    <span class="syn-number">7</span>    <span class="syn-number">8</span>    <span class="syn-number">9</span>
+(dy, dx)  -<span class="syn-number">2</span>-<span class="syn-number">1</span> -<span class="syn-number">2</span> <span class="syn-number">0</span> -<span class="syn-number">2</span>+<span class="syn-number">1</span> -<span class="syn-number">1</span>-<span class="syn-number">2</span> -<span class="syn-number">1</span>-<span class="syn-number">1</span> -<span class="syn-number">1</span> <span class="syn-number">0</span> -<span class="syn-number">1</span>+<span class="syn-number">1</span> -<span class="syn-number">1</span>+<span class="syn-number">2</span>  <span class="syn-number">0</span>-<span class="syn-number">2</span>  <span class="syn-number">0</span>-<span class="syn-number">1</span>
+</code></pre>
+<p>where <code>t(y, x)</code> is 0 for rows above the <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> (<code>y &lt; 0</code>) and for columns outside the <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> (<code>x &lt; 0</code> or <code>x &gt;= gw</code>), and a pixel of the current row left of the <a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lane</a>'s first column (<code>dy = 0</code>, <code>c + dx &lt; l * lw</code>) reads the pixel one row up at the same column instead (0 on stripe row 0). <code>W = t_9</code> is the left neighbor. A typical row (its bit set in <code>rows</code>) copies the row above, decodes no symbol and <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaves</a> every state unchanged; when every row in the stripe is typical, <code>stream</code> is omitted (0 bytes) and every row copies the row above. Every other row decodes, per step, these phases, each over the lanes taking part in ascending lane order, so words are consumed in order <code>(step, phase, lane)</code>:</p>
 <ol>
-<li><strong>Phase 0</strong>, every active <a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lane</a>: with <code>ctx = (W == 0) &lt;&lt; 9 | sum over k = 0..=8 of (t_k == W) &lt;&lt; k</code>, <code>p = p_ctx</code> and <code><a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> = x_l mod M</code>, decode <code>m = 1 if slot &gt;= p, else 0</code> and update the state as in 2.10 (with <code>t = m</code>), then renormalize (3.1). <code>m = 0</code>: <code>i = W</code>. <code>m = 1</code> with <code>n &lt;= 2</code>: <code>i = 1 - W</code> (<code>W</code> is 0 or 1). <code>m = 1</code> with <code>n &gt;= 3</code>: the lane is <em>open</em>.</li>
-<li><strong>Candidate phases</strong> <code>j = 0..=4</code>: candidate <code>c_j</code> is <code>t_5, t_6, t_4, t_8, t_1</code> (N, NE, NW, WW, NN). An open <a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lane</a> takes part when <code>c_j</code> differs from <code>W</code> and from <code>c_0 .. c_(j-1)</code>. With <code>q = q_(8 j + min(count of k = 0..=9 with t_k == c_j, 7))</code>, decode <code>b = 1 if <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> &gt;= q, else 0</code> and update the state the same way; <code>b = 0</code>: <code>i = c_j</code>, and the lane is no longer open.</li>
-<li><strong>Escape phase</strong>, every <a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lane</a> still open: decode a symbol <code>s</code> with the direct-index table as a token (3.1: <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> lookup, state update, renormalize) and set <code>i = s</code>. Without the table the escape decodes 0 and <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaves</a> the state unchanged (all of <code>M</code> on symbol 0).</li>
+<li><strong>Phase 0</strong>, every active <a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lane</a>: with <code>ctx = (W == 0) &lt;&lt; 9 | sum over k = 0..=8 of (t_k == W) &lt;&lt; k</code>, <code>p = p_ctx</code> and <code><a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> = x_l mod M</code>, decode <code>m = 1 if slot &gt;= p, else 0</code>, update <code>x_l = (m ? M - p : p) * (x_l &gt;&gt; 10) + slot - (m ? p : 0)</code>, and renormalize (3.1). <code>m = 0</code>: <code>i = W</code>. <code>m = 1</code> with <code>n &lt;= 2</code>: <code>i = 1 - W</code> (<code>W</code> is 0 or 1). <code>m = 1</code> with <code>n &gt;= 3</code>: the lane is <em>open</em>.</li>
+<li><strong>Candidate phases</strong> <code>j = 0..=4</code> (only when <code>n &gt;= 3</code>): candidate <code>c_j</code> is <code>t_5, t_6, t_4, t_8, t_1</code> (N, NE, NW, WW, NN). An open <a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lane</a> takes part when <code>c_j</code> differs from <code>W</code> and from <code>c_0 .. c_(j-1)</code>. With <code>q = q_(8 j + min(count of k = 0..=9 with t_k == c_j, 7))</code>, decode <code>b = 1 if <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> &gt;= q, else 0</code> and update the state the same way; <code>b = 0</code>: <code>i = c_j</code>, and the lane is no longer open.</li>
+<li><strong>Escape phase</strong> (only when <code>n &gt;= 3</code>), every <a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lane</a> still open: decode a symbol <code>s</code> with the direct-index table as a token (3.1: <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> lookup, state update, renormalize) and set <code>i = s</code>. Without the table the escape decodes 0 and <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaves</a> the state unchanged (all of <code>M</code> on symbol 0).</li>
 </ol>
 <p>Each index <code>i</code> selects entry <code>i</code> of the <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> (entry 0 when <code>i &gt;= n</code>), and its <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> values go through the <a class="term" href="#term-channel-map" title="The rule that translates a channel’s stored samples into coded values and back.">channel maps</a> (section 4, step 4) as in 2.5. A unit of an inter frame decoded this way does not read the reference.</p>
-<p>With two entries the phase 0 context is a bijection of the bilevel context (2.10) on the values themselves, so a decoder may slide that context from step to step and look the probability up one step ahead, as for bilevel <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripes</a>.</p>
+<p>With two entries the phase 0 context is a bijection of the 10-pixel binary template context on the values themselves, so a decoder slides that context from step to step and prefetches the probability one step ahead.</p>
 </article><article data-source="docs/spec/filters.md"><h2 id="v4-byte-filtered-groups">Byte-filtered groups <a class="permalink" aria-label="Link to this section" href="#v4-byte-filtered-groups">#</a></h2>
 <p><a href="#guide-reading-imi-images-and-archives">Format guide</a> · <a href="#v4-shared-byte-filters">Filter registry</a> · <a href="#pack-bounded-byte-packing">Byte codecs</a></p>
 <h3 id="v4-12-byte-filtered-groups">12. Byte-filtered groups <a class="permalink" aria-label="Link to this section" href="#v4-12-byte-filtered-groups">#</a></h3>
 <figure class="wire-box b-file wire-layout" aria-label="One selector byte">
 <figcaption class="wire-label">One selector byte</figcaption>
 <div class="wire-row">
-<div class="wire-field b-pred"><span class="f-label">Filter ID</span><span class="f-size">bits 7–3 · 0 to 26</span></div>
+<div class="wire-field b-pred"><span class="f-label">Filter ID</span><span class="f-size">bits 7–3 · 0 to 24</span></div>
 <div class="wire-field b-feat"><span class="f-label">Method</span><span class="f-size">bits 2–0 · 2 <a class="term" href="#pack-zstandard-frame" title="Zstandard frame">Zstd</a> / 3 <a class="term" href="#pack-minlz-block" title="MinLZ block">MinLZ</a> / 4 <a class="term" href="#pack-misa77-stream" title="misa77 stream">misa77</a></span></div>
 </div>
-</figure><p>Choose how to arrange the samples and how to compress the resulting bytes. All three compressors share <a href="#v4-shared-byte-filters">27 filters</a>. The image header supplies the channel count and sample type.</p>
+</figure><p>Choose how to arrange the samples and how to compress the resulting bytes. All three compressors share <a href="#v4-shared-byte-filters">25 filters</a>. The image header supplies the channel count and sample type.</p>
 <pre><code class="language-text">group     <span class="syn-op">=</span> unit_id:<span class="syn-type">varint</span> | selector:<span class="syn-type">u8</span> | compressed <span class="syn-type">bytes</span> | group pixel checks
 selector  <span class="syn-op">=</span> (filter &lt;&lt; <span class="syn-number">3</span>) | method
               bits <span class="syn-number">7</span>…<span class="syn-number">3</span>      bits <span class="syn-number">2</span>…<span class="syn-number">0</span>
 </code></pre>
-<p>For example, <a href="#v4-packed-rows-palettes-and-opaque-alpha">filter 15</a> predicts packed rows. Its selector is <code>0x7a</code> with <a class="term" href="#pack-zstandard-frame" title="Zstandard frame">Zstd</a>, <code>0x7b</code> with <a class="term" href="#pack-minlz-block" title="MinLZ block">MinLZ</a> and <code>0x7c</code> with <a class="term" href="#pack-misa77-stream" title="misa77 stream">misa77</a>. The row modes and residuals have the same layout in all three cases. A palette, including a single color, goes inside the compressed bytes.</p>
+<p>For example, <a href="#v4-packed-rows-palettes-and-opaque-alpha">filter 14</a> predicts packed <a class="term" href="#v4-row-prediction" title="Row prediction">SubGreen</a> rows. Its selector is <code>0x72</code> with <a class="term" href="#pack-zstandard-frame" title="Zstandard frame">Zstd</a>, <code>0x73</code> with <a class="term" href="#pack-minlz-block" title="MinLZ block">MinLZ</a> and <code>0x74</code> with <a class="term" href="#pack-misa77-stream" title="misa77 stream">misa77</a>. The row modes and residuals have the same layout in all three cases. A palette, including a single color, goes inside the compressed bytes.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -4073,25 +3899,25 @@ selector  <span class="syn-op">=</span> (filter &lt;&lt; <span class="syn-number
 <tr>
 <td>2</td>
 <td><a href="#v4-zstd-frames">Zstd frame</a></td>
-<td>5</td>
+<td>3</td>
 </tr>
 <tr>
 <td>3</td>
 <td><a href="#pack-minlz-block">MinLZ block</a></td>
-<td>8</td>
+<td>6</td>
 </tr>
 <tr>
 <td>4</td>
 <td><a href="#pack-misa77-stream">misa77 stream</a></td>
-<td>8</td>
+<td>6</td>
 </tr>
 </tbody>
 </table></div>
 <p>Methods 2 and 3 have the same meaning in <a href="#pack-bounded-byte-packing">byte packs</a>. Method 4 is available only for pixel <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">groups</a>. Groups derive their length bounds from geometry and the filter. They carry no separate pack length, filter flags or compressor tag.</p>
 <p><strong>Mixing with <a href="#v4-numeric-setup-and-adaptive-models">rANS</a></strong></p>
 <ul>
-<li>With bit 5 or 8 set, every kind-59 <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> carries a selector, even if only one method is enabled. Exactly <code>0x00</code> selects <a class="term" href="#term-rans" title="Range asymmetric numeral systems. The decoder recovers one symbol at a time from an integer state and a frequency table.">rANS</a> when permitted.</li>
-<li>With both bits clear, follow the <a href="#v4-numeric-setup-and-adaptive-models">numeric or Quick grammar</a>. A baseline-only stream has no selector.</li>
+<li>With bit 3 or 6 set, every kind-59 <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> carries a selector, even if only one method is enabled. Exactly <code>0x00</code> selects <a class="term" href="#term-rans" title="Range asymmetric numeral systems. The decoder recovers one symbol at a time from an integer state and a frequency table.">rANS</a> when permitted.</li>
+<li>With both bits clear, follow the <a href="#v4-numeric-setup-and-adaptive-models">numeric grammar</a>. A baseline-only stream has no selector.</li>
 <li>Reject missing selectors, other values with method 0, methods 1 and 5–7, disabled methods and unassigned filters as <code>Corrupt</code>.</li>
 </ul>
 <h4 id="v4-12-1-setup-and-group-boundaries">12.1 Setup and group boundaries <a class="permalink" aria-label="Link to this section" href="#v4-12-1-setup-and-group-boundaries">#</a></h4>
@@ -4114,34 +3940,39 @@ selector  <span class="syn-op">=</span> (filter &lt;&lt; <span class="syn-number
 </thead>
 <tbody>
 <tr>
-<td>5 <code>H_ZSTD_GROUPS</code></td>
-<td>34</td>
+<td>2 <code>H_NO_RANS</code></td>
+<td>—</td>
+<td>Removes <a class="term" href="#term-rans" title="Range asymmetric numeral systems. The decoder recovers one symbol at a time from an integer state and a frequency table.">rANS</a> (requires bit 3 or 6)</td>
+</tr>
+<tr>
+<td>3 <code>H_ZSTD_GROUPS</code></td>
+<td>17</td>
 <td>Enables method 2</td>
 </tr>
 <tr>
-<td>6 <code><a class="term" href="#v4-12-2-1-shared-zstd-context-h-zstd-dict" title="12.2.1 Shared Zstd context (H_ZSTD_DICT)">H_ZSTD_DICT</a></code></td>
-<td>35</td>
-<td>Adds a <a href="#v4-zstd-frames">shared dictionary</a>. Requires bit 5</td>
+<td>4 <code><a class="term" href="#v4-12-2-1-shared-zstd-context-h-zstd-dict" title="12.2.1 Shared Zstd context (H_ZSTD_DICT)">H_ZSTD_DICT</a></code></td>
+<td>18</td>
+<td>Adds a <a href="#v4-zstd-frames">shared dictionary</a>. Requires bit 3</td>
 </tr>
 <tr>
-<td>8 <code>H_FAST_LZ</code></td>
-<td>36</td>
+<td>6 <code>H_FAST_LZ</code></td>
+<td>19</td>
 <td>Enables methods 3 and 4</td>
 </tr>
 </tbody>
 </table></div>
-<p>A missing required feature or dependency is <code>Corrupt</code>. A feature declaration alone enables nothing. Bits 5 and 8 are incompatible with <code>H_QUICK_BITS</code>. Nested numeric definitions admit only bits 0 and 1. Standalone bit 2 and bits 9 and above are unassigned. Reject unknown setup bits as <code>Unsupported</code>.</p>
-<p><strong>Bit 3 determines whether baseline coding is available</strong></p>
+<p>A missing required feature or dependency is <code>Corrupt</code>. A feature declaration alone enables nothing. Nested numeric definitions admit only bits 0 and 1. Bits 7 and above are unassigned in conforming builds. Reject unknown setup bits as <code>Unsupported</code>.</p>
+<p><strong>Bit 2 (<code>H_NO_RANS</code>) determines whether baseline coding is available</strong></p>
 <ul>
-<li>Set with bit 5 or 8, <code>H_QUICK</code> removes <a class="term" href="#term-rans" title="Range asymmetric numeral systems. The decoder recovers one symbol at a time from an integer state and a frequency table.">rANS</a>. Require one <a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lane</a>. Omit maps, <code>models_len</code> and <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">models</a>. Forbid <code>H_PALETTE</code> and <a class="term" href="#term-seed-bank" title="A built-in set of tables that a model can select by ID instead of storing every frequency.">seed banks</a>. This combination does not require the QuickPixels feature.</li>
+<li>Set, <code>H_NO_RANS</code> removes <a class="term" href="#term-rans" title="Range asymmetric numeral systems. The decoder recovers one symbol at a time from an integer state and a frequency table.">rANS</a>. Require bit 3 or 6 and one <a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lane</a> (<code>lanes = 1</code>). Omit maps, <code>models_len</code> and <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">models</a>. Forbid <code>H_PALETTE</code>, <code>H_ADAPTIVE_MODELS</code>, and <a class="term" href="#term-seed-bank" title="A built-in set of tables that a model can select by ID instead of storing every frequency.">seed banks</a>.</li>
 <li>Clear, it allows 1–16 <a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lanes</a>. Maps, <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">models</a> and head <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">records</a> apply only to <a class="term" href="#term-rans" title="Range asymmetric numeral systems. The decoder recovers one symbol at a time from an integer state and a frequency table.">rANS</a>. Filtered <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">groups</a> reconstruct stored samples directly.</li>
 </ul>
-<p>After the optional head <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">records</a>, read the <a href="#v4-numeric-setup-and-adaptive-models">adaptive table</a> (bit 7), then the <a href="#v4-zstd-frames">Zstd context</a> (bit 6), then any scoped checks. Each present field must be complete. Reject trailing bytes.</p>
+<p>After the optional head <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">records</a>, read the <a href="#v4-numeric-setup-and-adaptive-models">adaptive table</a> (bit 5), then the <a href="#v4-zstd-frames">Zstd context</a> (bit 4), then any scoped checks. Each present field must be complete. Reject trailing bytes.</p>
 <p>ExactNumeric and Complete admit every supported lossless format. NarrowStill admits Gray, GrayAlpha, Rgb or Rgba with U8, U16 or F16. Fixed8x8Photo excludes lossless images. Profile violations are <code>Unsupported</code>.</p>
 <p><strong>Reading a <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a></strong></p>
 <p>The enclosing object sets the end of the payload. Remove the object integrity trailer and any declared GroupPixels suffix. Check <code>unit_id</code> against the tile schedule and derive the clipped rectangle from the image dimensions, <code>stripe_rows</code> and <code>group_cols</code>.</p>
 <p>Reset predictors and compressor state at each <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a>. Workers may share the immutable dictionary. Rectangles do not overlap. Every traversal order and worker count must produce identical pixels.</p>
-<p>For a dependent frame (<code>F_PREVIOUS</code>), start with the reconstructed reference rectangle. Filters 0–22 overwrite it. Filters 23–26 update only that rectangle in place and require a reference. Reject inter use of ClusteredRes or Nctx adaptive <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">models</a> as <code>Unsupported</code>.</p>
+<p>For a dependent frame (<code>F_PREVIOUS</code>), start with the reconstructed reference rectangle. Filters 0–20 overwrite it. Filters 21–24 update only that rectangle in place and require a reference. Reject inter use of ClusteredRes or Nctx adaptive <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">models</a> as <code>Unsupported</code>.</p>
 <h5 id="v4-decoder-limits">Decoder limits <a class="permalink" aria-label="Link to this section" href="#v4-decoder-limits">#</a></h5>
 <figure class="wire-box b-file wire-layout" aria-label="Filter-group admission">
 <figcaption class="wire-label">Filter-group admission</figcaption>
@@ -4173,7 +4004,7 @@ selector  <span class="syn-op">=</span> (filter &lt;&lt; <span class="syn-number
 <td><code>12*R + 128 + h</code></td>
 </tr>
 <tr>
-<td><a class="term" href="#pack-minlz-block" title="MinLZ block">MinLZ</a> and <a class="term" href="#pack-misa77-stream" title="misa77 stream">misa77</a> (bit 8)</td>
+<td><a class="term" href="#pack-minlz-block" title="MinLZ block">MinLZ</a> and <a class="term" href="#pack-misa77-stream" title="misa77 stream">misa77</a> (bit 6)</td>
 <td><code>R + 2*w*bpp + max(1150000, 800000+R)</code></td>
 <td><code>8*R + h + 64</code></td>
 </tr>
@@ -4184,7 +4015,7 @@ selector  <span class="syn-op">=</span> (filter &lt;&lt; <span class="syn-number
 <ol>
 <li>Check <a href="#v4-shared-byte-filters">filter admission and length</a> before allocating scratch. Cap the selected length at <code>L</code>. Fixed lengths must fit in full.</li>
 <li>Check the <a href="#v4-zstd-frames">Zstd content size</a> or the <a href="#pack-misa77-stream">misa77 header</a> before allocation. Bound <a class="term" href="#pack-minlz-block" title="MinLZ block">MinLZ</a> output by the same cap. Consume the entire stream or block.</li>
-<li>Require the exact fixed length, or for filters 17, 20–22, 25 and 26, derive the exact length from the expanded prefix and check it. Reverse the transform and verify any declared pixel checks.</li>
+<li>Require the exact fixed length, or for filters 11, 15, 18–20, 23 and 24, derive the exact length from the expanded prefix and check it. Reverse the transform and verify any declared pixel checks.</li>
 </ol>
 <p>Invalid selectors, formats, prefixes, body lengths, padding, references, checksum mismatches and decompression errors are <code>Corrupt</code>. Unsupported outer features and unavailable sample types are <code>Unsupported</code>. Honor cancellation and surface reader failures.</p>
 <h5 id="v4-conformance-vectors">Conformance vectors <a class="permalink" aria-label="Link to this section" href="#v4-conformance-vectors">#</a></h5>
@@ -4200,8 +4031,8 @@ selector  <span class="syn-op">=</span> (filter &lt;&lt; <span class="syn-number
 <tbody>
 <tr>
 <td>Standalone</td>
-<td><a href="https://github.com/imazen/imi/blob/main/imij/tests/vectors/v4_byte_filters/MANIFEST_POS.tsv">112 stills</a></td>
-<td><a href="https://github.com/imazen/imi/blob/main/imij/tests/vectors/v4_byte_filters/MANIFEST_NEG.tsv">104 refusals</a></td>
+<td><a href="https://github.com/imazen/imi/blob/main/imij/tests/vectors/v4_byte_filters/MANIFEST_POS.tsv">108 stills</a></td>
+<td><a href="https://github.com/imazen/imi/blob/main/imij/tests/vectors/v4_byte_filters/MANIFEST_NEG.tsv">110 refusals</a></td>
 </tr>
 <tr>
 <td>Inter-frame</td>
@@ -4264,8 +4095,8 @@ context           <span class="syn-op">:=</span> flags: <span class="syn-type">u
 </article><article data-source="docs/spec/byte-filters.md"><h2 id="v4-shared-byte-filters">Shared byte filters <a class="permalink" aria-label="Link to this section" href="#v4-shared-byte-filters">#</a></h2>
 <p><a href="#guide-reading-imi-images-and-archives">Format guide</a> · <a href="#v4-byte-filtered-groups">Group selector and limits</a></p>
 <h4 id="v4-12-3-shared-byte-filters">12.3 Shared byte filters <a class="permalink" aria-label="Link to this section" href="#v4-12-3-shared-byte-filters">#</a></h4>
-<figure class="wire-box b-file wire-layout" aria-label="Filter 17 after decompression">
-<figcaption class="wire-label">Filter 17 after decompression</figcaption>
+<figure class="wire-box b-file wire-layout" aria-label="Filter 15 after decompression">
+<figcaption class="wire-label">Filter 15 after decompression</figcaption>
 <div class="wire-row">
 <div class="wire-field b-len"><span class="f-label">Colors minus one</span><span class="f-size">1 byte</span></div>
 <div class="wire-field b-meta"><span class="f-label"><a class="term" href="#v4-palette-rows" title="Palette rows">Palette</a></span><span class="f-size">3 bytes per color</span></div>
@@ -4273,7 +4104,7 @@ context           <span class="syn-op">:=</span> flags: <span class="syn-type">u
 </div>
 </figure><p>The <a href="#v4-byte-filtered-groups">selector</a> identifies one transform. Use the same inverse for <a class="term" href="#pack-zstandard-frame" title="Zstandard frame">Zstd</a>, <a class="term" href="#pack-minlz-block" title="MinLZ block">MinLZ</a> and <a class="term" href="#pack-misa77-stream" title="misa77 stream">misa77</a>. Let <code>w</code> and <code>h</code> be the clipped <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> dimensions, <code>ch</code> the channel count, <code>sb</code> the bytes per sample, <code>bpp = ch*sb</code>, <code>N = w*h</code> and <code>P = N*bpp</code>. All multi-byte samples preserve their original bits, including floating-point NaNs and signed zeros.</p>
 <h5 id="v4-filter-registry">Filter registry <a class="permalink" aria-label="Link to this section" href="#v4-filter-registry">#</a></h5>
-<p>Filter IDs <code>0..=26</code> are dense. <strong>Every unassigned ID (<code>27..=255</code>), IDs <code>13..=14</code> in builds without <code>extended</code>, any inter-only ID (<code>23..=26</code>) when <code>inter == false</code>, and any ID whose admitted <code>(channels, sample)</code> set does not contain the image format MUST fail closed as <code>Corrupt</code>.</strong></p>
+<p>Filter IDs <code>0..=24</code> are dense. <strong>Every unassigned ID (<code>25..=255</code>), IDs <code>12..=13</code> in builds without <code>extended</code>, any inter-only ID (<code>21..=24</code>) when <code>inter == false</code>, and any ID whose admitted <code>(channels, sample)</code> set does not contain the image format MUST fail closed as <code>Corrupt</code>.</strong></p>
 <p>In the table below, <code>CH_1 = {Gray, Scalar}</code>, <code>CH_3 = {Rgb, Oklab, Perceptual}</code>, <code>CH_4_ALPHA = {Rgba, OklabAlpha, PerceptualAlpha}</code>, <code>CH_4 = CH_4_ALPHA ∪ {Cmyk}</code>, <code>CH_3_4 = CH_3 ∪ CH_4</code>, <code>CH_MULTI = {GrayAlpha} ∪ CH_3_4</code>, <code>CH_ALL = CH_1 ∪ CH_MULTI</code>, <code>S_1B = {U8[, I8]}</code>, <code>S_2B = {U16, F16[, I16]}</code>, <code>S_NARROW = S_1B ∪ S_2B</code>, <code>S_WIDE = {U32, I32, F32, U64, I64, F64}</code> (<code>extended</code>), and <code>S_FAST_LZ = S_NARROW ∪ S_WIDE</code>.</p>
 <div class="table-wrap"><table>
 <thead>
@@ -4335,121 +4166,109 @@ context           <span class="syn-op">:=</span> flags: <span class="syn-type">u
 </tr>
 <tr>
 <td>8</td>
-<td>Packed <a href="#v4-row-prediction">edge rows</a></td>
-<td>3 × 1 byte</td>
-<td><code>ceil(h/4) + P</code></td>
-</tr>
-<tr>
-<td>9</td>
 <td>Packed <a class="term" href="#v4-row-prediction" title="Row prediction">SubGreen</a> with <a href="#v4-row-prediction">edge rows</a></td>
 <td>3 × 1 byte</td>
 <td><code>ceil(h/4) + P</code></td>
 </tr>
 <tr>
-<td>10</td>
+<td>9</td>
 <td>Byte <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a></td>
 <td>All, <code>sb &gt; 1</code></td>
 <td><code>P</code></td>
 </tr>
 <tr>
-<td>11</td>
+<td>10</td>
 <td>Byte <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a> with <a class="term" href="#v4-row-prediction" title="Row prediction">M2</a></td>
 <td>All</td>
 <td><code>ceil(h/4) + P</code></td>
 </tr>
 <tr>
-<td>12</td>
-<td><a class="term" href="#v4-row-prediction" title="Row prediction">SubGreen</a> word <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a> with M2</td>
-<td>3 or 4 × 2 bytes</td>
-<td><code>ceil(h/4) + P</code></td>
+<td><code>11</code></td>
+<td><code>BYTE_PLANES_SMART</code></td>
+<td><code>CH_ALL × S_FAST_LZ</code></td>
+<td>Variable: <code>&lt;= bpp * (N + 131)</code></td>
 </tr>
 <tr>
-<td><code>13</code></td>
+<td><code>12</code></td>
 <td><code>ORDERED_WIDE</code></td>
 <td><code>CH_ALL × S_WIDE</code></td>
 <td>Fixed: <code>P</code></td>
 </tr>
 <tr>
-<td><code>14</code></td>
+<td><code>13</code></td>
 <td><code>PLANAR_WIDE</code></td>
 <td><code>CH_ALL × S_WIDE</code></td>
 <td>Fixed: <code>ceil(h / 4) + P</code></td>
 </tr>
 <tr>
-<td><code>15</code></td>
-<td><code>ROWMIX</code></td>
-<td><code>CH_3_4 × S_1B</code></td>
-<td>Fixed: <code>ceil(h / 4) + P</code></td>
-</tr>
-<tr>
-<td><code>16</code></td>
+<td><code>14</code></td>
 <td><code>ROWMIX_SG</code></td>
 <td><code>CH_3_4 × S_1B</code></td>
 <td>Fixed: <code>ceil(h / 4) + P</code></td>
 </tr>
 <tr>
-<td><code>17</code></td>
+<td><code>15</code></td>
 <td><code>PALETTE</code></td>
 <td><code>CH_3 × S_1B</code></td>
 <td>Variable: <code>&lt;= 1 + 768 + w*h</code></td>
 </tr>
 <tr>
-<td><code>18</code></td>
+<td><code>16</code></td>
 <td><code>PLANAR_PLAIN</code></td>
 <td><code>CH_ALL × S_NARROW</code></td>
 <td>Fixed: <code>ceil(ch*h / 4) + P</code></td>
 </tr>
 <tr>
-<td><code>19</code></td>
+<td><code>17</code></td>
 <td><code>RAW_PLANES</code></td>
 <td><code>CH_MULTI × S_1B</code></td>
 <td>Fixed: <code>P</code></td>
 </tr>
 <tr>
-<td><code>20</code></td>
+<td><code>18</code></td>
 <td><code>OPAQUE_RGBA_RGB</code></td>
 <td><code>CH_4_ALPHA × U8</code></td>
-<td>Variable: <code>&lt;= 1 + max(planar_rgb8, pal_rowmix_rgb8, span8_rgb8)</code></td>
+<td>Variable: <code>&lt;= 1 + max(planar_rgb8, pal_rowmix_rgb8, span8_rgb8, smart_planes_rgb8)</code></td>
 </tr>
 <tr>
-<td><code>21</code></td>
+<td><code>19</code></td>
 <td><code>PALETTE_ROWMIX</code></td>
 <td><code>CH_3_4 × S_1B</code></td>
 <td>Variable: <code>&lt;= 1 + 256*ch + ceil(h/4) + w*h</code></td>
 </tr>
 <tr>
-<td><code>22</code></td>
+<td><code>20</code></td>
 <td><code>SPAN8_SKIP</code></td>
 <td><code>CH_ALL × S_FAST_LZ</code>, <code>bpp ∈ 1..=4</code></td>
 <td>Variable: <code>&lt;= ceil(h/8) + ceil(h*ceil(w/8)/4) + P</code></td>
 </tr>
 <tr>
-<td><code>23</code></td>
+<td><code>21</code></td>
 <td><code>TEMP_SUB</code></td>
 <td><code>CH_ALL × S_FAST_LZ</code></td>
 <td>Fixed: <code>P</code></td>
 </tr>
 <tr>
-<td><code>24</code></td>
+<td><code>22</code></td>
 <td><code>TEMP_SUB_SG_PLANAR</code></td>
 <td><code>CH_3_4 × S_1B</code></td>
 <td>Fixed: <code>P</code></td>
 </tr>
 <tr>
-<td><code>25</code></td>
+<td><code>23</code></td>
 <td><code>TEMP_SPAN8_UP</code></td>
 <td><code>CH_ALL × S_FAST_LZ</code>, <code>bpp ∈ 1..=4</code></td>
 <td>Variable: <code>&lt;= ceil(h/8) + ceil(h*ceil(w/8)/4) + P</code></td>
 </tr>
 <tr>
-<td><code>26</code></td>
+<td><code>24</code></td>
 <td><code>TEMP_SPAN8_DELTA</code></td>
 <td><code>CH_ALL × S_FAST_LZ</code>, <code>bpp ∈ 1..=4</code></td>
 <td>Variable: <code>&lt;= ceil(h/8) + ceil(h*ceil(w/8)/4) + P</code></td>
 </tr>
 </tbody>
 </table></div>
-<p>Only filters 23–26 require a previous frame. Filter 20 uses the largest of the lengths for filters 3, 21 and 22 at three channels and one byte per sample, plus one byte for the inner ID.</p>
+<p>Only filters 21–24 require a previous frame. Filter 18 uses the largest of the lengths for filters 3, 11, 19 and 20 at three channels and one byte per sample, plus one byte for the inner ID.</p>
 <h5 id="v4-row-prediction">Row prediction <a class="permalink" aria-label="Link to this section" href="#v4-row-prediction">#</a></h5>
 <figure class="wire-box b-file wire-layout" aria-label="Filter 8 · four rows in 0xE4">
 <figcaption class="wire-label">Filter 8 · four rows in 0xE4</figcaption>
@@ -4465,8 +4284,8 @@ context           <span class="syn-op">:=</span> flags: <span class="syn-type">u
 <thead>
 <tr>
 <th>Code</th>
-<th>Basic rows (6, 11, 12, 15, 16)</th>
-<th>Edge rows (7–9)</th>
+<th>Basic rows (6, 10, 14)</th>
+<th>Edge rows (7, 8)</th>
 </tr>
 </thead>
 <tbody>
@@ -4492,16 +4311,16 @@ context           <span class="syn-op">:=</span> flags: <span class="syn-type">u
 </tr>
 </tbody>
 </table></div>
-<p>For example, <code>0xE4</code> encodes rows <code>0, 1, 2, 3</code> in that order. With filter 8 those rows use None, Sub, Up and <a class="term" href="#term-med" title="Median edge detector. It limits the gradient prediction to the range between the bytes immediately above and to the left.">MED</a>. With filter 15 the last row uses Gradient. A fifth row starts another byte.</p>
+<p>For example, <code>0xE4</code> encodes rows <code>0, 1, 2, 3</code> in that order. With filter 8 those rows use None, Sub, Up and <a class="term" href="#term-med" title="Median edge detector. It limits the gradient prediction to the range between the bytes immediately above and to the left.">MED</a>. With filter 14 the last row uses Gradient. A fifth row starts another byte.</p>
 <p>Subtract the prediction to encode a byte and add it to decode, modulo 256. Use reconstructed bytes <strong>before</strong> undoing SubGreen. For the same component, <code>W</code> is the byte to the left, <code>N</code> is above and <code>NW</code> is above left. At the left edge set <code>W = NW = 0</code>. In packed rows the left neighbor is one pixel back, so the distance in bytes is <code>ch</code>.</p>
 <p>Compute the gradient <code>g = W + N − NW</code> as a signed integer without wrapping. <strong><a class="term" href="#term-med" title="Median edge detector. It limits the gradient prediction to the range between the bytes immediately above and to the left.">MED</a></strong> (median edge detector) clamps <code>g</code> to the inclusive interval from <code>min(W, N)</code> to <code>max(W, N)</code>. For example, if <code>W = 30</code>, <code>N = 50</code> and <code>NW = 10</code>, Gradient predicts 70 and MED predicts 50.</p>
 <p><strong>8-bit SubGreen:</strong></p>
 <ul>
 <li><em>Planar layout</em> (filters 1, 3 and 5–7): coded <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a> are <code>[G, dR, dB]</code> (plus <code>[A]</code> for RGBA), where <code>dR = (R - G) mod 256</code> and <code>dB = (B - G) mod 256</code>. Inverse outputs <code>((dR + G) mod 256, G, (dB + G) mod 256 [, A])</code>.</li>
-<li><em>Packed layout</em> (filters 9 and 16): coded tuples are <code>(dR, G, dB [, A])</code> (byte 0 is <code>dR</code>, byte 1 is <code>G</code>, byte 2 is <code>dB</code>). Inverse outputs <code>((dR + G) mod 256, G, (dB + G) mod 256 [, A])</code>.</li>
+<li><em>Packed layout</em> (filters 8 and 14): coded tuples are <code>(dR, G, dB [, A])</code> (byte 0 is <code>dR</code>, byte 1 is <code>G</code>, byte 2 is <code>dB</code>). Inverse outputs <code>((dR + G) mod 256, G, (dB + G) mod 256 [, A])</code>.</li>
 </ul>
 <h5 id="v4-palette-rows">Palette rows <a class="permalink" aria-label="Link to this section" href="#v4-palette-rows">#</a></h5>
-<p>Filter 21 uses these <a class="term" href="#v4-row-prediction" title="Row prediction">M2</a> operators for indices.</p>
+<p>Filter 19 uses these <a class="term" href="#v4-row-prediction" title="Row prediction">M2</a> operators for indices.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -4544,7 +4363,7 @@ context           <span class="syn-op">:=</span> flags: <span class="syn-type">u
 </tbody>
 </table></div>
 <p>Standard <code><a class="term" href="#v4-row-prediction" title="Row prediction">M2</a></code> zero-padding rules apply. After row reconstruction, every reconstructed index MUST satisfy <code>idx &lt; C</code> (<code>Corrupt</code> otherwise).</p>
-<p><strong>Packed indices for filter 17</strong></p>
+<p><strong>Packed indices for filter 15</strong></p>
 <p>For palette length <code>C = len0 + 1</code> (<code>1..=256</code>):</p>
 <div class="table-wrap"><table>
 <thead>
@@ -4637,16 +4456,27 @@ context           <span class="syn-op">:=</span> flags: <span class="syn-type">u
 </li>
 </ul>
 <h5 id="v4-shared-modes-and-byte-planes">Shared modes and byte planes <a class="permalink" aria-label="Link to this section" href="#v4-shared-modes-and-byte-planes">#</a></h5>
-<p>For filters 5–12, a mode governs all components in its row. Where present, the mode prefix comes before the entire residual array. Decode the bytes using the <a href="#v4-row-prediction">row operators</a> before undoing <a class="term" href="#v4-row-prediction" title="Row prediction">SubGreen</a>.</p>
+<p>For filters 5–10, a mode governs all components in its row. Where present, the mode prefix comes before the entire residual array. Decode the bytes using the <a href="#v4-row-prediction">row operators</a> before undoing <a class="term" href="#v4-row-prediction" title="Row prediction">SubGreen</a>.</p>
 <ul>
 <li><strong>5–7</strong> use the planar <a class="term" href="#v4-row-prediction" title="Row prediction">SubGreen</a> order. Each <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> contains <code>N</code> bytes. Filter 5 always uses Sub (mode 1) with no prefix. Filter 6 uses basic rows and filter 7 uses edge rows.</li>
-<li><strong>8–9</strong> use edge rows with packed pixels. Filter 8 keeps channel order. Filter 9 applies packed <a class="term" href="#v4-row-prediction" title="Row prediction">SubGreen</a>.</li>
-<li><strong>10–12</strong> store byte <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a> of <code>N</code> bytes. Visit byte positions from most to least significant, then channels in order within each position. Filter 10 stores the bytes directly. Filters 11 and 12 predict each byte plane using basic rows. Filter 12 first forms <code>[G, R−G, B−G, A]</code> modulo 65536 before splitting into bytes, omitting A for three channels. Reassemble the words before adding back G modulo 65536.</li>
+<li><strong>8</strong> uses edge rows with packed <a class="term" href="#v4-row-prediction" title="Row prediction">SubGreen</a> pixels.</li>
+<li><strong>9–10</strong> store byte <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a> of <code>N</code> bytes. Visit byte positions from most to least significant, then channels in order within each position. Filter 9 stores the bytes directly. Filter 10 predicts each byte plane using basic rows.</li>
+<li><strong>Filter <code>11</code> (<code>BYTE_PLANES_SMART</code>):</strong> Variable-size self-describing little-endian byte-plane filter admitting <code>CH_ALL × S_FAST_LZ</code>. Splits pixels into <code>bpp = ch * sb</code> (<code>1..=32</code>) consecutive <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">records</a> <code>p = 0..bpp</code> in stored component order, least-significant byte first within each sample (<code>p = c * sb + b_le</code>), with no outer length table. Each plane record starts with a 1-byte mode:
+<ul>
+<li><code>0</code> (<code>Raw</code>): <code>0 || bytes[N]</code> (<code>1 + N</code> bytes).</li>
+<li><code>1</code> (<code>Constant</code>): <code>1 || val: u8</code> (<code>2</code> bytes; fills the <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> with <code>val</code>).</li>
+<li><code>2</code> (<code>Copy</code>): <code>2 || src: u8</code> (<code>2</code> bytes; <code>src &lt; p</code>, repeats <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> <code>src</code>).</li>
+<li><code>3</code> (<code>MaskPack</code>): <code>3 || base: u8 || mask: u8 || packed[ceil(N * bits / 8)]</code> where <code>bits = popcount(mask) ∈ 1..=7</code>, <code>base &amp; mask == 0</code>, codes are packed LSB-first expanding bit <code>i</code> into the <code>i</code>-th set bit of <code>mask</code>, and unused high bits of the final byte MUST be <code>0</code>.</li>
+<li><code>4</code> (<code>DictPack</code>): <code>4 || (n - 1): u8 || vals[n] || packed[ceil(N * bits / 8)]</code> where <code>2 &lt;= n &lt;= 128</code>, <code>vals</code> are strictly ascending, <code>bits = ceil(log2(n)) ∈ 1..=7</code>, unused high bits of the final byte MUST be <code>0</code>, and every unpacked code <code>&lt; n</code>.</li>
+<li><code>5</code> (<code>SubN</code>): <code>5 || bytes[N]</code> (<code>1 + N</code> bytes; row <code>0</code> literal, row <code>y &gt; 0</code> adds previous row modulo 256).</li>
+<li>Any other mode, out-of-range <code>src</code>/<code>n</code>/<code>code</code>, invalid mask/padding, or trailing/truncated byte is <code>Corrupt</code>.</li>
+</ul>
+</li>
 </ul>
 <h5 id="v4-wide-words">Wide words <a class="permalink" aria-label="Link to this section" href="#v4-wide-words">#</a></h5>
 <ul>
 <li>
-<p><strong>Filters <code>13</code> (<code>ORDERED_WIDE</code>) and <code>14</code> (<code>PLANAR_WIDE</code>) (<code>extended</code>):</strong> Let word bit-width <code>W = 32</code> (<code>B = 4</code> bytes) for <code>{U32, I32, F32}</code> or <code>W = 64</code> (<code>B = 8</code> bytes) for <code>{U64, I64, F64}</code>, <code>MSB = 1 &lt;&lt; (W - 1)</code>, and <code>nwords = w * h * ch</code>.</p>
+<p><strong>Filters <code>12</code> (<code>ORDERED_WIDE</code>) and <code>13</code> (<code>PLANAR_WIDE</code>) (<code>extended</code>):</strong> Let word bit-width <code>W = 32</code> (<code>B = 4</code> bytes) for <code>{U32, I32, F32}</code> or <code>W = 64</code> (<code>B = 8</code> bytes) for <code>{U64, I64, F64}</code>, <code>MSB = 1 &lt;&lt; (W - 1)</code>, and <code>nwords = w * h * ch</code>.</p>
 <ol>
 <li><em>Total-order word bijection:</em>
 <ul>
@@ -4662,42 +4492,42 @@ context           <span class="syn-op">:=</span> flags: <span class="syn-type">u
 </li>
 <li><em>Word-width zigzag:</em> <code>zigzag(r) = ((r as iW) &lt;&lt; 1) ^ ((r as iW) &gt;&gt; (W - 1))</code> as <code>uW</code>; inverse <code>unzigzag(z) = (z &gt;&gt; 1) ^ 0uW.wrapping_sub(z &amp; 1)</code>.</li>
 <li><em>MSB-first byte-shuffled layout:</em> Words are indexed in native pixel-interleaved order <code>idx(y, x, c) = (y * w + x) * ch + c</code> (<code>0 &lt;= idx &lt; nwords</code>). The shuffled body of <code>nwords * B</code> bytes holds <code>B</code> contiguous byte <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a> <code>p = 0..B</code> in <strong>MSB-first</strong> order (<code>p = 0</code> is <code>byte_{B-1}</code> MSB, ..., <code>p = B - 1</code> is <code>byte_0</code> LSB): <code>plane[p][idx] = ((z[idx] &gt;&gt; (8 * (B - 1 - p))) &amp; 0xff) as u8</code>, and <code>z[idx] = sum_{p=0..B} (uW(plane[p][idx]) &lt;&lt; (8 * (B - 1 - p)))</code>.</li>
-<li><em>Filter <code>13</code> (<code>ORDERED_WIDE</code>):</em> No predictor prefix; body is the shuffled <code>nwords * B</code> bytes directly. For each <code>(y, x, c)</code> in raster order:
+<li><em>Filter <code>12</code> (<code>ORDERED_WIDE</code>):</em> No predictor prefix; body is the shuffled <code>nwords * B</code> bytes directly. For each <code>(y, x, c)</code> in raster order:
 <ul>
 <li><code>pred = if x &gt; 0 { ord(y, x - 1, c) } else if y &gt; 0 { ord(y - 1, 0, c) } else { 0 }</code>.</li>
 <li><code>ord(y, x, c) = (pred + unzigzag(z[idx])) mod 2^W</code>.</li>
 <li>Emit <code>unordered(ord(y, x, c))</code> as <code>B</code> little-endian bytes.</li>
 </ul>
 </li>
-<li><em>Filter <code>14</code> (<code>PLANAR_WIDE</code>):</em> Begins with <code>ceil(h / 4)</code> bytes packing <strong>one</strong> 2-bit predictor ID per pixel row (<code>1 * h</code> IDs, LSB-first, zero unused high bits, row <code>0</code> forbids <code>2, 3</code>), shared by all <code>ch</code> channels on row <code>y</code>, followed by the <code>nwords * B</code> shuffled bytes. For each row <code>y</code> and channel <code>c</code>, reconstruct <code>ord(y, x, c)</code> with the planar predictor table above (<code>0=None, 1=W, 2=N, 3=Grad</code> using each channel's own west/north history in the ordered domain, <code>v[-1] = n[-1] = 0</code>), update the previous row's ordered values, and emit <code>unordered(ord(y, x, c))</code> as <code>B</code> little-endian bytes.</li>
+<li><em>Filter <code>13</code> (<code>PLANAR_WIDE</code>):</em> Begins with <code>ceil(h / 4)</code> bytes packing <strong>one</strong> 2-bit predictor ID per pixel row (<code>1 * h</code> IDs, LSB-first, zero unused high bits, row <code>0</code> forbids <code>2, 3</code>), shared by all <code>ch</code> channels on row <code>y</code>, followed by the <code>nwords * B</code> shuffled bytes. For each row <code>y</code> and channel <code>c</code>, reconstruct <code>ord(y, x, c)</code> with the planar predictor table above (<code>0=None, 1=W, 2=N, 3=Grad</code> using each channel's own west/north history in the ordered domain, <code>v[-1] = n[-1] = 0</code>), update the previous row's ordered values, and emit <code>unordered(ord(y, x, c))</code> as <code>B</code> little-endian bytes.</li>
 </ol>
 </li>
 </ul>
 <h5 id="v4-packed-rows-palettes-and-opaque-alpha">Packed rows, palettes and opaque alpha <a class="permalink" aria-label="Link to this section" href="#v4-packed-rows-palettes-and-opaque-alpha">#</a></h5>
 <ul>
 <li>
-<p><strong>15 and 16</strong> use <a href="#v4-row-prediction">basic rows</a> followed by packed residual bytes. Filter 15 keeps channel order. Filter 16 applies packed <a class="term" href="#v4-row-prediction" title="Row prediction">SubGreen</a>.</p>
+<p><strong>14 (<code>ROWMIX_SG</code>)</strong> uses <a href="#v4-row-prediction">basic rows</a> followed by packed <a class="term" href="#v4-row-prediction" title="Row prediction">SubGreen</a> residual bytes.</p>
 </li>
 <li>
-<p><strong>Filter <code>17</code> (<code>PALETTE</code>):</strong> Variable-size self-describing <code>CH_3 × S_1B</code> packed palette: <code>len0: u8 || palette[C * 3] || packed_indices[h * packed_row_bytes(w, bpp)]</code>, where <code>C = len0 + 1</code> and <code>bpp</code> follows the <a href="#v4-palette-rows">packed index table</a>. When <code>C == 1</code>, <code>bpp = 0</code> and <code>expanded_len = 4</code> (no index bytes). Exact length, zero row-tail padding bits, and <code>idx &lt; C</code> are validated before writing pixels.</p>
+<p><strong>Filter <code>15</code> (<code>PALETTE</code>):</strong> Variable-size self-describing <code>CH_3 × S_1B</code> packed palette: <code>len0: u8 || palette[C * 3] || packed_indices[h * packed_row_bytes(w, bpp)]</code>, where <code>C = len0 + 1</code> and <code>bpp</code> follows the <a href="#v4-palette-rows">packed index table</a>. When <code>C == 1</code>, <code>bpp = 0</code> and <code>expanded_len = 4</code> (no index bytes). Exact length, zero row-tail padding bits, and <code>idx &lt; C</code> are validated before writing pixels.</p>
 </li>
 <li>
-<p><strong>Filter <code>18</code> (<code>PLANAR_PLAIN</code>):</strong> Format-polymorphic per-plane planar predictor for <code>CH_ALL × S_NARROW</code> (<code>R = ceil(ch * h / 4) + P</code>). Uses the exact same prefix and 8-bit/16-bit <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> layout as filters <code>3</code> and <code>4</code>, <strong>without</strong> <a class="term" href="#v4-row-prediction" title="Row prediction">SubGreen</a> (planes are in native channel order <code>[c0, ..., c_{ch-1}]</code>). For signed sample types <code>I8</code> and <code>I16</code>, XOR every sample with the sign bit (<code>xor_mask = 0x80</code> for <code>I8</code>, <code>0x8000</code> for <code>I16</code>) before forward prediction and XOR again when emitting decoded output. For <code>U8</code>, <code>U16</code>, and <code>F16</code>, <code>xor_mask = 0</code>.</p>
+<p><strong>Filter <code>16</code> (<code>PLANAR_PLAIN</code>):</strong> Format-polymorphic per-plane planar predictor for <code>CH_ALL × S_NARROW</code> (<code>R = ceil(ch * h / 4) + P</code>). Uses the exact same prefix and 8-bit/16-bit <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> layout as filters <code>3</code> and <code>4</code>, <strong>without</strong> <a class="term" href="#v4-row-prediction" title="Row prediction">SubGreen</a> (planes are in native channel order <code>[c0, ..., c_{ch-1}]</code>). For signed sample types <code>I8</code> and <code>I16</code>, XOR every sample with the sign bit (<code>xor_mask = 0x80</code> for <code>I8</code>, <code>0x8000</code> for <code>I16</code>) before forward prediction and XOR again when emitting decoded output. For <code>U8</code>, <code>U16</code>, and <code>F16</code>, <code>xor_mask = 0</code>.</p>
 </li>
 <li>
-<p><strong>Filter <code>19</code> (<code>RAW_PLANES</code>):</strong> <code>CH_MULTI × S_1B</code>, <code>R = P</code>. <code>ch</code> contiguous raw channel <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a> <code>[c0][c1]...</code> of <code>N</code> bytes each; interleave directly with zero color transform and zero sign-flip.</p>
+<p><strong>Filter <code>17</code> (<code>RAW_PLANES</code>):</strong> <code>CH_MULTI × S_1B</code>, <code>R = P</code>. <code>ch</code> contiguous raw channel <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a> <code>[c0][c1]...</code> of <code>N</code> bytes each; interleave directly with zero color transform and zero sign-flip.</p>
 </li>
 <li>
-<p><strong>Filter <code>20</code> (<code>OPAQUE_RGBA_RGB</code>):</strong> Variable-size <code>CH_4_ALPHA × U8</code> wrapper: <code>inner_id: u8 || inner_body</code>. <code>inner_id</code> MUST NOT equal <code>20</code>, MUST NOT name an inter-only filter (<code>23..=26</code>), and MUST name an intra registered filter admitting <code>(Rgb, U8)</code> (<code>{0, 1, 3, 5, 6, 7, 8, 9, 11, 15, 16, 17, 18, 19, 21, 22}</code>). <code>expanded_len</code> is <code>1 + inner_expanded_len</code>. Decode <code>inner_body</code> as <code>(Rgb, U8)</code> at <code>(w, h)</code> and expand every pixel <code>(c0, c1, c2)</code> to <code>(c0, c1, c2, 255)</code>.</p>
+<p><strong>Filter <code>18</code> (<code>OPAQUE_RGBA_RGB</code>):</strong> Variable-size <code>CH_4_ALPHA × U8</code> wrapper: <code>inner_id: u8 || inner_body</code>. <code>inner_id</code> MUST NOT equal <code>18</code>, MUST NOT name an inter-only filter (<code>21..=24</code>), and MUST name an intra registered filter admitting <code>(Rgb, U8)</code> (<code>{0, 1, 3, 5, 6, 7, 8, 10, 11, 14, 15, 16, 17, 19, 20}</code>). <code>expanded_len</code> is <code>1 + inner_expanded_len</code>. Decode <code>inner_body</code> as <code>(Rgb, U8)</code> at <code>(w, h)</code> and expand every pixel <code>(c0, c1, c2)</code> to <code>(c0, c1, c2, 255)</code>.</p>
 </li>
 <li>
-<p><strong>Filter <code>21</code> (<code>PALETTE_ROWMIX</code>):</strong> Variable-size <code>CH_3_4 × S_1B</code> palette row-mix: <code>len0: u8 || palette[C * ch]</code>. If <code>C == 1</code>, <code>expanded_len = 1 + ch</code> and fill every pixel with <code>palette[0]</code>. If <code>C &gt; 1</code>, <code>expanded_len = 1 + C * ch + ceil(h / 4) + N</code>, followed by <code><a class="term" href="#v4-row-prediction" title="Row prediction">M2</a></code> (palette row-mix operators in <a href="#v4-palette-rows">palette rows</a>, row 0 forbids <code>1, 3</code>, zero tail bits) and <code>N</code> filtered index bytes. Reconstruct mod 256, validate all indices <code>&lt; C</code>, emit <code>palette[idx]</code>.</p>
+<p><strong>Filter <code>19</code> (<code>PALETTE_ROWMIX</code>):</strong> Variable-size <code>CH_3_4 × S_1B</code> palette row-mix: <code>len0: u8 || palette[C * ch]</code>. If <code>C == 1</code>, <code>expanded_len = 1 + ch</code> and fill every pixel with <code>palette[0]</code>. If <code>C &gt; 1</code>, <code>expanded_len = 1 + C * ch + ceil(h / 4) + N</code>, followed by <code><a class="term" href="#v4-row-prediction" title="Row prediction">M2</a></code> (palette row-mix operators in <a href="#v4-palette-rows">palette rows</a>, row 0 forbids <code>1, 3</code>, zero tail bits) and <code>N</code> filtered index bytes. Reconstruct mod 256, validate all indices <code>&lt; C</code>, emit <code>palette[idx]</code>.</p>
 </li>
 </ul>
 <h5 id="v4-eight-pixel-spans">Eight-pixel spans <a class="permalink" aria-label="Link to this section" href="#v4-eight-pixel-spans">#</a></h5>
 <ul>
 <li>
-<p><strong>Filter <code>22</code> (<code>SPAN8_SKIP</code>)</strong></p>
+<p><strong>Filter <code>20</code> (<code>SPAN8_SKIP</code>)</strong></p>
 <p>Variable-size sequential 8-pixel span / whole-row repeat filter admitting ANY <code>(channels, sample)</code> in <code>CH_ALL × S_FAST_LZ</code> with <code>bpp ∈ {1, 2, 3, 4}</code> (zero explicit length headers):</p>
 <pre><code class="language-text">span8_body <span class="syn-op">:=</span> row_flags[ceil(h / <span class="syn-number">8</span>)], ops[ceil(total_ops / <span class="syn-number">4</span>)], solids[solid_cnt * bpp], literals[lit_px * bpp]
 </code></pre>
@@ -4756,13 +4586,13 @@ context           <span class="syn-op">:=</span> flags: <span class="syn-type">u
 <h5 id="v4-reference-filters">Reference filters <a class="permalink" aria-label="Link to this section" href="#v4-reference-filters">#</a></h5>
 <ul>
 <li>
-<p><strong>Filter <code>23</code> (<code>TEMP_SUB</code>, inter-only):</strong> Requires <code>inter == true</code> (<code>Corrupt</code> if <code>inter == false</code>). Admits <code>CH_ALL × S_FAST_LZ</code>. Exact decompressed body length <code>P = w * h * bpp</code> bytes in row-major interleaved little-endian byte order, storing <code>delta[i] = (cur[i] - prev[i]) mod 256</code>. Inverse updates <code>output</code> directly in place: <code>output[i] = (output[i] + delta[i]) mod 256</code> for every byte of every row <code>y = 0..h</code>.</p>
+<p><strong>Filter <code>21</code> (<code>TEMP_SUB</code>, inter-only):</strong> Requires <code>inter == true</code> (<code>Corrupt</code> if <code>inter == false</code>). Admits <code>CH_ALL × S_FAST_LZ</code>. Exact decompressed body length <code>P = w * h * bpp</code> bytes in row-major interleaved little-endian byte order, storing <code>delta[i] = (cur[i] - prev[i]) mod 256</code>. Inverse updates <code>output</code> directly in place: <code>output[i] = (output[i] + delta[i]) mod 256</code> for every byte of every row <code>y = 0..h</code>.</p>
 </li>
 <li>
-<p><strong>Filter <code>24</code> (<code>TEMP_SUB_SG_PLANAR</code>, inter-only):</strong> Requires <code>inter == true</code> (<code>Corrupt</code> if <code>inter == false</code>). Admits <code>CH_3_4 × S_1B</code>. Exact decompressed body length <code>P = w * h * ch</code> bytes, organized as <code>ch</code> contiguous <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a> of <code>N = w * h</code> bytes: <code>[dG][dR_sg][dB_sg]</code> (<code>ch = 3</code>) or <code>[dG][dR_sg][dB_sg][dA]</code> (<code>ch = 4</code>), where <code>dC = (cur.C - prev.C) mod 256</code>, <code>dR_sg = (dR - dG) mod 256</code>, and <code>dB_sg = (dB - dG) mod 256</code>. Inverse computes <code>dR = (dR_sg + dG) mod 256</code>, <code>dB = (dB_sg + dG) mod 256</code>, and adds <code>(dR, dG, dB [, dA])</code> mod 256 directly in place onto <code>output</code> for every pixel.</p>
+<p><strong>Filter <code>22</code> (<code>TEMP_SUB_SG_PLANAR</code>, inter-only):</strong> Requires <code>inter == true</code> (<code>Corrupt</code> if <code>inter == false</code>). Admits <code>CH_3_4 × S_1B</code>. Exact decompressed body length <code>P = w * h * ch</code> bytes, organized as <code>ch</code> contiguous <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a> of <code>N = w * h</code> bytes: <code>[dG][dR_sg][dB_sg]</code> (<code>ch = 3</code>) or <code>[dG][dR_sg][dB_sg][dA]</code> (<code>ch = 4</code>), where <code>dC = (cur.C - prev.C) mod 256</code>, <code>dR_sg = (dR - dG) mod 256</code>, and <code>dB_sg = (dB - dG) mod 256</code>. Inverse computes <code>dR = (dR_sg + dG) mod 256</code>, <code>dB = (dB_sg + dG) mod 256</code>, and adds <code>(dR, dG, dB [, dA])</code> mod 256 directly in place onto <code>output</code> for every pixel.</p>
 </li>
 <li>
-<p><strong>Filter <code>25</code> (<code>TEMP_SPAN8_UP</code>, inter-only) and Filter <code>26</code> (<code>TEMP_SPAN8_DELTA</code>, inter-only):</strong> Require <code>inter == true</code> (<code>Corrupt</code> if <code>inter == false</code>). Admit ANY <code>(channels, sample)</code> in <code>CH_ALL × S_FAST_LZ</code> with <code>bpp ∈ {1, 2, 3, 4}</code>. Variable-size self-describing in-place temporal span/row filter with worst-case bound <code>temp_span8_len_cap = ceil(h / 8) + ceil(h * ceil(w / 8) / 4) + w * h * bpp</code>:</p>
+<p><strong>Filter <code>23</code> (<code>TEMP_SPAN8_UP</code>, inter-only) and Filter <code>24</code> (<code>TEMP_SPAN8_DELTA</code>, inter-only):</strong> Require <code>inter == true</code> (<code>Corrupt</code> if <code>inter == false</code>). Admit ANY <code>(channels, sample)</code> in <code>CH_ALL × S_FAST_LZ</code> with <code>bpp ∈ {1, 2, 3, 4}</code>. Variable-size self-describing in-place temporal span/row filter with worst-case bound <code>temp_span8_len_cap = ceil(h / 8) + ceil(h * ceil(w / 8) / 4) + w * h * bpp</code>:</p>
 <pre><code class="language-text">temp_span8_up_body    <span class="syn-op">:=</span> row_flags[ceil(h / <span class="syn-number">8</span>)], ops[ceil(total_ops / <span class="syn-number">4</span>)], solids[solid_cnt * bpp], literals[lit_px * bpp]
 temp_span8_delta_body <span class="syn-op">:=</span> row_flags[ceil(h / <span class="syn-number">8</span>)], ops[ceil(total_ops / <span class="syn-number">4</span>)], solids[solid_cnt * bpp], deltas[delta_px * bpp], literals[lit_px * bpp]
 </code></pre>
@@ -6041,7 +5871,7 @@ raster       <span class="syn-type">bytes</span>     rows top-to-bottom; pixels 
 </table></div>
 <p>Verify supported suites and check framing and bounds for every suite. Unknown suites (<code>&gt;= 7</code>) never report verification. A complete integrity validator must verify every declared result and reject a suite it cannot verify. Ordinary decoders may decode with opaque unverified checks. A writer needs an implementation to generate a result.</p>
 <p><strong>Setup context.</strong> Encoded-object and encoded-tile checks bind every <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> to the canonical immutable image/coding setup prefix (excluding mutable front reservations, directory offsets, locators, padding, and container metadata like orientation or ICC):</p>
-<p>The canonical stored-sample interpretation prefix consists of <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">uvarints</a> in this order: width, height, coding (0 numeric/Quick, 1 lossy), channel code, sample code, <a class="term" href="#term-cicp" title="Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range.">CICP</a> primaries, transfer, matrix, full-range (0/1), alpha interpretation, and four effective significant-bit depths in memory-channel order (unused <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slots</a> zero). Then lossy coding alone appends color code 0 XYB or 1 QYbr. Append the immutable setup byte length as a uvarint and its bytes (excluding the <code>scoped_checks</code> suffix). For XXH3 suites (0, 1), the 16-byte context is XXH3-128 of <code>&quot;IMI/v4/setup\0&quot;</code> followed by that prefix. For cryptographic suites (2–6), the 32-byte context is the algorithm's domain-separated setup <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> over <code>&quot;IMI/v4/setup-hash\0&quot;</code> (with BLAKE3 using <code>&quot;IMI/v4/setup-blake3\0&quot;</code>).</p>
+<p>The canonical stored-sample interpretation prefix consists of <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">uvarints</a> in this order: width, height, coding (0 numeric, 1 lossy XYB, 2 lossy QYbr), channel code, sample code, <a class="term" href="#term-cicp" title="Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range.">CICP</a> primaries, transfer, matrix, full-range (0/1), alpha interpretation, and four effective significant-bit depths in memory-channel order (unused <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slots</a> zero). Then lossy coding alone appends color code 0 XYB or 1 QYbr. Append the immutable setup byte length as a uvarint and its bytes (excluding the <code>scoped_checks</code> suffix). For XXH3 suites (0, 1), the 16-byte context is XXH3-128 of <code>&quot;IMI/v4/setup\0&quot;</code> followed by that prefix. For cryptographic suites (2–6), the 32-byte context is the algorithm's domain-separated setup <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> over <code>&quot;IMI/v4/setup-hash\0&quot;</code> (with BLAKE3 using <code>&quot;IMI/v4/setup-blake3\0&quot;</code>).</p>
 <p><strong>Pixel preimages (scopes 0 and 1).</strong> <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">Group</a> and tile lists independently select any built-in suites. Hash the exact concatenation:</p>
 <pre><code><span class="syn-string">&quot;IMI/v4/pixel-group\0&quot;</span> or <span class="syn-string">&quot;IMI/v4/pixel-tile\0&quot;</span>    ASCII domain, final NUL
 image_ordinal, logical_id, x, y, width,
@@ -6138,8 +5968,7 @@ canonical kind/length prefix || body || applicable pixel/tile results
 <h3 id="imi-5-encoder-notes-non-normative">5. Encoder notes (non-normative) <a class="permalink" aria-label="Link to this section" href="#imi-5-encoder-notes-non-normative">#</a></h3>
 <p>The reference encoder picks, per <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a>, the decorrelation mode and per row the predictor minimizing a bit-length proxy; <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">groups</a> the 16 context classes into up to 4 contexts by greedy merging; codes zero runs of at least 4 positions as run tokens; and chooses the table precision minimizing table plus data bits.</p>
 <p><a class="term" href="#v4-palette-rows" title="Palette rows">Palette</a> <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripes</a>: the encoder collects a stripe's <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> tuples (up to 256), orders the entries by the sum of their slot values, codes the index <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> with the same predictor search, and keeps the palette stripe when a bit-length entropy estimate of the index residuals plus the entries is below that of the slot residuals.</p>
-<p>Bilevel <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripes</a> (2.10): for a payload with one 1-bit <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a>, or (bilevel palette stripes, the same two entries in every unit, the commoner first) an image of exactly two slot tuples that allows palette stripes, the encoder takes <code>inv</code> so that the majority value reads as 0 (like the area outside the image), counts each context's zeros and ones over every unit, and writes <code>p_c = round(M * zeros / (zeros + ones))</code> limited to <code>1..=M-1</code> when both occur (<code>M</code> or 0 when only one does). It codes every unit both ways and keeps the bilevel stripe where it is smaller, writing <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 25 only when the units' saving exceeds the record's bytes (jointly with template palette stripes when those are tried, below); nested images of lossy payloads never use it.</p>
-<p>Template palette <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripes</a> (2.14): in a payload that allows palette stripes and has no <a class="term" href="#term-near-lossless" title="Numeric coding that allows a declared maximum reconstruction error in the sample domain.">near-lossless</a> bounds, with every <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> at most 16 bits deep, the encoder orders entries by count, most frequent first (so index 0 is the commonest, like the area outside the stripe). When the whole image has at most 256 slot tuples, they are the shared entries, and each unit uses them (0x84) unless it has at most two tuples of a larger shared set, which it codes with its own (0x83, the two-entry rule of phase 0); otherwise each unit with at most 256 tuples has its own. The encoder marks the rows equal to the row above, counts each context's outcomes over the other rows of every such unit, picks the probability precision with the smallest <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> plus estimated stream size, and writes the direct-index table with the smallest total size (3.3). It codes those units both ways and writes the tables (none, bilevel, template, or both) giving the fewest bytes, each unit taking its smallest allowed coding and each record counted with its framing; ties keep fewer tables. Nested images of lossy payloads never use template palette stripes.</p>
+<p>Template palette <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripes</a> (2.14): in a payload that allows palette stripes and has no <a class="term" href="#term-near-lossless" title="Numeric coding that allows a declared maximum reconstruction error in the sample domain.">near-lossless</a> bounds, with every <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> at most 16 bits deep, the encoder orders entries by count, most frequent first (so index 0 is the commonest, like the area outside the stripe). For a single 1-bit slot or a 2-entry image (binary mode), it uses the same template <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> with <code>binary_only = 1</code> (compact 1-bit probability rows, shared two-entry dense stripes <code>0x81</code>, and zero-byte all-typical stripes when the whole stripe is index 0). When a multi-color image has at most 256 slot tuples, they are the shared entries, and each unit uses them (0x84) unless it has at most two tuples of a larger shared set, which it codes with its own (0x83, the two-entry rule of phase 0); otherwise each unit with at most 256 tuples has its own. The encoder marks the rows equal to the row above, counts each context's outcomes over the other rows of every such unit, picks the probability precision with the smallest record plus estimated stream size, and writes the direct-index table with the smallest total size (3.3). It codes those units both ways and writes record 35 when the units' saving exceeds the record's bytes (with framing). Nested images of lossy payloads never use template palette stripes.</p>
 <p>Column <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">groups</a>: by default images at least 8192 pixels wide use <code>G = 2048</code> (<a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lanes</a> of 128 columns, like a 2048-wide image); narrower images use none.</p>
 <p><a class="term" href="#term-near-lossless" title="Numeric coding that allows a declared maximum reconstruction error in the sample domain.">Near-lossless</a> (2.6): the encoder runs the decoder's reconstruction while it encodes. Per row it tries each allowed predictor on the reconstructed rows above, reconstructing the row left to right per <a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lane</a>, and keeps the one with the lowest bit-length proxy under the best decorrelation mode; the <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a>'s mode minimizes the total over the chosen rows. From a bound <code>B</code> in sample units it derives each channel's coded <code>δ</code>: <code>B</code> for Lsb and Offset maps, <code>B &gt;&gt; (D - n)</code> for Shift, an exhaustive search over the coded range for Replicate and Scale, capped at <code>2^(n-1) - 1</code>. When an unsigned channel declares fewer significant bits than its storage and its map could expand a clamped value above the declared range, it uses an Lsb map instead; an Offset base is lowered so that <code>value + 2^n - 1</code> does not pass <code>2^32</code>. A channel whose coded <code>δ</code> is 0 stays exact, and a payload with no nonzero <code>δ</code>, or whose units are all palette stripes (exact), is written without <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 19 (and its file does not declare <code><a class="term" href="#imi-2-6-near-lossless-images-feature-near-lossless" title="2.6 Near-lossless images (feature near_lossless)">near_lossless</a></code>).</p>
 <p>FloatShift (map 8): the encoder ORs the raw float patterns of a channel and uses map 8 when it codes fewer bits than the map otherwise chosen, or as many as an F16InF32 map (whose f16 mantissa then holds dead low bits). Data whose low bits are zero and whose samples are all positive is already coded at its precision by Shift, so it keeps Shift and needs no <code>float_shift</code> feature. The reference encoder does this by default (<code>EncodeConfig::float_shift</code>, on by decision of 2026-10-09); with it off, it never writes map 8.</p>
@@ -6177,7 +6006,7 @@ canonical kind/length prefix || body || applicable pixel/tile results
   </div>
   <p>For an indexed crop, use the <a href="#v4-6-one-index-schema-including-model-definitions">directory</a>
   to find the <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">groups</a> and <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">models</a> you need. A successful crop only checks part of
-  the file. See <a href="#v4-6-2-counted-scoped-checks">what each check covers</a>.</p>
+  the file. See <a href="#v4-6-1-counted-scoped-checks">what each check covers</a>.</p>
 </section>
 </article><article id="shared-spec">
 <section id="quick-ref" class="wire-atlas">
@@ -6229,13 +6058,13 @@ canonical kind/length prefix || body || applicable pixel/tile results
             <div class="wire-field b-sig"><span class="f-label">sig</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
             <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
-            <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size"><a class="term" href="#v4-12-3-shared-byte-filters" title="12.3 Shared byte filters">fast_lz</a> (22)</span></div>
+            <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size"><a class="term" href="#v4-12-3-shared-byte-filters" title="12.3 Shared byte filters">fast_lz</a> (19)</span></div>
             <div class="wire-field b-geom"><span class="f-label">W H</span></div>
             <div class="wire-field b-data" style="flex:1"><span class="f-label"><a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a>: filter + <a class="term" href="#pack-misa77-stream" title="misa77 stream">misa77</a>/<a class="term" href="#pack-minlz-block" title="MinLZ block">MinLZ</a></span></div>
           </div>
         </div>
       </div>
-      <p class="ex-note">For packed rows with filter 15, <code>0x7b</code> selects <a class="term" href="#pack-minlz-block" title="MinLZ block">MinLZ</a> and <code>0x7c</code> selects <a class="term" href="#pack-misa77-stream" title="misa77 stream">misa77</a>.</p>
+      <p class="ex-note">For packed <a class="term" href="#v4-row-prediction" title="Row prediction">SubGreen</a> rows with filter 14, <code>0x73</code> selects <a class="term" href="#pack-minlz-block" title="MinLZ block">MinLZ</a> and <code>0x74</code> selects <a class="term" href="#pack-misa77-stream" title="misa77 stream">misa77</a>.</p>
     </div>
 
     <div class="example-card">
@@ -6250,13 +6079,13 @@ canonical kind/length prefix || body || applicable pixel/tile results
             <div class="wire-field b-sig"><span class="f-label">sig</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
             <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
-            <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">33+34+35</span></div>
+            <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">16+17+18</span></div>
             <div class="wire-field b-geom"><span class="f-label">W H</span></div>
             <div class="wire-field b-data" style="flex:1"><span class="f-label"><a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a>: <a class="term" href="#term-rans" title="Range asymmetric numeral systems. The decoder recovers one symbol at a time from an integer state and a frequency table.">rANS</a> + <a class="term" href="#pack-zstandard-frame" title="Zstandard frame">Zstd</a></span></div>
           </div>
         </div>
       </div>
-      <p class="ex-note">A zero selector starts an <a class="term" href="#term-rans" title="Range asymmetric numeral systems. The decoder recovers one symbol at a time from an integer state and a frequency table.">rANS</a> <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a>. Selector <code>0x7a</code> uses the same packed rows as <code>0x7b</code> with a <a class="term" href="#pack-zstandard-frame" title="Zstandard frame">Zstd</a> frame.</p>
+      <p class="ex-note">A zero selector starts an <a class="term" href="#term-rans" title="Range asymmetric numeral systems. The decoder recovers one symbol at a time from an integer state and a frequency table.">rANS</a> <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a>. Selector <code>0x72</code> uses the same packed <a class="term" href="#v4-row-prediction" title="Row prediction">SubGreen</a> rows as <code>0x73</code> with a <a class="term" href="#pack-zstandard-frame" title="Zstandard frame">Zstd</a> frame.</p>
     </div>
 
     <div class="example-card">

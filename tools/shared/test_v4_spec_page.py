@@ -76,7 +76,7 @@ class SpecPage(unittest.TestCase):
                                 for link in page.links))
             self.assertNotIn("https://github.com/imazen/zqi/", text)
             self.assertIn("One selector byte", text)
-            self.assertIn("Filter 17 after decompression", text)
+            self.assertIn("Filter 15 after decompression", text)
             self.assertIn("bits 2–0", text)
             self.assertIn("misa77", text)
             for link in page.links:

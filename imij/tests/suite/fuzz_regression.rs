@@ -731,7 +731,7 @@ mod tier1_fuzz {
             let (setup, objects) = split_v4_data(&f_nctx[ps..pe]);
             let (_, _, mut q) = setup_head_start(&setup);
             let present = read_varint(&setup, &mut q).unwrap();
-            assert_eq!(present, 1 << 7);
+            assert_eq!(present, 1 << 5);
             q += 1; // lanes u8
             let _hs = read_varint(&setup, &mut q).unwrap();
             let _gc = read_varint(&setup, &mut q).unwrap();
@@ -803,7 +803,7 @@ mod tier1_fuzz {
         let hf = header(&f_hyb).unwrap().features;
         assert!(hf.contains(Feature::AdaptiveModels) && hf.contains(Feature::ZstdGroups));
 
-        // A. Malformed & truncated AdaptiveModelTable (`H_ADAPTIVE_MODELS`, bit 7).
+        // A. Malformed & truncated AdaptiveModelTable (`H_ADAPTIVE_MODELS`, bit 5).
         {
             let (_, ps, pe) = find_data_chunk(&f_rans);
             let (setup, objects) = split_v4_data(&f_rans[ps..pe]);
@@ -811,8 +811,8 @@ mod tier1_fuzz {
             let present = read_varint(&setup, &mut q).unwrap();
             assert_eq!(
                 present,
-                1 << 7,
-                "expected H_ADAPTIVE_MODELS present mask 0x80, got 0x{present:x}"
+                1 << 5,
+                "expected H_ADAPTIVE_MODELS present mask 0x20, got 0x{present:x}"
             );
             assert_eq!(setup[q], 16, "expected 16 lanes for P_CRES");
             q += 1; // lanes u8
@@ -874,8 +874,8 @@ mod tier1_fuzz {
             let present = read_varint(&setup, &mut q).unwrap();
             assert_eq!(
                 present,
-                (1 << 3) | (1 << 5) | (1 << 6),
-                "expected compact ZstdDict present mask 0x68, got 0x{present:x}"
+                (1 << 2) | (1 << 3) | (1 << 4),
+                "expected compact ZstdDict present mask 0x1c, got 0x{present:x}"
             );
             q += 1; // lanes u8
             let _hs = read_varint(&setup, &mut q).unwrap();
@@ -945,7 +945,7 @@ mod tier1_fuzz {
                 "expected 1-byte group tag in multi-coder hybrid unit"
             );
             assert!(
-                ubody[q] == 0 || (ubody[q] & 7 == 2 && ubody[q] >> 3 <= 26),
+                ubody[q] == 0 || (ubody[q] & 7 == 2 && ubody[q] >> 3 <= 24),
                 "expected baseline or Zstd, got {}",
                 ubody[q]
             );

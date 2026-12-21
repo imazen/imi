@@ -11,6 +11,7 @@ fn fixture(sample: SampleType, channels: Channels, quick: bool) -> (Vec<u8>, Vec
         .collect();
     let config = if quick {
         ImiEncoderConfig::lossless()
+            .tune_lossless(|t| t.set_fast_lz(Some(crate::FastLzPreset::UltraFast)))
     } else {
         ImiEncoderConfig::lossless()
     }

@@ -53,8 +53,8 @@ pub fn decode_v4_filter_image_with_ref(
     } else {
         0
     };
-    if (features >> 25) != 0 {
-        return Err(unsupported("unknown outer feature bit >= 25"));
+    if (features >> 22) != 0 {
+        return Err(unsupported("unknown outer feature bit >= 22"));
     }
     let coding = if (hp & (1 << 0)) != 0 { hr.u8()? } else { 0 };
     if coding != 0 {
@@ -127,8 +127,7 @@ pub fn decode_v4_filter_image_with_ref(
     let present = sr.uvarint()?;
     let known = H_PALETTE
         | H_RECORDS
-        | H_QUICK
-        | H_QUICK_BITS
+        | H_NO_RANS
         | H_ZSTD_GROUPS
         | H_ZSTD_DICT
         | H_ADAPTIVE_MODELS
@@ -136,47 +135,42 @@ pub fn decode_v4_filter_image_with_ref(
     if (present & !known) != 0 {
         return Err(unsupported("unknown lossless head presence bit"));
     }
-    let quick = (present & H_QUICK) != 0;
-    let quick_bits = (present & H_QUICK_BITS) != 0;
+    let no_rans = (present & H_NO_RANS) != 0;
     let zstd_groups = (present & H_ZSTD_GROUPS) != 0;
     let zstd_dict = (present & H_ZSTD_DICT) != 0;
     let fast_lz = (present & H_FAST_LZ) != 0;
 
     if zstd_dict && (features & FEAT_ZSTD_DICT) == 0 {
-        return Err(corrupt("H_ZSTD_DICT without feature 35"));
+        return Err(corrupt("H_ZSTD_DICT without feature 18"));
     }
     if zstd_groups && (features & FEAT_ZSTD_GROUPS) == 0 {
-        return Err(corrupt("H_ZSTD_GROUPS without feature 34"));
+        return Err(corrupt("H_ZSTD_GROUPS without feature 17"));
     }
-    if (zstd_dict && !zstd_groups)
-        || (zstd_groups && (quick_bits || !supports_format(channels_code, sample_code)))
+    if (zstd_dict && !zstd_groups) || (zstd_groups && !supports_format(channels_code, sample_code))
     {
         return Err(corrupt("H_ZSTD_GROUPS invalid setup"));
     }
     if fast_lz && (features & FEAT_FAST_LZ) == 0 {
-        return Err(corrupt("H_FAST_LZ without feature 36"));
+        return Err(corrupt("H_FAST_LZ without feature 19"));
     }
-    if fast_lz && (quick_bits || !supports_format(channels_code, sample_code)) {
+    if fast_lz && !supports_format(channels_code, sample_code) {
         return Err(corrupt("H_FAST_LZ invalid setup"));
     }
-    if quick_bits && (!quick || (features & FEAT_QUICK_BIT_SMARTS) == 0) {
-        return Err(corrupt("H_QUICK_BITS invalid setup"));
+    if no_rans && !zstd_groups && !fast_lz {
+        return Err(corrupt("H_NO_RANS without H_ZSTD_GROUPS or H_FAST_LZ"));
     }
-    if quick && !zstd_groups && !fast_lz && (features & FEAT_QUICK_PIXELS) == 0 {
-        return Err(corrupt("H_QUICK without quick_pixels"));
+    if no_rans && (present & (H_PALETTE | H_ADAPTIVE_MODELS)) != 0 {
+        return Err(corrupt("H_NO_RANS with H_PALETTE or H_ADAPTIVE_MODELS"));
     }
-    if quick && (present & H_PALETTE) != 0 {
-        return Err(corrupt("H_QUICK with H_PALETTE"));
-    }
-    if !quick {
+    if !no_rans {
         return Err(unsupported(
-            "non-quick Tag 0 baseline setup outside Section 12 oracle",
+            "non-H_NO_RANS Tag 0 baseline setup outside Section 12 oracle",
         ));
     }
 
     let lanes = sr.u8()?;
     if lanes != 1 {
-        return Err(corrupt("H_QUICK requires lanes == 1"));
+        return Err(corrupt("H_NO_RANS requires lanes == 1"));
     }
     let stripe_rows = u32::try_from(sr.uvarint()?).map_err(|_| too_large("stripe_rows"))?;
     let group_cols = u32::try_from(sr.uvarint()?).map_err(|_| too_large("group_cols"))?;

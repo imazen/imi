@@ -144,6 +144,7 @@ fn sparse_checksum_pieces_cover_used_metadata_and_tile_without_refetching_it() {
             let spatial = spatial(mode, TileOrder::Morton);
             let config = if quick {
                 ImiEncoderConfig::lossless()
+                    .tune_lossless(|t| t.set_fast_lz(Some(crate::FastLzPreset::UltraFast)))
             } else {
                 ImiEncoderConfig::lossless()
             }

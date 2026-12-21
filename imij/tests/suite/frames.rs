@@ -708,8 +708,11 @@ fn strided_animation_matches_packed_bit_for_bit_across_coders() {
             );
             let (_, decoded) = decode_all(&strided_file);
             assert_eq!(decoded.len(), seq.len());
-            if coding.coder().is_lossless() && !matches!(coding.coder(), imij::Coder::Lossless) {
-                // Quick is exact lossless.
+            if coding.coder().is_lossless()
+                && coding
+                    .lossless_tuning()
+                    .is_none_or(|t| t.max_error() == [0; 4])
+            {
                 for (i, (_, px)) in decoded.iter().enumerate() {
                     assert_eq!(px, &seq[i]);
                 }
@@ -724,7 +727,10 @@ fn full_canvas_non_reference_coders_emit_keyframes_while_subrects_stay_inter() {
     for (ch, coding) in [
         (Channels::Rgba, imij::ImiEncoderConfig::lossy(80.0)),
         (Channels::Gray, imij::ImiEncoderConfig::lossy(80.0)),
-        (Channels::Rgba, imij::ImiEncoderConfig::lossless()),
+        (
+            Channels::Rgba,
+            imij::ImiEncoderConfig::lossy(80.0).tune_lossy(|t| t.set_color(imij::LossyColor::QYbr)),
+        ),
     ] {
         let info = ImageInfo::new(w, h, ch, SampleType::U8);
         let rb = info.row_bytes();

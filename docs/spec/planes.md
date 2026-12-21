@@ -4,7 +4,7 @@
 
 #### Planar images
 
-A planar image describes each plane separately. Declare feature 24
+A planar image describes each plane separately. Declare feature 21
 (`Planar`) and critical header record 33 (`HEADER_PLANAR`).
 
 | Outer field | Required value |

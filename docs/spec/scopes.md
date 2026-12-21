@@ -60,7 +60,7 @@ reservations, directory offsets, locators, padding, and container metadata like
 orientation or ICC):
 
 The canonical stored-sample interpretation prefix consists of uvarints in this
-order: width, height, coding (0 numeric/Quick, 1 lossy), channel code, sample
+order: width, height, coding (0 numeric, 1 lossy XYB, 2 lossy QYbr), channel code, sample
 code, CICP primaries, transfer, matrix, full-range (0/1), alpha interpretation,
 and four effective significant-bit depths in memory-channel order (unused
 slots zero). Then lossy coding alone appends color code 0 XYB or 1 QYbr.

@@ -1585,7 +1585,6 @@ pub imij::ChromaSiting::Unknown = 0
 #[non_exhaustive] pub enum imij::Coder
 pub imij::Coder::Lossless
 pub imij::Coder::Lossy(imij::LossyQuality)
-pub imij::Coder::Quick(imij::QuickBitSmarts)
 impl imij::Coder
 pub const fn imij::Coder::is_lossless(self) -> bool
 #[non_exhaustive] #[repr(u8)] pub enum imij::Coding
@@ -1640,31 +1639,28 @@ pub imij::FastLzPreset::Heavy
 pub imij::FastLzPreset::Light
 pub imij::FastLzPreset::UltraFast
 #[non_exhaustive] pub enum imij::Feature
-pub imij::Feature::AdaptiveColor = 18
-pub imij::Feature::AdaptiveModels = 19
-pub imij::Feature::AlphaInterpretation = 12
-pub imij::Feature::Bilevel = 8
+pub imij::Feature::AdaptiveColor = 15
+pub imij::Feature::AdaptiveModels = 16
+pub imij::Feature::AlphaInterpretation = 11
 pub imij::Feature::ExactBlocks = 1
-pub imij::Feature::FastLz = 22
+pub imij::Feature::FastLz = 19
 pub imij::Feature::FloatShift = 5
-pub imij::Feature::Lossy = 10
+pub imij::Feature::Lossy = 9
 pub imij::Feature::NearLossless = 4
 pub imij::Feature::OffsetMap = 6
-pub imij::Feature::ParametricCicp = 23
-pub imij::Feature::PixelModels = 13
-pub imij::Feature::Planar = 24
-pub imij::Feature::QuickBitSmarts = 15
-pub imij::Feature::QuickPixels = 14
-pub imij::Feature::Samples32 = 9
+pub imij::Feature::ParametricCicp = 20
+pub imij::Feature::PixelModels = 12
+pub imij::Feature::Planar = 21
+pub imij::Feature::Samples32 = 8
 pub imij::Feature::SeedBank1 = 0
 pub imij::Feature::SignedSamples = 2
-pub imij::Feature::SmallTransforms = 11
+pub imij::Feature::SmallTransforms = 10
 pub imij::Feature::Superblocks = 7
-pub imij::Feature::TemplatePalettes = 16
-pub imij::Feature::ValueTables = 17
+pub imij::Feature::TemplatePalettes = 13
+pub imij::Feature::ValueTables = 14
 pub imij::Feature::WideSamples = 3
-pub imij::Feature::ZstdDict = 21
-pub imij::Feature::ZstdGroups = 20
+pub imij::Feature::ZstdDict = 18
+pub imij::Feature::ZstdGroups = 17
 impl imij::Feature
 pub const fn imij::Feature::id(self) -> u8
 pub const fn imij::Feature::name(self) -> &'static str
@@ -1749,10 +1745,6 @@ pub const fn imij::planar::PlanarRole::wire_kind(self) -> u8
 pub imij::PlaneMode::Inter = 1
 pub imij::PlaneMode::Intra = 0
 pub imij::PlaneMode::Skip = 2
-#[non_exhaustive] pub enum imij::QuickBitSmarts
-pub imij::QuickBitSmarts::Off
-pub imij::QuickBitSmarts::Packed
-pub imij::QuickBitSmarts::Packets
 #[non_exhaustive] #[repr(u8)] pub enum imij::ResourceProfileTier
 pub imij::ResourceProfileTier::Extended = 1
 pub imij::ResourceProfileTier::Large = 2
@@ -2092,7 +2084,6 @@ pub fn imij::ImiEncoderConfig::lossless_tuning(&self) -> core::option::Option<&i
 pub fn imij::ImiEncoderConfig::lossy(impl core::convert::Into<imij::LossyQuality>) -> Self
 pub fn imij::ImiEncoderConfig::lossy_fixed_8x8_photo(impl core::convert::Into<imij::LossyQuality>) -> Self
 pub fn imij::ImiEncoderConfig::lossy_tuning(&self) -> core::option::Option<&imij::LossyTuning>
-pub fn imij::ImiEncoderConfig::quick() -> Self
 pub const fn imij::ImiEncoderConfig::row_groups(&self) -> core::option::Option<imij::RowGroups>
 pub fn imij::ImiEncoderConfig::scale_for(&self, imij::LossyColor, u32, u32) -> core::option::Option<f32>
 pub const fn imij::ImiEncoderConfig::threads(&self) -> core::option::Option<usize>
@@ -2108,7 +2099,6 @@ pub fn imij::ImiEncoderConfig::with_hash_algorithm(self, imij::hash::HashAlgorit
 pub fn imij::ImiEncoderConfig::with_lossless_tuning(self, imij::LosslessTuning) -> Self
 pub fn imij::ImiEncoderConfig::with_lossy_tuning(self, imij::LossyTuning) -> Self
 pub fn imij::ImiEncoderConfig::with_quality(self, impl core::convert::Into<imij::LossyQuality>) -> Self
-pub fn imij::ImiEncoderConfig::with_quick(self, imij::QuickBitSmarts) -> Self
 pub fn imij::ImiEncoderConfig::with_row_groups(self, impl core::convert::Into<core::option::Option<imij::RowGroups>>) -> Self
 pub fn imij::ImiEncoderConfig::with_threads(self, usize) -> Self
 impl core::default::Default for imij::ImiEncoderConfig

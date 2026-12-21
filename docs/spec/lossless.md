@@ -11,8 +11,11 @@ rest of the payload.
 ```
 present      varint    bit 0: palette stripes may occur (2.5);
                        bit 1: a head record list follows the models;
-                       bit 3: quick-pixel units (2.13), no maps/models;
-                       bit 4: quick bit-smart units allowed (2.13.1), requires bit 3;
+                       bit 2: H_NO_RANS (requires bit 3 or 6, 12.1);
+                       bit 3: H_ZSTD_GROUPS (12.1);
+                       bit 4: H_ZSTD_DICT (12.1);
+                       bit 5: H_ADAPTIVE_MODELS (numeric.md);
+                       bit 6: H_FAST_LZ (12.1);
                        other bits: Unsupported
 lanes        u8        L, 1..=16
 stripe_rows  varint    H > 0
@@ -31,7 +34,6 @@ records      the head record list (section 1):
                id 12   (ignorable) the unit table reservation (2.7)
                id 19  (critical) near-lossless bounds (2.6; feature
                       near_lossless)
-               id 25  (critical) the bilevel table (2.10; feature bilevel)
                id 35  (critical) the template tables (2.14; feature
                       template_palettes)
                other even ids: skipped; other odd ids: Unsupported
@@ -212,10 +214,8 @@ groups, else G / 8 (DC image) and G (alpha image).
 decor        u8        0..=3 (must be 0 unless decorrelation is allowed),
                        4: an adaptive color stripe (2.4.1; feature
                        adaptive_color),
-                       0x80: a palette stripe (2.5), 0x81 / 0x82: a
-                       bilevel stripe / bilevel palette stripe (2.10), or
-                       0x83 / 0x84: a template palette stripe with its own
-                       / the shared entries (2.14)
+                       0x80: a palette stripe (2.5), or
+                       0x81 / 0x83 / 0x84: a template palette stripe (2.14)
 weights      (decor=4) LSB-first per-lane weight bitstream (2.4.1)
 predictors   ceil(rows/2) bytes, 4 bits per row (low nibble first), 0..=6
              (0..=9 in inter frames of samples of at most 32 bits, section
@@ -233,7 +233,7 @@ before spatial prediction, instead of fixed residual decorrelation (`1..=3`).
 
 **Eligibility.** A stripe with `decor = 4` is valid only when:
 
-* the file's header declares feature 18 (`adaptive_color`, 0.1),
+* the file's header declares feature 15 (`adaptive_color`, 0.1),
 * the payload is a standalone lossless image (not a nested DC, alpha or
   exact-block head of a lossy payload),
 * the channel layout is RGB or RGBA with three 8-bit color slots `[G, R, B]`
@@ -381,8 +381,8 @@ full decodes; writers emit none. A compact rANS payload is still a whole number
 of 16-bit words, and an exact record must end where its record ends; otherwise
 the file is `Corrupt`.
 
-For bilevel stripes, Quick packets and template palettes see
-[specialized lossless modes](special.md).
+For template palettes (including 1-bit bilevel scans) see
+[template palette coding](special.md).
 
 ## 4. Reconstruction
 

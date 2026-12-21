@@ -84,6 +84,7 @@ fn main() {
             for quick in [false, true] {
                 let config = if quick {
                     ImiEncoderConfig::lossless()
+                        .tune_lossless(|t| t.set_fast_lz(Some(imij::FastLzPreset::UltraFast)))
                 } else {
                     ImiEncoderConfig::lossless()
                 }

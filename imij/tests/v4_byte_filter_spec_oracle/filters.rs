@@ -244,7 +244,7 @@ fn decode_minlz_block(src: &[u8], max_cap: usize) -> Result<Vec<u8>, OracleErr> 
 // =========================================================================
 
 fn filter_is_inter_only(fid: u8) -> bool {
-    matches!(fid, 23..=26)
+    matches!(fid, 21..=24)
 }
 
 fn filter_admits(fid: u8, ch_code: u8, st_code: u8) -> bool {
@@ -263,43 +263,44 @@ fn filter_admits(fid: u8, ch_code: u8, st_code: u8) -> bool {
     let s_wide = cfg!(feature = "extended") && matches!(st_code, 3..=5 | 8..=10);
     let s_all = s_narrow || s_wide;
     match fid {
-        0 | 11 | 23 => ch_all && s_all,
+        0 | 10 | 11 | 21 => ch_all && s_all,
         1 | 3 => matches!(ch, 1 | 3 | 4) && s_1b,
         2 | 4 => matches!(ch, 1 | 3 | 4) && s_2b,
-        5 | 7..=9 | 17 => ch == 3 && s_1b,
+        5 | 7 | 8 | 15 => ch == 3 && s_1b,
         6 => ch >= 3 && s_1b,
-        10 => ch_all && sb > 1 && s_all,
-        12 => ch >= 3 && s_2b,
-        13 | 14 => cfg!(feature = "extended") && ch_all && s_wide,
-        15 | 16 | 21 | 24 => matches!(ch, 3 | 4) && s_1b,
-        18 => ch_all && s_narrow,
-        19 => ch_multi && s_1b,
-        20 => ch == 4 && channels_has_alpha(ch_code) && st_code == 0,
-        22 | 25 | 26 => ch_all && s_all && (1..=4).contains(&bpp),
+        9 => ch_all && sb > 1 && s_all,
+        12 | 13 => cfg!(feature = "extended") && ch_all && s_wide,
+        14 | 19 | 22 => matches!(ch, 3 | 4) && s_1b,
+        16 => ch_all && s_narrow,
+        17 => ch_multi && s_1b,
+        18 => ch == 4 && channels_has_alpha(ch_code) && st_code == 0,
+        20 | 23 | 24 => ch_all && s_all && (1..=4).contains(&bpp),
         _ => false,
     }
 }
 
 fn is_variable(fid: u8) -> bool {
-    matches!(fid, 17 | 20 | 21 | 22 | 25 | 26)
+    matches!(fid, 11 | 15 | 18 | 19 | 20 | 23 | 24)
 }
 
 fn raw_len_cap(fid: u8, w: usize, h: usize, ch: usize, sb: usize) -> usize {
     let px = w * h * ch * sb;
     let raw = match fid {
-        0..=2 | 5 | 10 | 13 | 19 | 23 | 24 => px,
-        3 | 4 | 18 => (ch * h).div_ceil(4) + px,
-        6..=9 | 11 | 12 | 14..=16 => h.div_ceil(4) + px,
-        17 => 1 + 256 * 3 + w * h,
-        20 => {
+        0..=2 | 5 | 9 | 12 | 17 | 21 | 22 => px,
+        3 | 4 | 16 => (ch * h).div_ceil(4) + px,
+        6..=8 | 10 | 13 | 14 => h.div_ceil(4) + px,
+        11 => (ch * sb) * (w * h + 131),
+        15 => 1 + 256 * 3 + w * h,
+        18 => {
             let rgb_px = w * h * 3;
             let planar = (3 * h).div_ceil(4) + rgb_px;
             let pal = 1 + 256 * 3 + h.div_ceil(4) + w * h;
             let span8 = h.div_ceil(8) + (h * w.div_ceil(8)).div_ceil(4) + rgb_px;
-            1 + planar.max(pal).max(span8)
+            let smart = 3 * (w * h + 131);
+            1 + planar.max(pal).max(span8).max(smart)
         }
-        21 => 1 + 256 * ch + h.div_ceil(4) + w * h,
-        22 | 25 | 26 => temp_span8_cap(w, h, ch * sb),
+        19 => 1 + 256 * ch + h.div_ceil(4) + w * h,
+        20 | 23 | 24 => temp_span8_cap(w, h, ch * sb),
         _ => unreachable!(),
     };
     raw.min(MAX_GROUP_RAW)
@@ -458,15 +459,15 @@ fn inverse_filter(
             }
             Ok(out)
         }
-        3 | 4 | 18 => {
+        3 | 4 | 16 => {
             let np = (ch * h).div_ceil(4);
             if raw.len() != np + px_bytes {
                 return Err(corrupt("planar len mismatch"));
             }
             let ids = validate_planar_preds(&raw[..np], ch, h)?;
             let body = &raw[np..];
-            let sg = fid != 18 && ch >= 3;
-            let sign_flip = fid == 18 && matches!(st_code, 6 | 7);
+            let sg = fid != 16 && ch >= 3;
+            let sign_flip = fid == 16 && matches!(st_code, 6 | 7);
             let mut out = vec![0u8; px_bytes];
             if sb == 1 {
                 let xm = if sign_flip { 0x80u8 } else { 0u8 };
@@ -552,7 +553,158 @@ fn inverse_filter(
             }
             Ok(out)
         }
-        13 => {
+        11 => {
+            let n_planes = ch * sb;
+            let mut pos = 0usize;
+            let mut planes: Vec<Vec<u8>> = Vec::with_capacity(n_planes);
+            for p in 0..n_planes {
+                let mode = *raw.get(pos).ok_or(corrupt("smart planes truncated mode"))?;
+                pos += 1;
+                let plane = match mode {
+                    0 => {
+                        let slice = raw
+                            .get(pos..pos + n)
+                            .ok_or(corrupt("smart planes truncated raw"))?;
+                        pos += n;
+                        slice.to_vec()
+                    }
+                    1 => {
+                        let v = *raw
+                            .get(pos)
+                            .ok_or(corrupt("smart planes truncated const"))?;
+                        pos += 1;
+                        vec![v; n]
+                    }
+                    2 => {
+                        let src = usize::from(
+                            *raw.get(pos).ok_or(corrupt("smart planes truncated copy"))?,
+                        );
+                        pos += 1;
+                        if src >= p {
+                            return Err(corrupt("smart planes copy src >= p"));
+                        }
+                        planes[src].clone()
+                    }
+                    3 => {
+                        let base = *raw.get(pos).ok_or(corrupt("smart planes truncated base"))?;
+                        let mask = *raw
+                            .get(pos + 1)
+                            .ok_or(corrupt("smart planes truncated mask"))?;
+                        pos += 2;
+                        let bits = mask.count_ones() as usize;
+                        if !(1..=7).contains(&bits) || (base & mask) != 0 {
+                            return Err(corrupt("smart planes invalid mask"));
+                        }
+                        let total_bits = n * bits;
+                        let packed_len = total_bits.div_ceil(8);
+                        let packed = raw
+                            .get(pos..pos + packed_len)
+                            .ok_or(corrupt("smart planes truncated mask packed"))?;
+                        pos += packed_len;
+                        let rem = total_bits & 7;
+                        if rem != 0 && (packed[packed_len - 1] >> rem) != 0 {
+                            return Err(corrupt("smart planes mask nonzero tail bits"));
+                        }
+                        let mut out_p = Vec::with_capacity(n);
+                        let (mut acc, mut avail, mut idx) = (0u16, 0usize, 0usize);
+                        let cmask = (1u16 << bits) - 1;
+                        for _ in 0..n {
+                            if avail < bits {
+                                acc |= u16::from(packed[idx]) << avail;
+                                idx += 1;
+                                avail += 8;
+                            }
+                            let code = (acc & cmask) as u8;
+                            acc >>= bits;
+                            avail -= bits;
+                            let mut val = base;
+                            let mut from = 0u8;
+                            for to in 0..8u8 {
+                                if (mask & (1u8 << to)) != 0 {
+                                    val |= ((code >> from) & 1) << to;
+                                    from += 1;
+                                }
+                            }
+                            out_p.push(val);
+                        }
+                        out_p
+                    }
+                    4 => {
+                        let entries = usize::from(
+                            *raw.get(pos)
+                                .ok_or(corrupt("smart planes truncated dict len"))?,
+                        ) + 1;
+                        pos += 1;
+                        if !(2..=128).contains(&entries) {
+                            return Err(corrupt("smart planes dict entries out of range"));
+                        }
+                        let vals = raw
+                            .get(pos..pos + entries)
+                            .ok_or(corrupt("smart planes truncated dict vals"))?;
+                        pos += entries;
+                        if vals.windows(2).any(|w| w[0] >= w[1]) {
+                            return Err(corrupt("smart planes dict vals not strictly ascending"));
+                        }
+                        let bits = (usize::BITS - (entries - 1).leading_zeros()) as usize;
+                        let total_bits = n * bits;
+                        let packed_len = total_bits.div_ceil(8);
+                        let packed = raw
+                            .get(pos..pos + packed_len)
+                            .ok_or(corrupt("smart planes truncated dict packed"))?;
+                        pos += packed_len;
+                        let rem = total_bits & 7;
+                        if rem != 0 && (packed[packed_len - 1] >> rem) != 0 {
+                            return Err(corrupt("smart planes dict nonzero tail bits"));
+                        }
+                        let mut out_p = Vec::with_capacity(n);
+                        let (mut acc, mut avail, mut idx) = (0u16, 0usize, 0usize);
+                        let cmask = (1u16 << bits) - 1;
+                        for _ in 0..n {
+                            if avail < bits {
+                                acc |= u16::from(packed[idx]) << avail;
+                                idx += 1;
+                                avail += 8;
+                            }
+                            let code = (acc & cmask) as usize;
+                            acc >>= bits;
+                            avail -= bits;
+                            if code >= entries {
+                                return Err(corrupt("smart planes dict code >= entries"));
+                            }
+                            out_p.push(vals[code]);
+                        }
+                        out_p
+                    }
+                    5 => {
+                        let slice = raw
+                            .get(pos..pos + n)
+                            .ok_or(corrupt("smart planes truncated subn"))?;
+                        pos += n;
+                        let mut out_p = slice.to_vec();
+                        for y in 1..h {
+                            for x in 0..w {
+                                out_p[y * w + x] =
+                                    out_p[y * w + x].wrapping_add(out_p[(y - 1) * w + x]);
+                            }
+                        }
+                        out_p
+                    }
+                    _ => return Err(corrupt("smart planes unknown mode")),
+                };
+                planes.push(plane);
+            }
+            if pos != raw.len() {
+                return Err(corrupt("smart planes trailing bytes"));
+            }
+            let mut out = vec![0u8; px_bytes];
+            for i in 0..n {
+                for p in 0..n_planes {
+                    out[i * n_planes + p] = planes[p][i];
+                }
+            }
+            Ok(out)
+        }
+        12 => {
             if raw.len() != px_bytes {
                 return Err(corrupt("ORDERED_WIDE len"));
             }
@@ -620,7 +772,7 @@ fn inverse_filter(
             }
             Ok(out)
         }
-        14 => {
+        13 => {
             let np = h.div_ceil(4);
             if raw.len() != np + px_bytes {
                 return Err(corrupt("PLANAR_WIDE len"));
@@ -695,11 +847,10 @@ fn inverse_filter(
             }
             Ok(out)
         }
-        15 | 16 => {
-            let sg = fid == 16;
+        14 => {
             let mlen = h.div_ceil(4);
             if raw.len() != mlen + px_bytes {
-                return Err(corrupt("ZSTD_ROWMIX len"));
+                return Err(corrupt("ROWMIX_SG len"));
             }
             let modes = parse_m2(&raw[..mlen], h, false)?;
             let body = &raw[mlen..];
@@ -709,30 +860,26 @@ fn inverse_filter(
             for y in 0..h {
                 prev = invert_packed_row_u8(modes[y], ch, &body[y * rb..(y + 1) * rb], &prev);
                 let dst = &mut out[y * rb..(y + 1) * rb];
-                if sg {
-                    for x in 0..w {
-                        let (dr, g, db) = (prev[x * ch], prev[x * ch + 1], prev[x * ch + 2]);
-                        dst[x * ch] = dr.wrapping_add(g);
-                        dst[x * ch + 1] = g;
-                        dst[x * ch + 2] = db.wrapping_add(g);
-                        if ch == 4 {
-                            dst[x * ch + 3] = prev[x * ch + 3];
-                        }
+                for x in 0..w {
+                    let (dr, g, db) = (prev[x * ch], prev[x * ch + 1], prev[x * ch + 2]);
+                    dst[x * ch] = dr.wrapping_add(g);
+                    dst[x * ch + 1] = g;
+                    dst[x * ch + 2] = db.wrapping_add(g);
+                    if ch == 4 {
+                        dst[x * ch + 3] = prev[x * ch + 3];
                     }
-                } else {
-                    dst.copy_from_slice(&prev);
                 }
             }
             Ok(out)
         }
-        17 => {
-            let &len0 = raw.first().ok_or(corrupt("filter 17 empty"))?;
+        15 => {
+            let &len0 = raw.first().ok_or(corrupt("filter 15 empty"))?;
             let c = usize::from(len0) + 1;
             let hdr = 1 + c * 3;
             let bpp = packed_bpp(c);
             let expected = hdr + packed_row_bytes(w, bpp) * h;
             if raw.len() != expected {
-                return Err(corrupt("filter 17 exact length mismatch"));
+                return Err(corrupt("filter 15 exact length mismatch"));
             }
             let pal = &raw[1..hdr];
             let mut out = vec![0u8; n * 3];
@@ -749,9 +896,9 @@ fn inverse_filter(
             }
             Ok(out)
         }
-        19 => {
+        17 => {
             if raw.len() != px_bytes {
-                return Err(corrupt("filter 19 len"));
+                return Err(corrupt("filter 17 len"));
             }
             let mut out = vec![0u8; px_bytes];
             for i in 0..n {
@@ -761,10 +908,10 @@ fn inverse_filter(
             }
             Ok(out)
         }
-        20 => {
-            let (&inner_id, inner_raw) = raw.split_first().ok_or(corrupt("filter 20 empty"))?;
-            if inner_id == 20 || filter_is_inter_only(inner_id) || !filter_admits(inner_id, 3, 0) {
-                return Err(corrupt("filter 20 bad inner_id"));
+        18 => {
+            let (&inner_id, inner_raw) = raw.split_first().ok_or(corrupt("filter 18 empty"))?;
+            if inner_id == 18 || filter_is_inter_only(inner_id) || !filter_admits(inner_id, 3, 0) {
+                return Err(corrupt("filter 18 bad inner_id"));
             }
             let rgb = inverse_filter(inner_id, inner_raw, w, h, 3, 0, None)?;
             let mut out = Vec::with_capacity(n * 4);
@@ -773,14 +920,14 @@ fn inverse_filter(
             }
             Ok(out)
         }
-        21 => {
-            let &len0 = raw.first().ok_or(corrupt("filter 21 empty"))?;
+        19 => {
+            let &len0 = raw.first().ok_or(corrupt("filter 19 empty"))?;
             let c = usize::from(len0) + 1;
             let hdr = 1 + c * ch;
             let mut out = vec![0u8; n * ch];
             if c == 1 {
                 if raw.len() != hdr {
-                    return Err(corrupt("filter 21 C=1 exact length mismatch"));
+                    return Err(corrupt("filter 19 C=1 exact length mismatch"));
                 }
                 let pal0 = &raw[1..hdr];
                 for px in out.chunks_exact_mut(ch) {
@@ -790,7 +937,7 @@ fn inverse_filter(
             }
             let expected = hdr + h.div_ceil(4) + n;
             if raw.len() != expected {
-                return Err(corrupt("filter 21 exact length mismatch"));
+                return Err(corrupt("filter 19 exact length mismatch"));
             }
             let pal = &raw[1..hdr];
             let idxs = invert_palette_rowmix(&raw[hdr..], w, h, c)?;
@@ -800,7 +947,7 @@ fn inverse_filter(
             }
             Ok(out)
         }
-        22 => {
+        20 => {
             let bpp = ch * sb;
             let rf_len = h.div_ceil(8);
             if raw.len() < rf_len {
@@ -899,22 +1046,22 @@ fn inverse_filter(
             assert_eq!(lp, lits.len());
             Ok(out)
         }
-        23 => {
-            let prev = prev.ok_or(corrupt("filter 23 TempSub requires inter == true"))?;
+        21 => {
+            let prev = prev.ok_or(corrupt("filter 21 TempSub requires inter == true"))?;
             decode_temp_sub_inplace(raw, prev, w, h, ch * sb)
         }
-        24 => {
-            let prev = prev.ok_or(corrupt("filter 24 TempSubSgPlanar requires inter == true"))?;
+        22 => {
+            let prev = prev.ok_or(corrupt("filter 22 TempSubSgPlanar requires inter == true"))?;
             decode_temp_sub_sg_planar_inplace(raw, prev, w, h, ch)
         }
-        25 | 26 => {
-            let prev = prev.ok_or(corrupt("filter 25/26 TempSpan8 requires inter == true"))?;
-            decode_temp_span8_inplace(raw, prev, w, h, ch * sb, fid == 26)
+        23 | 24 => {
+            let prev = prev.ok_or(corrupt("filter 23/24 TempSpan8 requires inter == true"))?;
+            decode_temp_span8_inplace(raw, prev, w, h, ch * sb, fid == 24)
         }
-        5..=12 => {
+        5..=10 => {
             let (prefix, modes) = match fid {
                 5 => (0, vec![1; h]),
-                10 => (0, vec![0; h]),
+                9 => (0, vec![0; h]),
                 _ => {
                     let l = h.div_ceil(4);
                     (l, parse_m2(raw.get(..l).ok_or(corrupt("M2"))?, h, false)?)
@@ -929,18 +1076,16 @@ fn inverse_filter(
             for (y, &mode) in modes.iter().enumerate() {
                 // Only code 3 changes from Gradient to MED in the edge table.
                 let mode = match (fid, mode) {
-                    (7..=9, 3) => 4,
+                    (7 | 8, 3) => 4,
                     _ => mode,
                 };
                 let dst = &mut out[y * w * ch * sb..][..w * ch * sb];
-                if matches!(fid, 8 | 9) {
+                if fid == 8 {
                     prev = invert_packed_row_u8(mode, ch, &data[y * w * ch..][..w * ch], &prev);
                     dst.copy_from_slice(&prev);
-                    if fid == 9 {
-                        for p in dst.as_chunks_mut::<3>().0 {
-                            p[0] = p[0].wrapping_add(p[1]);
-                            p[2] = p[2].wrapping_add(p[1]);
-                        }
+                    for p in dst.as_chunks_mut::<3>().0 {
+                        p[0] = p[0].wrapping_add(p[1]);
+                        p[2] = p[2].wrapping_add(p[1]);
                     }
                 } else {
                     for pl in 0..ch * sb {
@@ -951,21 +1096,12 @@ fn inverse_filter(
                             dst[x * ch * sb + (pl % ch) * sb + sb - 1 - pl / ch] = v;
                         }
                     }
-                    if matches!(fid, 5..=7 | 12) {
+                    if matches!(fid, 5..=7) {
                         for p in dst.chunks_exact_mut(ch * sb) {
-                            if sb == 1 {
-                                let g = p[0];
-                                p[0] = p[1].wrapping_add(g);
-                                p[1] = g;
-                                p[2] = p[2].wrapping_add(g);
-                            } else {
-                                let g = u16::from_le_bytes([p[0], p[1]]);
-                                let r = u16::from_le_bytes([p[2], p[3]]).wrapping_add(g);
-                                let b = u16::from_le_bytes([p[4], p[5]]).wrapping_add(g);
-                                p[..2].copy_from_slice(&r.to_le_bytes());
-                                p[2..4].copy_from_slice(&g.to_le_bytes());
-                                p[4..6].copy_from_slice(&b.to_le_bytes());
-                            }
+                            let g = p[0];
+                            p[0] = p[1].wrapping_add(g);
+                            p[1] = g;
+                            p[2] = p[2].wrapping_add(g);
                         }
                     }
                 }

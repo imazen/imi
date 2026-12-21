@@ -1109,7 +1109,7 @@ mod tests {
         let (mw, mh) = (9usize, 3usize); // count = 27 (non-multiple-of-8 tail!)
         let mut manual_px = Vec::with_capacity(mw * mh * 6);
         let p0: Vec<u8> = (0..27).map(|i| (i * 19 + 3) as u8).collect();
-        let p1 = vec![0x7Au8; 27];
+        let p1 = [0x7Au8; 27];
         let p2 = p0.clone();
         let p3: Vec<u8> = (0..27)
             .map(|i| 0x02 | (((i & 1) as u8) << 5) | (((i >> 1) & 1) as u8) << 7)

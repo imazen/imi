@@ -67,6 +67,7 @@ fn fixture(
         .collect();
     let cfg = if quick {
         ImiEncoderConfig::lossless()
+            .tune_lossless(|t| t.set_fast_lz(Some(crate::FastLzPreset::UltraFast)))
     } else {
         ImiEncoderConfig::lossless()
     }

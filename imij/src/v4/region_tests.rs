@@ -75,6 +75,7 @@ fn ordinary_numeric_regions_cover_native_bits_and_morton_clipped_tiles() {
             for quick in [false, true] {
                 let config = if quick {
                     ImiEncoderConfig::lossless()
+                        .tune_lossless(|t| t.set_fast_lz(Some(crate::FastLzPreset::UltraFast)))
                 } else {
                     ImiEncoderConfig::lossless()
                 }
@@ -133,6 +134,7 @@ fn ordinary_region_fetches_one_complete_tile() {
     for quick in [false, true] {
         let config = if quick {
             ImiEncoderConfig::lossless()
+                .tune_lossless(|t| t.set_fast_lz(Some(crate::FastLzPreset::UltraFast)))
         } else {
             ImiEncoderConfig::lossless()
         }
@@ -537,6 +539,7 @@ fn completed_numeric_images_keep_tiny_regions_in_one_native_unit() {
     for quick in [false, true] {
         let config = if quick {
             ImiEncoderConfig::lossless()
+                .tune_lossless(|t| t.set_fast_lz(Some(crate::FastLzPreset::UltraFast)))
         } else {
             ImiEncoderConfig::lossless()
         }

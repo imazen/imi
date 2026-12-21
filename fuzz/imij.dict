@@ -48,8 +48,10 @@
 "\x02"
 "\x04"
 "\x06"
-# Feature mask values (SPEC 0.1): seed_bank_1..superblocks, bilevel, channel_layouts,
-# samples_32, lossy, small_transforms, sequence_items, quick, adaptive_color.
+# Feature mask values (SPEC 0.1): seed_bank_1..superblocks, samples_32,
+# lossy, small_transforms, alpha_interpretation, pixel_models,
+# template_palettes, value_tables, adaptive_color, adaptive_models,
+# zstd_groups, zstd_dict, fast_lz, parametric_cicp, planar.
 "\x01"
 "\x02"
 "\x04"
@@ -87,14 +89,14 @@
 # Lossy entropy byte (SPEC_V4 2.2): 0 run-level, 3 split-Huffman.
 "\x00"
 "\x03"
-# Lossless payload verbs (SPEC 2, 2.5, 2.6, 2.10, 2.14): version, near-lossless,
-# palette/bilevel/template stripe layout flags.
+# Lossless payload verbs (SPEC 2, 2.5, 2.6, 2.14): version, near-lossless,
+# palette/template stripe layout flags.
 "\x01"
 "\x02"
 "\x80"
 "\x81"
-"\x82"
 "\x83"
+"\x84"
 # Registered digest IDs for cSUM/pSUM, scoped checks and archive v2.
 digest_xxh3_64="\x00"
 digest_xxh3_128="\x01"
@@ -103,8 +105,8 @@ digest_blake3_256="\x02"
 # V4 header records 31 (parametric CICP) and 33 (planar layout).
 parametric_cicp_record="\x1f"
 planar_layout_record="\x21"
-parametric_cicp_feature="\x80\x80\x80\x04"
-planar_feature="\x80\x80\x80\x08"
+parametric_cicp_feature="\x80\x80\x40"
+planar_feature="\x80\x80\x80\x01"
 unit_directory="uIDX"
 gain_map="gMAP"
 metadata_compression="mCMP"
@@ -118,14 +120,14 @@ table_collections="\x64cols"
 table_global_dictionaries="\x66gdicts"
 table_raw_bytes="\x62rb"
 
-# V4 fast-LZ (Feature::FastLz, id 36) and the next middle tier (id 37):
-# feature-mask bits, the lossless head presence H_QUICK | H_FAST_LZ, its
-# version byte, framed object kinds 59 (stripe unit), 65/67 (tile begin/end),
-# and group bytes (filter 0..=6, codec 0 misa77 / 1 MinLZ).
-"\x80\x80\x80\x80\x80\x02"
-"\x80\x80\x80\x80\x80\x04"
-"\x88\x02"
-"\x88\x02\x01"
+# V4 fast-LZ (Feature::FastLz, id 19) and Zstd groups (id 17):
+# feature-mask bits, the 1-byte lossless head presence H_NO_RANS | H_FAST_LZ (0x44),
+# framed object kinds 59 (stripe unit), 65/67 (tile begin/end),
+# and selector bytes.
+"\x80\x80\x20"
+"\x80\x80\x08"
+"\x44"
+"\x4c"
 "\x3b"
 "\x41"
 "\x43"
@@ -165,16 +167,14 @@ table_raw_bytes="\x62rb"
 "\x00\xe0\xa7\x92\x08"
 "\x00\x80\x80\xc0\x08"
 
-# V4 Adaptive rANS (feature 33, head presence bit 7, group tag 0; all 5 profiles).
-adaptive_feature33="\x80\x80\x80\x80\x20"
-adaptive_head_nctx="\x80\x01"
-adaptive_head_zstd_adapt="\x80\x01\x01"
-adaptive_head_fastlz_nctx="\x80\x03"
+# V4 Adaptive rANS (feature 16, head presence bit 5, selector 0x00).
+adaptive_feature16="\x80\x80\x04"
+adaptive_head_nctx="\x20"
+adaptive_head_zstd_adapt="\x28"
+adaptive_head_fastlz_nctx="\x60"
 adaptive_p_nsum_std="\x00\x01\x10\x0c\x02\x02\x01\x01"
 adaptive_p_nsum_4b="\x01\x04\x10\x0c\x02\x02\x01\x01"
-adaptive_p_cres_l8="\x00\x01\x21\x2d\x03\x02\x03\x02"
 adaptive_p_cres_l9_u8="\x00\x01\x29\x2e\x04\x02\x04\x02"
-adaptive_p_cres_l9_u16_8="\x00\x01\x29\x2d\x04\x02\x04\x02\x08"
 adaptive_p_cres_l9_u16_16="\x00\x01\x29\x2e\x04\x02\x04\x02\x08"
 adaptive_p_nctx_u8="\x02\x01\xca\x30\x00"
 adaptive_p_nctx_u16="\x02\x01\xca\x20\x04\x02\x00"
