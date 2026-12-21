@@ -29,9 +29,10 @@ fn numeric_atlas_attributes_every_byte_and_actual_spatial_group() {
     let pixels: Vec<u8> = (0..info.checked_buffer_len().unwrap())
         .map(|i| (i * 73) as u8)
         .collect();
-    for quick in [false, true] {
-        let config = if quick {
+    for fast_lz in [false, true] {
+        let config = if fast_lz {
             ImiEncoderConfig::lossless()
+                .tune_lossless(|t| t.set_fast_lz(Some(crate::v4::FastLzPreset::UltraFast)))
         } else {
             ImiEncoderConfig::lossless()
         }

@@ -1311,6 +1311,98 @@ fn matrix_1_conformance_vectors() {
     }
 }
 
+/// Matrix 0 (XYB default) follows jpegli's XYB shapes with half-strength
+/// frequency exponents (`e' = 0.5 + 0.5 * e`) and stays within the 65536 step
+/// bound across q1..=q100. Both Matrix 0 and Matrix 1 agree bit-for-bit
+/// between `QParams::base` and `QParams::base_steps`.
+#[test]
+fn matrix_0_follows_the_scale_and_matches_base_steps() {
+    for q in [1.0, 2.0, 10.0, 40.0, 50.0, 75.0, 90.0, 100.0] {
+        for (color, m) in [(LossyColor::Xyb, 0u8), (LossyColor::QYbr, 1u8)] {
+            let qp = QParams::from_quality(q, color, m);
+            assert!(qp.valid(), "m{m} q{q}");
+            assert!(
+                qp.steps().iter().flatten().all(|s| *s <= 65536.0),
+                "m{m} q{q} exceeds step bound"
+            );
+            let bs = qp.base_steps();
+            for c in 0..3 {
+                let b = qp.base(c);
+                for i in 0..64 {
+                    let want = (b[i] * qp.scale).max(qp.floor) * qp.mul[c];
+                    assert_eq!(
+                        bs[c][i].to_bits(),
+                        want.to_bits(),
+                        "m{m} q{q} ch {c} idx {i} base_steps != base"
+                    );
+                }
+            }
+        }
+    }
+    let q90 = QParams::from_quality(90.0, LossyColor::Xyb, 0);
+    let q50 = QParams::from_quality(50.0, LossyColor::Xyb, 0);
+    let q10 = QParams::from_quality(10.0, LossyColor::Xyb, 0);
+    assert_ne!(q50.base(0)[1].to_bits(), q90.base(0)[1].to_bits());
+    assert_ne!(q10.base(0)[1].to_bits(), q50.base(0)[1].to_bits());
+}
+
+/// Matrix 0 conformance vectors pinned in SPEC 2.8.1 (`Xyb` default
+/// multipliers `[1.0, 1.15, 1.6]` and DC `[48, 48, 48]`).
+#[test]
+fn matrix_0_conformance_vectors() {
+    let vectors: [((f32, f32), [[u32; 4]; 3], u32); 3] = [
+        (
+            (90.0, 0.2),
+            [
+                [0x40b1_c66f, 0x4130_0000, 0x4130_0000, 0x41bd_15a8],
+                [0x40db_bd45, 0x4190_0000, 0x4190_0000, 0x4211_2587],
+                [0x40bc_ffb9, 0x4190_0000, 0x4190_0000, 0x42e3_6a87],
+            ],
+            0x4211_8bdc,
+        ),
+        (
+            (50.0, 1.0),
+            [
+                [0x40b1_c66f, 0x4103_0a82, 0x4103_0a82, 0x41bd_15a8],
+                [0x40db_bd45, 0x4156_6e4a, 0x4156_6e4a, 0x4211_2587],
+                [0x40bc_ffb9, 0x4156_6e4a, 0x4156_6e4a, 0x42e3_6a87],
+            ],
+            0x4335_eed3,
+        ),
+        (
+            (10.0, 5.0),
+            [
+                [0x40b1_c66f, 0x40b0_ae53, 0x40b0_ae53, 0x41bd_15a8],
+                [0x40db_bd45, 0x4110_8ea1, 0x4110_8ea1, 0x4211_2587],
+                [0x40bc_ffb9, 0x4110_8ea1, 0x4110_8ea1, 0x42e3_6a87],
+            ],
+            0x4463_6a87,
+        ),
+    ];
+    for ((q, scale), bases, step_2_63) in vectors {
+        let qp = QParams::from_quality(q, LossyColor::Xyb, 0);
+        assert_eq!(qp.scale, scale);
+        for (c, want) in bases.iter().enumerate() {
+            let b = qp.base(c);
+            assert_eq!(
+                [
+                    b[0].to_bits(),
+                    b[1].to_bits(),
+                    b[8].to_bits(),
+                    b[63].to_bits()
+                ],
+                *want,
+                "m0 q{q} channel {c}"
+            );
+        }
+        assert_eq!(
+            qp.steps()[2][63].to_bits(),
+            step_2_63,
+            "m0 q{q} step[2][63]"
+        );
+    }
+}
+
 #[test]
 fn freq_zero_bias_and_adaptive_partitions_roundtrip_all_modes_and_efforts() {
     let (w, h) = (160u32, 136u32);

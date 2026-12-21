@@ -590,22 +590,22 @@ fn bounded_v4_xyb_power_matches_exact_frozen_pixels() {
         (
             SampleType::U8,
             LossyEntropy::RunLevel,
-            "05232f6b22d3c96e18902a287059d2f02f271eb305ecd95bd97db02fe0579d35",
+            "0faa3ab0c86c20fefa8bdfcf375aa6388d384f3236c9482c74cef2679bb72394",
         ),
         (
             SampleType::U8,
             LossyEntropy::SplitHuf,
-            "05232f6b22d3c96e18902a287059d2f02f271eb305ecd95bd97db02fe0579d35",
+            "0faa3ab0c86c20fefa8bdfcf375aa6388d384f3236c9482c74cef2679bb72394",
         ),
         (
             SampleType::U16,
             LossyEntropy::RunLevel,
-            "0de70f0bee08f8ab5ff1e7b69536033d5f9e4e3245c720cd41cbb5ee347d3269",
+            "23e1211a475957b5e7599726aba47f369f2418b6460fa44d7ba5192157c6f5b5",
         ),
         (
             SampleType::U16,
             LossyEntropy::SplitHuf,
-            "0de70f0bee08f8ab5ff1e7b69536033d5f9e4e3245c720cd41cbb5ee347d3269",
+            "23e1211a475957b5e7599726aba47f369f2418b6460fa44d7ba5192157c6f5b5",
         ),
     ];
     for (sample, coder, expected_sha) in cases {

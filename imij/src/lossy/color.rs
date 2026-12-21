@@ -123,9 +123,10 @@ impl LossyColor {
     /// Default per-channel quantizer multipliers (quantizer bit 3 clear).
     pub(crate) const fn default_channel_mul(self) -> [f32; 3] {
         match self {
-            // B - Y slightly coarser: neutral on SSIMULACRA2, -1.5% at equal
-            // zensim (benchmarks/lossy_qmul_2026-10-02.txt).
-            Self::Xyb => [1.0, 1.0, 1.4],
+            // Tuned with Matrix 0 half-strength nonlinear exponents
+            // (docs/METRIC_DECISIONS.md, 2026-12-21): -1.74% SH / -1.65% RL /
+            // -0.94% e9.0 trellis on frozen imazen-26 TEST.
+            Self::Xyb => [1.0, 1.15, 1.6],
             Self::QYbr => [1.0, 1.4, 1.4],
         }
     }

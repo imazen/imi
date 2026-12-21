@@ -48,6 +48,7 @@ fn main() {
         let expected = pixels(&info);
         let cfg = if quick {
             ImiEncoderConfig::lossless()
+                .tune_lossless(|t| t.set_fast_lz(Some(imij::v4::FastLzPreset::UltraFast)))
         } else {
             ImiEncoderConfig::lossless()
         }
