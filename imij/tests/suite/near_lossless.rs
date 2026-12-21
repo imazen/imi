@@ -550,7 +550,7 @@ fn outer_header_lists_profiles_frames_need() {
     let cfg = FrameConfig::new(
         imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_max_error([9; 4])),
     );
-    let mut enc = FrameEncoder::pages(info.clone(), Metadata::default(), cfg);
+    let mut enc = FrameEncoder::pages(cfg);
     enc.push_page(&f0, info.row_bytes(), &info).unwrap();
     enc.push_page(&f1, info.row_bytes(), &info).unwrap();
     let file = enc.finish().unwrap();

@@ -53,8 +53,8 @@ pub fn decode_v4_filter_image_with_ref(
     } else {
         0
     };
-    if (features >> 39) != 0 {
-        return Err(unsupported("unknown outer feature bit >= 39"));
+    if (features >> 25) != 0 {
+        return Err(unsupported("unknown outer feature bit >= 25"));
     }
     let coding = if (hp & (1 << 0)) != 0 { hr.u8()? } else { 0 };
     if coding != 0 {
@@ -120,14 +120,8 @@ pub fn decode_v4_filter_image_with_ref(
     let tile_cols = u32::try_from(sr.uvarint()?).map_err(|_| too_large("tile_cols"))?;
     let tile_rows = u32::try_from(sr.uvarint()?).map_err(|_| too_large("tile_rows"))?;
     let tile_order = sr.uvarint()?;
-    let obj_integrity = sr.uvarint()?;
-    if tile_cols == 0 || tile_rows == 0 || tile_order > 1 || obj_integrity > 2 {
-        return Err(corrupt("invalid V4 spatial/integrity header"));
-    }
-    if obj_integrity != 0 {
-        return Err(unsupported(
-            "object integrity modes > 0 outside minimal oracle",
-        ));
+    if tile_cols == 0 || tile_rows == 0 || tile_order > 1 {
+        return Err(corrupt("invalid V4 spatial header"));
     }
 
     let present = sr.uvarint()?;

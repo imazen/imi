@@ -50,7 +50,7 @@ use crate::container;
 #[cfg(feature = "encode")]
 use crate::parse::chunks::ANIM;
 use crate::parse::chunks::FRAM;
-use crate::parse::header::{Feature, Features};
+use crate::parse::header::Features;
 use crate::parse::nested::NestedPolicy;
 use crate::parse::records::head_records;
 #[cfg(feature = "encode")]
@@ -76,7 +76,7 @@ impl FrameDuration {
     }
 }
 
-/// What a file holds. The `aNIM` kind is open (SPEC 0.3), so the enum is
+/// What a file holds. The `aNIM` flags are open (SPEC 0.3), so the enum is
 /// `#[non_exhaustive]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -85,14 +85,9 @@ pub enum FrameKind {
     Still,
     /// Frames composited on a canvas, with durations and a loop count.
     Animation,
-    /// Independent pages, each with its own size; every page has the first
-    /// page's pixel format, color and metadata.
+    /// Independent pages, each with its own size, pixel format, color,
+    /// metadata, coding, and optional earlier-page reference.
     Pages,
-    /// Independent pages, each with its own size, pixel format (channels,
-    /// sample type, significant bits), color, metadata and coding
-    /// (`aNIM` kind 3). Readers that predate it reject it with
-    /// [`Error::Unsupported`] through the header's feature `mixed_pages`.
-    MixedPages,
 }
 
 /// Encoder settings for animations and pages.
@@ -153,11 +148,8 @@ const F_PREVIOUS: u64 = 1;
 const F_EMPTY: u64 = 2;
 const F_RECORDS: u64 = 4;
 
-/// A mixed document has a page this build does not decode.
-const MIXED_UNDECODABLE: &str = "mixed pages need a profile this build does not decode";
 /// A frame's or page's feature set is not covered by the outer header's.
 const FRAME_UNDECLARED: &str = "frame needs a feature the file does not declare";
-const PAGE_UNDECLARED: &str = "page needs a feature the file does not declare";
 /// Header of one frame or page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameHeader {
@@ -204,11 +196,7 @@ fn indexed_probe_rules(
     if !outer.features.covers(parsed.declared) {
         return Err(Error::Corrupt(FRAME_UNDECLARED));
     }
-    Ok(
-        crate::parse::chunks::Rules::new(parsed.mixed_pages(), false)
-            .with_sequence_items(parsed.declared.contains(Feature::SequenceItems))
-            .with_metadata_limits(admission.metadata_limits()),
-    )
+    Ok(crate::parse::chunks::Rules::new(false).with_metadata_limits(admission.metadata_limits()))
 }
 
 /// Read an indexed item's image declaration and metadata through its DATA
@@ -523,30 +511,15 @@ impl FrameEncoder {
         }
     }
 
-    /// Pages with the channels and sample type of `info` (each page has its
-    /// own size).
-    pub fn pages(info: ImageInfo, meta: Metadata, cfg: FrameConfig) -> FrameEncoder {
-        FrameEncoder {
-            canvas: info,
-            meta,
-            kind: FrameKind::Pages,
-            cfg,
-            first: None,
-            frames: Vec::new(),
-            prev_src: Vec::new(),
-            since_key: 0,
-        }
-    }
-
-    /// Pages that each carry their own pixel format, color, metadata and
-    /// coding (see [`Self::push_page_with`]). Readers that predate mixed
-    /// pages reject such a file's pages with [`Error::Unsupported`]; use
-    /// [`Self::pages`] when every page shares one pixel format and color.
-    pub fn mixed_pages(cfg: FrameConfig) -> FrameEncoder {
+    /// Independent pages, each carrying its own pixel format, size, color,
+    /// metadata and coding (see [`Self::push_page`] and [`Self::push_page_with`]).
+    /// The first page's description and metadata become the outer file's header
+    /// and metadata, which still-image readers show.
+    pub fn pages(cfg: FrameConfig) -> FrameEncoder {
         FrameEncoder {
             canvas: ImageInfo::new(1, 1, crate::Channels::Gray, crate::SampleType::U8),
             meta: Metadata::default(),
-            kind: FrameKind::MixedPages,
+            kind: FrameKind::Pages,
             cfg,
             first: None,
             frames: Vec::new(),
@@ -771,55 +744,22 @@ impl FrameEncoder {
         matches!(self.cfg.coding.lower(), Lowered::Lossless(c) if c.max_error[..n].iter().any(|&d| d != 0))
     }
 
-    /// Adds a page (`info`: its size; channels and sample type as the
-    /// encoder's). For mixed pages, a page in `info`'s own format and color
-    /// with no metadata, coded with the encoder's coding.
+    /// Adds a page in `info`'s own pixel format, size and color with no
+    /// metadata, coded with the encoder's coding.
     pub fn push_page(
         &mut self,
         pixels: &[u8],
         stride: usize,
         info: &ImageInfo,
     ) -> Result<(), Error> {
-        if self.kind == FrameKind::MixedPages {
-            let coding = self.cfg.coding.clone();
-            return self.push_page_with(pixels, stride, info, &Metadata::default(), &coding);
-        }
-        if self.kind != FrameKind::Pages {
-            return Err(Error::InvalidInput("not a pages encoder"));
-        }
-        if info.channels != self.canvas.channels
-            || info.alpha_mode != self.canvas.alpha_mode
-            || info.sample != self.canvas.sample
-            || (0..info.channels.count())
-                .any(|c| info.channel_bits(c) != self.canvas.channel_bits(c))
-        {
-            return Err(Error::InvalidInput("page pixel format differs"));
-        }
-        let mut info = info.clone();
-        info.cicp = self.canvas.cicp;
-        if self.first.is_none() {
-            let f = encode_image(&self.cfg.coding.lower(), pixels, stride, &info, &self.meta)?;
-            self.canvas = info;
-            self.first = Some((f, FrameDuration::ZERO));
-            return Ok(());
-        }
-        let f = encode_image(
-            &self.cfg.coding.lower(),
-            pixels,
-            stride,
-            &info,
-            &Metadata::default(),
-        )?;
-        self.frames
-            .push(frame_payload(0, 0, FrameDuration::ZERO, 0, &f));
-        Ok(())
+        let coding = self.cfg.coding.clone();
+        self.push_page_with(pixels, stride, info, &Metadata::default(), &coding)
     }
 
-    /// Adds a page of a mixed-pages encoder ([`Self::mixed_pages`]) with its
-    /// own pixel format, size and color (`info`), metadata (`meta`: ICC,
-    /// EXIF, XMP, orientation, ...) and coding. The first page's `info` and
-    /// `meta` are the file's header and metadata, which readers that know no
-    /// pages show.
+    /// Adds a page of a pages encoder ([`Self::pages`]) with its own pixel
+    /// format, size and color (`info`), metadata (`meta`: ICC, EXIF, XMP,
+    /// orientation, ...) and coding. The first page's `info` and `meta` are
+    /// the file's header and metadata, which still-image readers show.
     pub fn push_page_with(
         &mut self,
         pixels: &[u8],
@@ -828,8 +768,8 @@ impl FrameEncoder {
         meta: &Metadata,
         coding: &crate::ImiEncoderConfig,
     ) -> Result<(), Error> {
-        if self.kind != FrameKind::MixedPages {
-            return Err(Error::InvalidInput("not a mixed-pages encoder"));
+        if self.kind != FrameKind::Pages {
+            return Err(Error::InvalidInput("not a pages encoder"));
         }
         let f = encode_image(&coding.lower(), pixels, stride, info, meta)?;
         if self.first.is_none() {
@@ -853,26 +793,17 @@ impl FrameEncoder {
         stop.check().map_err(|_| Error::Cancelled)?;
         self.prev_src = Vec::new();
         let (first, d0) = self.first.take().ok_or(Error::InvalidInput("no frames"))?;
-        let mut anim = Vec::new();
-        anim.push(match self.kind {
-            FrameKind::Pages => 2,
-            FrameKind::MixedPages => 3,
-            _ => 1,
-        });
+        let mut anim = vec![1u8];
         put_varint(&mut anim, self.cfg.loop_count as u64);
         put_varint(&mut anim, self.frames.len() as u64 + 1);
         put_varint(&mut anim, d0.num);
         put_varint(&mut anim, d0.den as u64);
-        let extra_features = if self.kind == FrameKind::MixedPages {
-            Features::EMPTY.with(Feature::MixedPages)
-        } else {
-            Features::EMPTY
-        };
+        anim.push(u8::from(self.kind == FrameKind::Animation));
         crate::v4::emit::finish_sequence(
             first,
             self.frames,
             &[(ANIM, &anim)],
-            extra_features,
+            Features::EMPTY,
             self.cfg.coding.checksum_algorithm(),
             stop,
         )
@@ -1133,9 +1064,8 @@ pub struct FrameDecoder<'a> {
     /// The current frame: its header and parsed file (frame 0: the outer
     /// file; none for an empty frame).
     cur: Option<(FrameHeader, Option<ImageRecord>)>,
-    /// Mixed pages after the first: the current page's own description.
+    /// Self-describing frames/pages after the first: the current item's own description.
     cur_page: Option<(ImageInfo, Metadata)>,
-    unified: bool,
     reference: Option<(usize, crate::Digest)>,
 }
 
@@ -1181,15 +1111,10 @@ impl<'a> FrameDecoder<'a> {
                 "planar sequence requires PlanarFrameDecoder",
             ));
         }
-        let undecodable = crate::parse::header::check_decodable(&head.header, head.declared);
-        if head.mixed_pages() && undecodable.is_err() {
-            return Err(Error::Unsupported(MIXED_UNDECODABLE));
-        }
-        undecodable?;
+        crate::parse::header::check_decodable(&head.header, head.declared)?;
         let nested = NestedPolicy { verify, limits };
         let f = nested.parse_admitted(data, admission)?;
         let (kind, loop_count, _, d0) = sequence_control(&f)?;
-        let unified = f.anim.is_some_and(|a| a.first() == Some(&4));
         // Every frame's and page's feature set against the outer one,
         // before any frame is decoded (SPEC 0.1, 1.3): a nested file that
         // needs more than the outer header declares is `Corrupt`. Unknown
@@ -1227,7 +1152,6 @@ impl<'a> FrameDecoder<'a> {
             pos: 0,
             cur: None,
             cur_page: None,
-            unified,
             reference: None,
         })
     }
@@ -1326,11 +1250,10 @@ impl<'a> FrameDecoder<'a> {
         }
         let payload = self.frames[index - 1].clone();
         let control = frame_control(&self.data[payload.clone()], self.version)?;
-        let reference_index = if self.unified {
-            control.reference.map(|(n, _)| n as usize)
-        } else {
-            (control.present & F_PREVIOUS != 0).then_some(index - 1)
-        };
+        let reference_index = control
+            .reference
+            .map(|(n, _)| n as usize)
+            .or_else(|| (control.present & F_PREVIOUS != 0).then_some(index - 1));
         let encoded = if control.present & F_EMPTY != 0 {
             None
         } else {
@@ -1425,45 +1348,53 @@ impl<'a> FrameDecoder<'a> {
         if d.den == 0 {
             return Err(Error::Corrupt("bad frame header"));
         }
-        if self.unified {
-            let file = self.nested.parse_decodable_admitted(nested, admission)?;
-            if file.anim.is_some() || !file.frames.is_empty() {
-                return Err(Error::Corrupt("sequence item holds frames"));
-            }
-            let metadata = file.metadata()?;
-            let header = FrameHeader {
-                index: i,
-                x0: 0,
-                y0: 0,
-                width: file.header.info.width,
-                height: file.header.info.height,
-                duration: d,
-                uses_previous: reference.is_some_and(|(n, _)| n == i as u64 - 1),
-                coding: Some(file.header.coding),
-            };
-            self.reference = reference.map(|(index, hash)| (index as usize, hash));
-            self.cur_page = Some((file.header.info.clone(), metadata));
-            self.cur = Some((header, Some(ImageRecord::new(&self.data, file)?)));
-            return Ok(Some(header));
+        let previous = present & F_PREVIOUS != 0;
+        let empty = present & F_EMPTY != 0;
+        if reference.is_some() && (x0 != 0 || y0 != 0 || previous || empty) {
+            return Err(Error::Corrupt("conflicting frame reference controls"));
         }
-        if self.kind == FrameKind::MixedPages {
-            let nested = span(&self.data, nested)?;
-            return self.next_mixed_page(i, x0, y0, d, present, nested, admission);
-        }
-        let uses_previous = present & F_PREVIOUS != 0;
-        let (w, h, coding, f) = if present & F_EMPTY != 0 {
-            if !uses_previous || !nested.is_empty() {
+        if empty {
+            if self.kind != FrameKind::Animation
+                || !previous
+                || !nested.is_empty()
+                || x0 > self.canvas.width
+                || y0 > self.canvas.height
+            {
                 return Err(Error::Corrupt("bad empty frame"));
             }
-            (0, 0, None, None)
-        } else {
-            // The frame's file under the decoder's policy: its limits right
-            // after its header, its own `cSUM` when verifying (SPEC 1.4).
-            let f = self.nested.parse_decodable_admitted(nested, admission)?;
-            let h = &f.header;
-            if !self.declared.covers(f.declared) {
-                return Err(Error::Corrupt(FRAME_UNDECLARED));
+            let fh = FrameHeader {
+                index: i,
+                x0,
+                y0,
+                width: 0,
+                height: 0,
+                duration: d,
+                uses_previous: true,
+                coding: None,
+            };
+            self.cur = Some((fh, None));
+            return Ok(Some(fh));
+        }
+        if self.kind == FrameKind::Pages && (x0 != 0 || y0 != 0 || previous) {
+            return Err(Error::Corrupt("page with a rectangle"));
+        }
+        let f = self.nested.parse_decodable_admitted(nested, admission)?;
+        if f.anim.is_some() || !f.frames.is_empty() {
+            return Err(Error::Corrupt("sequence item holds frames"));
+        }
+        if !self.declared.covers(f.declared) {
+            return Err(Error::Corrupt(FRAME_UNDECLARED));
+        }
+        let h = &f.header;
+        let (uses_previous, own_meta) = if let Some((ref_idx, ref_hash)) = reference {
+            if self.kind == FrameKind::Animation && h.info != self.canvas {
+                return Err(Error::Corrupt("animation canvas format changes"));
             }
+            self.reference = Some((ref_idx as usize, ref_hash));
+            (ref_idx == i as u64 - 1, true)
+        } else if self.kind == FrameKind::Pages {
+            (false, true)
+        } else {
             if h.info.channels != self.canvas.channels
                 || h.info.sample != self.canvas.sample
                 || (0..h.info.channels.count())
@@ -1471,97 +1402,58 @@ impl<'a> FrameDecoder<'a> {
             {
                 return Err(Error::Corrupt("frame pixel format differs from the canvas"));
             }
-            (h.info.width, h.info.height, Some(h.coding), Some(f))
+            let fits = x0
+                .checked_add(h.info.width)
+                .is_some_and(|x| x <= self.canvas.width)
+                && y0
+                    .checked_add(h.info.height)
+                    .is_some_and(|y| y <= self.canvas.height);
+            let full = x0 == 0
+                && y0 == 0
+                && h.info.width == self.canvas.width
+                && h.info.height == self.canvas.height;
+            if !fits || (!previous && !full) {
+                return Err(Error::Corrupt("frame rectangle"));
+            }
+            (previous, !previous)
         };
-        match self.kind {
-            FrameKind::Animation => {
-                let fits = x0.checked_add(w).is_some_and(|x| x <= self.canvas.width)
-                    && y0.checked_add(h).is_some_and(|y| y <= self.canvas.height);
-                let full = x0 == 0 && y0 == 0 && w == self.canvas.width && h == self.canvas.height;
-                if !fits || (!uses_previous && !full) {
-                    return Err(Error::Corrupt("frame rectangle"));
-                }
-            }
-            _ => {
-                if x0 != 0 || y0 != 0 || uses_previous {
-                    return Err(Error::Corrupt("page with a rectangle"));
-                }
-            }
+        if own_meta {
+            let meta = f.metadata()?;
+            self.cur_page = Some((h.info.clone(), meta));
         }
         let fh = FrameHeader {
             index: i,
             x0,
             y0,
-            width: w,
-            height: h,
+            width: h.info.width,
+            height: h.info.height,
             duration: d,
             uses_previous,
-            coding,
+            coding: Some(h.coding),
         };
-        self.cur = Some((
-            fh,
-            f.map(|file| ImageRecord::new(&self.data, file))
-                .transpose()?,
-        ));
-        Ok(Some(fh))
-    }
-
-    /// A mixed page after the first: a complete file that describes itself.
-    fn next_mixed_page(
-        &mut self,
-        i: usize,
-        x0: u32,
-        y0: u32,
-        d: FrameDuration,
-        present: u64,
-        nested: Range<usize>,
-        admission: &impl crate::parse::limits::Admission,
-    ) -> Result<Option<FrameHeader>, Error> {
-        // A frame record list is allowed; a page never uses the previous one.
-        if x0 != 0 || y0 != 0 || present & (F_PREVIOUS | F_EMPTY) != 0 {
-            return Err(Error::Corrupt("page with a rectangle"));
-        }
-        let f = self.nested.parse_admitted(&self.data[nested], admission)?;
-        if f.anim.is_some() || !f.frames.is_empty() {
-            return Err(Error::Corrupt("page holds frames"));
-        }
-        // The outer header's feature set covers the page's (`new` checked
-        // every page's header), and this build decodes the outer set.
-        if !self.declared.covers(f.declared) {
-            return Err(Error::Corrupt(PAGE_UNDECLARED));
-        }
-        let meta = f.metadata()?;
-        let fh = FrameHeader {
-            index: i,
-            x0: 0,
-            y0: 0,
-            width: f.header.info.width,
-            height: f.header.info.height,
-            duration: d,
-            uses_previous: false,
-            coding: Some(f.header.coding),
-        };
-        self.cur_page = Some((f.header.info.clone(), meta));
         self.cur = Some((fh, Some(ImageRecord::new(&self.data, f)?)));
         Ok(Some(fh))
     }
 
-    /// Ordinal of the current item's reference. Legacy animation updates use
-    /// their predecessor; unified items can select any earlier compatible image.
+    /// Ordinal of the current item's reference. Animation canvas updates use
+    /// their predecessor; explicit references can select any earlier compatible image.
     pub fn reference_index(&self) -> Option<usize> {
-        if self.unified {
-            self.reference.map(|(index, _)| index)
-        } else {
-            self.cur.as_ref().and_then(|(h, _)| {
-                h.uses_previous
-                    .then_some(h.index)
-                    .and_then(|i| i.checked_sub(1))
-            })
+        if let Some((index, _)) = self.reference {
+            return Some(index);
         }
+        self.cur.as_ref().and_then(|(h, _)| {
+            h.uses_previous
+                .then_some(h.index)
+                .and_then(|i| i.checked_sub(1))
+        })
+    }
+
+    pub(crate) fn has_explicit_reference(&self) -> bool {
+        self.reference.is_some()
     }
 
     /// Render using a caller-owned reference, preserving independent row strides.
-    /// Unified references are checked against the declared decoded-raster hash
+    /// Explicit references are checked against the declared decoded-raster hash
     /// before any output is written. Without a reference, use `decode_into`.
     pub fn decode_into_with_reference(
         &mut self,
@@ -1572,11 +1464,6 @@ impl<'a> FrameDecoder<'a> {
         threads: usize,
     ) -> Result<(), Error> {
         self.pixel_status = self.pixelsum.view(&self.data).status();
-        if !self.unified {
-            return Err(Error::InvalidInput(
-                "explicit reference needs a unified sequence",
-            ));
-        }
         let (index, hash) = self
             .reference
             .ok_or(Error::InvalidInput("current item is independent"))?;
@@ -1614,10 +1501,10 @@ impl<'a> FrameDecoder<'a> {
 
     /// Decodes the current item into rows of `stride` bytes. When
     /// [`Self::reference_index`] returns an ordinal, `out` must initially hold
-    /// that decoded image, which need not be the preceding item. Legacy
-    /// animation updates keep their canvas semantics; independent pages replace
-    /// the output. Use [`Self::decode_into_with_reference`] for separate
-    /// reference/output buffers with unified items.
+    /// that decoded image, which need not be the preceding item. Animation
+    /// updates keep their canvas semantics; independent pages replace the
+    /// output. Use [`Self::decode_into_with_reference`] for separate
+    /// reference/output buffers with explicit references.
     /// Verifies its full canvas/page checksum when present.
     /// Empty animation frames still verify the caller's entire canvas.
     pub fn decode_into(
@@ -1627,9 +1514,7 @@ impl<'a> FrameDecoder<'a> {
         threads: usize,
     ) -> Result<(), Error> {
         self.pixel_status = self.pixelsum.view(&self.data).status();
-        if self.unified
-            && let Some((index, hash)) = self.reference
-        {
+        if let Some((index, hash)) = self.reference {
             let info = self
                 .frame_info()
                 .ok_or(Error::InvalidInput("no current frame"))?;
@@ -1701,10 +1586,10 @@ impl<'a> FrameDecoder<'a> {
             return Ok(());
         };
         let file = &record.view(&self.data);
-        if self.unified {
-            return decode(file, out, stride, self.reference.is_some(), None).map(|_| ());
+        if self.reference.is_some() {
+            return decode(file, out, stride, true, None).map(|_| ());
         }
-        if self.kind == FrameKind::MixedPages {
+        if self.kind == FrameKind::Pages {
             // Each page in its own format and color: nothing is inherited.
             return decode(file, out, stride, false, None).map(|_| ());
         }
@@ -1738,20 +1623,19 @@ pub(crate) fn admit_headers(
     admission: &impl crate::parse::limits::Admission,
 ) -> Result<(), Error> {
     let (kind, _, _, _) = sequence_control(f)?;
-    let unified = f.anim.is_some_and(|a| a.first() == Some(&4));
     for (ordinal, payload) in f.frames.iter().enumerate() {
         admission.check()?;
         let control = frame_control(payload, f.header.version)?;
-        if !unified && control.reference.is_some() {
-            return Err(Error::Corrupt("image reference outside unified sequence"));
-        }
-        if unified
+        let previous = control.present & F_PREVIOUS != 0;
+        let empty = control.present & F_EMPTY != 0;
+        if control.reference.is_some()
             && (control.x0 != 0
                 || control.y0 != 0
-                || control.present & (F_PREVIOUS | F_EMPTY) != 0
+                || previous
+                || empty
                 || control.duration.den == 0)
         {
-            return Err(Error::Corrupt("unified item controls"));
+            return Err(Error::Corrupt("conflicting frame reference controls"));
         }
         let Some(p) = frame_file(payload, f.header.version)? else {
             continue;
@@ -1760,54 +1644,43 @@ pub(crate) fn admit_headers(
             &mut ByteReader::new(p),
             admission.v4_resume().header_limit(),
         )?;
-        if unified {
-            if let (Some(canvas), Some(nested)) = (&f.header.planar, &hp.header.planar) {
-                if kind == FrameKind::Animation {
-                    crate::planar::validate_planar_subrect(canvas, nested, control.x0, control.y0)?;
-                }
-            } else if f.header.planar.is_some() != hp.header.planar.is_some() {
-                return Err(Error::Corrupt(
-                    "planar sequence mixes planar and packed items",
-                ));
-            } else if kind == FrameKind::Animation && hp.header.info != f.header.info {
+        if let (Some(canvas), Some(nested)) = (&f.header.planar, &hp.header.planar) {
+            if kind == FrameKind::Animation {
+                crate::planar::validate_planar_subrect(canvas, nested, control.x0, control.y0)?;
+            }
+        } else if f.header.planar.is_some() != hp.header.planar.is_some() {
+            return Err(Error::Corrupt(
+                "planar sequence mixes planar and packed items",
+            ));
+        } else if let Some((reference, _)) = control.reference {
+            if kind == FrameKind::Animation && hp.header.info != f.header.info {
                 return Err(Error::Corrupt("animation canvas format changes"));
             }
-            if let Some((reference, _)) = control.reference {
-                if reference > ordinal as u64 {
-                    return Err(Error::Corrupt("reference is not an earlier image"));
-                }
-                let earlier = if reference == 0 {
-                    f.header.info.clone()
-                } else {
-                    let bytes = frame_file(f.frames[reference as usize - 1], f.header.version)?
-                        .ok_or(Error::Corrupt("reference has no image"))?;
-                    crate::parse::header::read_versioned(
-                        &mut ByteReader::new(bytes),
-                        admission.v4_resume().header_limit(),
-                    )?
-                    .header
-                    .info
-                };
-                if earlier != hp.header.info {
-                    return Err(Error::Corrupt("reference pixel description differs"));
-                }
+            if reference > ordinal as u64 {
+                return Err(Error::Corrupt("reference is not an earlier image"));
+            }
+            let earlier = if reference == 0 {
+                f.header.info.clone()
+            } else {
+                let bytes = frame_file(f.frames[reference as usize - 1], f.header.version)?
+                    .ok_or(Error::Corrupt("reference has no image"))?;
+                crate::parse::header::read_versioned(
+                    &mut ByteReader::new(bytes),
+                    admission.v4_resume().header_limit(),
+                )?
+                .header
+                .info
+            };
+            if earlier != hp.header.info {
+                return Err(Error::Corrupt("reference pixel description differs"));
             }
         }
         if !f.declared.covers(hp.declared) {
-            return Err(Error::Corrupt(match kind {
-                FrameKind::MixedPages => PAGE_UNDECLARED,
-                _ => FRAME_UNDECLARED,
-            }));
+            return Err(Error::Corrupt(FRAME_UNDECLARED));
         }
         // Admit each nested sample type before exposing an earlier frame.
-        if admission.decodes()
-            && let Err(e) = crate::parse::header::check_decodable(&hp.header, hp.declared)
-        {
-            return Err(if kind == FrameKind::MixedPages {
-                Error::Unsupported(MIXED_UNDECODABLE)
-            } else {
-                e
-            });
+        if admission.decodes() {
+            crate::parse::header::check_decodable(&hp.header, hp.declared)?;
         }
     }
     Ok(())
@@ -1823,44 +1696,34 @@ pub(crate) fn sequence_control(
 pub(crate) fn sequence_control_parts(
     anim: Option<&[u8]>,
     frames: usize,
-    declared: Features,
-    strict: bool,
+    _declared: Features,
+    _strict: bool,
 ) -> Result<(FrameKind, u32, u64, FrameDuration), Error> {
     let (kind, loop_count, count, d0) = match anim {
         None => (FrameKind::Still, 0, 1, FrameDuration::ZERO),
         Some(a) => {
             let mut r = ByteReader::new(a);
-            let wire_kind = r.u8()?;
-            let mut kind = match wire_kind {
-                1 => FrameKind::Animation,
-                2 => FrameKind::Pages,
-                3 | 4 => FrameKind::MixedPages,
-                _ => return Err(Error::Unsupported("unknown aNIM kind")),
-            };
+            if r.u8()? != 1 {
+                return Err(Error::Unsupported("unknown aNIM version"));
+            }
             let lc = r.varint()?;
             let n = r.varint()?;
             let d = FrameDuration {
                 num: r.varint()?,
                 den: r.var_u32()?,
             };
-            if d.den == 0 || lc > u32::MAX as u64 {
+            let flags = r.u8()?;
+            if flags & !1 != 0 {
+                return Err(Error::Unsupported("unknown aNIM flags"));
+            }
+            if d.den == 0 || lc > u32::MAX as u64 || r.remaining() != 0 {
                 return Err(Error::Corrupt("bad aNIM"));
             }
-            if wire_kind == 4 {
-                if !declared.contains(Feature::SequenceItems) {
-                    return Err(Error::Corrupt(
-                        "aNIM kind 4 needs the feature sequence_items",
-                    ));
-                }
-                kind = match r.u8()? {
-                    0 => FrameKind::MixedPages,
-                    1 => FrameKind::Animation,
-                    _ => return Err(Error::Unsupported("unknown sequence presentation")),
-                };
-            }
-            if (strict || kind == FrameKind::MixedPages || wire_kind == 4) && r.remaining() != 0 {
-                return Err(Error::Corrupt("bad aNIM"));
-            }
+            let kind = if flags & 1 != 0 {
+                FrameKind::Animation
+            } else {
+                FrameKind::Pages
+            };
             (kind, lc as u32, n, d)
         }
     };

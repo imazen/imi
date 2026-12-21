@@ -428,7 +428,7 @@ fn producer_policy() -> crate::decode_resources::DecodePolicy {
 #[cfg(all(test, feature = "encode"))]
 mod tests {
     use crate::decode_resources::{DecodePolicy, DecodeSession};
-    use crate::{ByteReader, Channels, ImageInfo, ImiEncoderConfig, Metadata, SampleType};
+    use crate::{ByteReader, Channels, ImageInfo, ImiEncoderConfig, SampleType};
     use alloc::{vec, vec::Vec};
 
     #[test]
@@ -438,11 +438,7 @@ mod tests {
             let config = ImiEncoderConfig::lossless()
                 .with_threads(1)
                 .with_checksum(checksum);
-            let mut encoder = crate::FrameEncoder::pages(
-                info.clone(),
-                Metadata::default(),
-                crate::FrameConfig::new(config),
-            );
+            let mut encoder = crate::FrameEncoder::pages(crate::FrameConfig::new(config));
             let frames: Vec<Vec<u8>> = (0..3)
                 .map(|frame| {
                     (0..info.checked_buffer_len().unwrap())

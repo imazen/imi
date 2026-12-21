@@ -140,7 +140,7 @@ fn v4_pages_and_reference_frames_preserve_pixels_and_primary_sparse_reads() {
                 FrameConfig::new(coding.with_checksum(checksum).with_column_groups(Some(32)));
             let info = ImageInfo::new(97, 67, Channels::Rgba, SampleType::U8);
             let source = pixels(&info);
-            let mut mixed = FrameEncoder::mixed_pages(config.clone());
+            let mut mixed = FrameEncoder::pages(config.clone());
             mixed.push_page(&source, info.row_bytes(), &info).unwrap();
             let other = ImageInfo::new(53, 41, Channels::GrayAlpha, SampleType::U16);
             mixed
@@ -157,7 +157,7 @@ fn v4_pages_and_reference_frames_preserve_pixels_and_primary_sparse_reads() {
             let mut hdr = ImageInfo::new(49, 37, Channels::Rgba, SampleType::U16);
             hdr.cicp.color_primaries = 9;
             hdr.cicp.transfer_characteristics = 16;
-            let mut pages = FrameEncoder::pages(hdr.clone(), Metadata::default(), config.clone());
+            let mut pages = FrameEncoder::pages(config.clone());
             pages
                 .push_page(&pixels(&hdr), hdr.row_bytes(), &hdr)
                 .unwrap();

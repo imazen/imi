@@ -259,16 +259,12 @@ fn corpus(info: &ImageInfo, px: &[u8], out: &Path) {
             }
             write(&format!("anim-{kind}-{v}.imi"), &e.finish().unwrap());
         }
-        let mut e = FrameEncoder::pages(
-            info.clone(),
-            Metadata::default(),
-            FrameConfig::new(ll.clone()),
-        );
+        let mut e = FrameEncoder::pages(FrameConfig::new(ll.clone()));
         e.push_page(&px, rb, &info).unwrap();
         e.push_page(&ppx, pinfo.row_bytes(), &pinfo).unwrap();
         write(&format!("pages-{v}.imi"), &e.finish().unwrap());
         // Mixed pages: RGB lossless, 16-bit gray lossless, RGB lossy.
-        let mut e = FrameEncoder::mixed_pages(FrameConfig::new(ll.clone()));
+        let mut e = FrameEncoder::pages(FrameConfig::new(ll.clone()));
         e.push_page_with(&px, rb, &info, &meta, &ll.clone())
             .unwrap();
         let ginfo = ImageInfo::new(

@@ -1072,10 +1072,7 @@ impl PlaneCheck {
         // reader applies (their first bytes only: tiles are read through
         // the index): (offset, total length, framing length) of the cSUM
         // chunk among them.
-        let mut rules = Rules::new(hp.mixed_pages(), true).with_sequence_items(
-            hp.declared
-                .contains(crate::parse::header::Feature::SequenceItems),
-        );
+        let mut rules = Rules::new(true);
         let end = file_len - wire::FOOTER_LEN;
         let mut pos = need as u64;
         let mut found = None;
@@ -1681,7 +1678,7 @@ mod tests {
             let (frame, n) = primary_chunk_prefix(&mut source, 0, bytes.len() as u64).unwrap();
             let mut reader = crate::ByteReader::new(&frame[..n]);
             let (tag, len) = chunks::read_head(&mut reader).unwrap();
-            let mut rules = Rules::new(false, true);
+            let mut rules = Rules::new(true);
             rules.head(tag, len).unwrap();
             let prefix = &frame[reader.pos..n];
             rules.identity(tag, prefix).unwrap();

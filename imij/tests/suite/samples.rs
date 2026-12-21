@@ -629,14 +629,14 @@ fn lossy_rejects_new_samples() {
                     matches!(r, Err(Error::Unsupported(_))),
                     "{st:?} frame: {r:?}"
                 );
-                let mut pages = FrameEncoder::pages(info.clone(), Metadata::default(), frames);
+                let mut pages = FrameEncoder::pages(frames);
                 let r = pages.push_page(&px, info.row_bytes(), &info);
                 assert!(
                     matches!(r, Err(Error::Unsupported(_))),
                     "{st:?} page: {r:?}"
                 );
                 let lossless = FrameConfig::new(imij::ImiEncoderConfig::default());
-                let r = FrameEncoder::mixed_pages(lossless).push_page_with(
+                let r = FrameEncoder::pages(lossless).push_page_with(
                     &px,
                     info.row_bytes(),
                     &info,
@@ -754,7 +754,7 @@ fn frames_and_pages() {
         }
         assert!(dec.next_frame().unwrap().is_none());
 
-        let mut pages = FrameEncoder::pages(info.clone(), Metadata::default(), cfg);
+        let mut pages = FrameEncoder::pages(cfg);
         let mut want = Vec::new();
         for (i, (w, h)) in [(64, 40), (13, 70), (1, 1)].into_iter().enumerate() {
             let (pi, px) = image(w, h, Channels::Rgba, st, i as u8 * 2, 9);

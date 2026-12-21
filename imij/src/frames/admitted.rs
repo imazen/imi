@@ -27,11 +27,9 @@ impl FrameDecoder<'_> {
             admission.check()?;
             let control = frame_control(&self.data[span.clone()], self.version)?;
             durations.push(control.duration);
-            // Legacy frames need only the current canvas. A unified reference
-            // may outlive that canvas, so retain it until its final consumer.
-            if self.unified
-                && let Some((reference, _)) = control.reference
-            {
+            // A FRAME_REFERENCE may outlive the current canvas, so retain it
+            // until its final consumer.
+            if let Some((reference, _)) = control.reference {
                 let reference = usize::try_from(reference).map_err(|_| Error::TooLarge)?;
                 if reference > index {
                     return Err(Error::Corrupt("reference is not an earlier image"));
@@ -66,9 +64,7 @@ impl FrameDecoder<'_> {
             admission.hint(core::mem::size_of::<crate::pixelsum::Raster>())?;
             admission.pixel_checksum(&info)?;
         }
-        if self.unified
-            && let Some((index, hash)) = self.reference
-        {
+        if let Some((index, hash)) = self.reference {
             admission.hint(core::mem::size_of::<crate::pixelsum::Raster>())?;
             admission.pixel_checksum(&info)?;
             if crate::pixelsum::digest_checked(

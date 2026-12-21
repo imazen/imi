@@ -157,7 +157,7 @@ fn owned_mixed_pages_keep_native_samples_and_item_metadata() {
         ImageInfo::new(17, 9, Channels::Rgb, SampleType::U8),
         ImageInfo::new(3, 7, Channels::Gray, SampleType::F32),
     ];
-    let mut encoder = FrameEncoder::mixed_pages(config());
+    let mut encoder = FrameEncoder::pages(config());
     let mut expected = Vec::new();
     for (index, info) in infos.into_iter().enumerate() {
         let pixels = random(&info, 77 + index as u32);

@@ -13,12 +13,12 @@ pub(crate) const MAX_SHARED_DICT: usize = 65_536;
 // Outer feature bits (SPEC.md §0.1 & SPEC_V4.md §12.1)
 pub(crate) const FEAT_SIGNED_SAMPLES: u64 = 1 << 2;
 pub(crate) const FEAT_WIDE_SAMPLES: u64 = 1 << 3;
-pub(crate) const FEAT_PIXEL_MODELS: u64 = 1 << 21;
-pub(crate) const FEAT_QUICK_PIXELS: u64 = 1 << 22;
-pub(crate) const FEAT_QUICK_BIT_SMARTS: u64 = 1 << 23;
-pub(crate) const FEAT_ZSTD_GROUPS: u64 = 1 << 34;
-pub(crate) const FEAT_ZSTD_DICT: u64 = 1 << 35;
-pub(crate) const FEAT_FAST_LZ: u64 = 1 << 36;
+pub(crate) const FEAT_PIXEL_MODELS: u64 = 1 << 13;
+pub(crate) const FEAT_QUICK_PIXELS: u64 = 1 << 14;
+pub(crate) const FEAT_QUICK_BIT_SMARTS: u64 = 1 << 15;
+pub(crate) const FEAT_ZSTD_GROUPS: u64 = 1 << 20;
+pub(crate) const FEAT_ZSTD_DICT: u64 = 1 << 21;
+pub(crate) const FEAT_FAST_LZ: u64 = 1 << 22;
 
 // V4 standalone lossless head presence bits (SPEC_V4.md §12.1)
 pub(crate) const H_PALETTE: u64 = 1 << 0;

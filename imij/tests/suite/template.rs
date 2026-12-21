@@ -241,7 +241,7 @@ fn more_than_256_colors_use_own_entries_per_unit() {
 fn pages_and_animation_frames_declare_the_feature() {
     let info = ImageInfo::new(160, 120, Channels::Rgb, SampleType::U8);
     let cfg = FrameConfig::new(imij::ImiEncoderConfig::default());
-    let mut pages = FrameEncoder::pages(info.clone(), Metadata::default(), cfg.clone());
+    let mut pages = FrameEncoder::pages(cfg.clone());
     let mut srcs = Vec::new();
     for s in 0..3u64 {
         let px = rgb8(&indices(160, 120, 11, s + 5, None));

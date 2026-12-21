@@ -14,7 +14,6 @@ use crate::decode_resources::{DecodePolicy, DecodeSession};
 #[cfg(feature = "encode")]
 use crate::parse::chunks::ANIM;
 #[cfg(feature = "encode")]
-use crate::parse::header::Feature;
 use crate::parse::header::Features;
 use crate::{Coding, Digest, Error, FrameDuration, FrameKind, Limits};
 #[cfg(feature = "encode")]
@@ -700,7 +699,7 @@ impl PlanarFrameEncoder {
         Ok((file, recon))
     }
 
-    /// Finish encoding the planar animation (`aNIM` kind 1).
+    /// Finish encoding the planar animation (`aNIM` v1, flags = 1).
     pub fn finish(self) -> Result<Vec<u8>, Error> {
         let (first, duration) = self.first.ok_or(Error::InvalidInput("no frames"))?;
         if self.frames.is_empty() {
@@ -712,11 +711,12 @@ impl PlanarFrameEncoder {
                     .then_some(self.config.coding.hash_algorithm()),
             );
         }
-        let mut control = vec![1u8]; // aNIM kind 1 = Animation
+        let mut control = vec![1u8]; // aNIM v1
         put_varint(&mut control, u64::from(self.config.loop_count));
         put_varint(&mut control, (self.frames.len() + 1) as u64);
         put_varint(&mut control, duration.num);
         put_varint(&mut control, u64::from(duration.den));
+        control.push(1); // flags bit 0 = Animation
         crate::v4::emit::finish_sequence(
             first,
             self.frames,
@@ -993,10 +993,10 @@ impl PlanarSequenceEncoder {
         Ok(best_recon)
     }
 
-    /// Finish encoding the unified planar sequence (`aNIM` kind 4).
+    /// Finish encoding the unified planar sequence (`aNIM` v1).
     pub fn finish(self) -> Result<Vec<u8>, Error> {
         let (first, duration) = self.first.ok_or(Error::InvalidInput("no frames"))?;
-        let mut control = vec![4u8]; // aNIM kind 4 = unified sequence
+        let mut control = vec![1u8]; // aNIM v1
         put_varint(&mut control, u64::from(self.config.loop_count));
         put_varint(&mut control, self.identities.len() as u64);
         put_varint(&mut control, duration.num);
@@ -1006,7 +1006,7 @@ impl PlanarSequenceEncoder {
             first,
             self.items,
             &[(ANIM, control.as_slice())],
-            Features::EMPTY.with(Feature::SequenceItems),
+            Features::EMPTY,
             self.config.coding.checksum_algorithm(),
             &how_far::NoPulse,
         )
@@ -1019,8 +1019,8 @@ impl PlanarSequenceEncoder {
     }
 }
 
-/// Decoder for still planar files, planar animations (`aNIM` kind 1), and unified planar
-/// sequences (`aNIM` kind 4) with `FRAME_REFERENCE` and canonical planar `pSUM` verification.
+/// Decoder for still planar files, planar animations, and planar sequences
+/// (`aNIM` v1) with `FRAME_REFERENCE` and canonical planar `pSUM` verification.
 pub struct PlanarFrameDecoder<'a> {
     data: &'a [u8],
     canvas: PlanarInfo,
@@ -1028,7 +1028,6 @@ pub struct PlanarFrameDecoder<'a> {
     outer_lossy_color: Option<crate::LossyColor>,
     outer_declared: Features,
     kind: FrameKind,
-    unified: bool,
     loop_count: u32,
     first_duration: FrameDuration,
     frames: Vec<&'a [u8]>,
@@ -1042,12 +1041,12 @@ pub struct PlanarFrameDecoder<'a> {
 }
 
 impl<'a> PlanarFrameDecoder<'a> {
-    /// Open a planar file, animation, or unified sequence with [`Limits::DEFAULT`].
+    /// Open a planar file, animation, or sequence with [`Limits::DEFAULT`].
     pub fn new(data: &'a [u8]) -> Result<Self, Error> {
         Self::with_limits(data, Limits::DEFAULT)
     }
 
-    /// Open a planar file, animation, or unified sequence under explicit [`Limits`].
+    /// Open a planar file, animation, or sequence under explicit [`Limits`].
     pub fn with_limits(data: &'a [u8], limits: Limits) -> Result<Self, Error> {
         let session = DecodeSession::new(DecodePolicy::default().with_output_limits(limits));
         session.admit_input(data)?;
@@ -1062,15 +1061,24 @@ impl<'a> PlanarFrameDecoder<'a> {
         check_planar_limits(&canvas, &limits)?;
         let (kind, loop_count, expected_count, first_duration) =
             crate::frames::sequence_control(&file)?;
-        let unified = file.anim.is_some_and(|a| a.first() == Some(&4));
         if expected_count != file.frames.len() as u64 + 1 {
             return Err(Error::Corrupt("planar frame count mismatch"));
         }
         // Validate every nested fRAM header upfront (features covered by outer header).
         for (idx, fram) in file.frames.iter().enumerate() {
             let ctrl = crate::frames::frame_control(fram, file.header.version)?;
+            if ctrl.reference.is_some()
+                && (ctrl.x0 != 0 || ctrl.y0 != 0 || ctrl.present & (F_PREVIOUS | F_EMPTY) != 0)
+            {
+                return Err(Error::Corrupt(
+                    "conflicting planar frame reference controls",
+                ));
+            }
             if ctrl.present & F_EMPTY != 0 {
-                if !ctrl.nested.is_empty() || (ctrl.present & F_PREVIOUS == 0) || unified {
+                if !ctrl.nested.is_empty()
+                    || (ctrl.present & F_PREVIOUS == 0)
+                    || kind != FrameKind::Animation
+                {
                     return Err(Error::Corrupt("invalid empty planar frame"));
                 }
                 continue;
@@ -1088,7 +1096,7 @@ impl<'a> PlanarFrameDecoder<'a> {
                 .as_ref()
                 .ok_or(Error::Corrupt("planar sequence contains non-planar frame"))?;
             if let Some((ref_idx, _)) = ctrl.reference {
-                if !unified || ref_idx >= (idx + 1) as u64 {
+                if ref_idx >= (idx + 1) as u64 {
                     return Err(Error::Corrupt("invalid planar FRAME_REFERENCE ordinal"));
                 }
                 validate_planar_subrect(&canvas, nested_planar, ctrl.x0, ctrl.y0)?;
@@ -1104,7 +1112,6 @@ impl<'a> PlanarFrameDecoder<'a> {
             outer_lossy_color: file.header.lossy_color,
             outer_declared: file.declared,
             kind,
-            unified,
             loop_count,
             first_duration,
             frames: file.frames,
@@ -1130,7 +1137,7 @@ impl<'a> PlanarFrameDecoder<'a> {
 
     #[must_use]
     pub fn is_unified(&self) -> bool {
-        self.unified
+        self.kind != FrameKind::Still
     }
 
     #[must_use]

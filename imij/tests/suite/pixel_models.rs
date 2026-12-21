@@ -184,7 +184,7 @@ fn native_sequence_references_and_mixed_pages_retain_model_identity() {
     // The existing writer offers inter prediction only below 32-bit storage.
     // Keep a real reference witness using F16; F32 storage routes are tested above.
     let cfg = FrameConfig::new(config().with_effort(4.0));
-    let mut mixed = FrameEncoder::mixed_pages(cfg.clone());
+    let mut mixed = FrameEncoder::pages(cfg.clone());
     let mut originals = Vec::new();
     for channels in [Channels::Cmyk, Channels::Oklab, Channels::OklabAlpha] {
         let info = ImageInfo::new(129, 33, channels, SampleType::F16);

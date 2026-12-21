@@ -453,11 +453,7 @@ fn production_intra_frames_and_pages_opt_in() {
     let references: Vec<_> = sources
         .iter()
         .map(|src| {
-            let mut single = FrameEncoder::pages(
-                info.clone(),
-                Metadata::default(),
-                FrameConfig::new(cfg.clone()),
-            );
+            let mut single = FrameEncoder::pages(FrameConfig::new(cfg.clone()));
             single.push_page(src, info.row_bytes(), &info).unwrap();
             let file = single.finish().unwrap();
             assert_ne!(feature_mask(&file) & SMALL_TRANSFORMS, 0);
@@ -468,7 +464,6 @@ fn production_intra_frames_and_pages_opt_in() {
         (FrameKind::Animation, false),
         (FrameKind::Animation, true),
         (FrameKind::Pages, false),
-        (FrameKind::MixedPages, false),
     ] {
         let coding = cfg.clone();
         let mut frames = FrameConfig::new(coding.clone());
@@ -479,8 +474,7 @@ fn production_intra_frames_and_pages_opt_in() {
             FrameKind::Animation => {
                 FrameEncoder::animation(info.clone(), Metadata::default(), frames)
             }
-            FrameKind::Pages => FrameEncoder::pages(info.clone(), Metadata::default(), frames),
-            FrameKind::MixedPages => FrameEncoder::mixed_pages(frames),
+            FrameKind::Pages => FrameEncoder::pages(frames),
             _ => unreachable!(),
         };
         for src in &sources {
@@ -488,8 +482,7 @@ fn production_intra_frames_and_pages_opt_in() {
                 FrameKind::Animation => encoder
                     .push_frame(src, info.row_bytes(), FrameDuration::from_millis(10))
                     .unwrap(),
-                FrameKind::Pages => encoder.push_page(src, info.row_bytes(), &info).unwrap(),
-                FrameKind::MixedPages => encoder
+                FrameKind::Pages => encoder
                     .push_page_with(src, info.row_bytes(), &info, &Metadata::default(), &coding)
                     .unwrap(),
                 _ => unreachable!(),

@@ -114,12 +114,7 @@ fn animation_roundtrip() {
 #[test]
 fn pages_roundtrip() {
     let sizes = [(40u32, 30u32), (17, 50), (64, 8)];
-    let base = ImageInfo::new(1, 1, Channels::Rgb, SampleType::U8);
-    let mut e = FrameEncoder::pages(
-        base,
-        Metadata::default(),
-        FrameConfig::new(imij::ImiEncoderConfig::default()),
-    );
+    let mut e = FrameEncoder::pages(FrameConfig::new(imij::ImiEncoderConfig::default()));
     let pages: Vec<(ImageInfo, Vec<u8>)> = sizes
         .iter()
         .enumerate()
@@ -182,11 +177,7 @@ fn frame_controls_are_a_presence_varint() {
     // is defined: even ids are skipped, odd ids Unsupported.
     let (w, h) = (16u32, 8u32);
     let info = ImageInfo::new(w, h, Channels::Gray, SampleType::U8);
-    let mut e = FrameEncoder::pages(
-        info.clone(),
-        Metadata::default(),
-        FrameConfig::new(imij::ImiEncoderConfig::default()),
-    );
+    let mut e = FrameEncoder::pages(FrameConfig::new(imij::ImiEncoderConfig::default()));
     for t in 0..2 {
         e.push_page(&frame(w, h, 1, t), w as usize, &info).unwrap();
     }
@@ -430,8 +421,7 @@ fn admission_document(kind: FrameKind) -> Vec<u8> {
     config.inter = false;
     let mut encoder = match kind {
         FrameKind::Animation => FrameEncoder::animation(info.clone(), Metadata::default(), config),
-        FrameKind::Pages => FrameEncoder::pages(info.clone(), Metadata::default(), config),
-        FrameKind::MixedPages => FrameEncoder::mixed_pages(config),
+        FrameKind::Pages => FrameEncoder::pages(config),
         _ => unreachable!(),
     };
     for t in 0..3 {
@@ -493,21 +483,20 @@ fn assert_constructor_error(file: &[u8], expected: Error) {
 
 #[test]
 fn later_frame_headers_are_admitted_at_construction() {
-    for kind in [
-        FrameKind::Animation,
-        FrameKind::Pages,
-        FrameKind::MixedPages,
-    ] {
+    for kind in [FrameKind::Animation, FrameKind::Pages] {
         let file = admission_document(kind);
-        let over = common::with_feature_mask(&file, Some(common::feature_mask(&file) | (1 << 18)));
+        let unknown = common::unassigned_feature();
+        let over = common::with_feature_mask(&file, Some(common::feature_mask(&file) | unknown));
         assert_constructor_error(&over, Error::Unsupported("unknown feature"));
-        // Over-declaration remains valid for supported, non-retired capabilities.
-        let ordinary =
-            common::with_feature_mask(&file, Some(common::feature_mask(&file) | (1 << 17)));
+        // Over-declaration remains valid for supported capabilities.
+        let ordinary = common::with_feature_mask(
+            &file,
+            Some(common::feature_mask(&file) | common::feature::SMALL_TRANSFORMS),
+        );
         FrameDecoder::new(&ordinary).unwrap();
         let retired_nested = with_last_frame(&file, |payload| {
             let at = last_frame_image_at(payload);
-            let mask = common::feature_mask(&payload[at..]) | (1 << 18);
+            let mask = common::feature_mask(&payload[at..]) | unknown;
             let nested = common::with_feature_mask(&payload[at..], Some(mask));
             payload.truncate(at);
             payload.extend_from_slice(&nested);
@@ -546,11 +535,7 @@ fn later_frame_headers_are_admitted_at_construction() {
         });
         assert_constructor_error(
             &bad,
-            Error::Corrupt(if kind == FrameKind::MixedPages {
-                "page needs a feature the file does not declare"
-            } else {
-                "frame needs a feature the file does not declare"
-            }),
+            Error::Corrupt("frame needs a feature the file does not declare"),
         );
     }
 }
@@ -559,11 +544,7 @@ fn later_frame_headers_are_admitted_at_construction() {
 fn later_frame_controls_are_admitted_at_construction() {
     // SPEC 0.3/1.3: open container presence bits and critical frame records
     // must be checked before any pixel, including in the last frame/page.
-    for kind in [
-        FrameKind::Animation,
-        FrameKind::Pages,
-        FrameKind::MixedPages,
-    ] {
+    for kind in [FrameKind::Animation, FrameKind::Pages] {
         let file = admission_document(kind);
         for (controls, expected) in [
             (&[8][..], Error::Unsupported("unknown frame field")),
@@ -590,11 +571,7 @@ fn later_frame_controls_are_admitted_at_construction() {
 
 #[test]
 fn nested_admission_reads_no_chunk_or_pixel_payloads() {
-    for kind in [
-        FrameKind::Animation,
-        FrameKind::Pages,
-        FrameKind::MixedPages,
-    ] {
+    for kind in [FrameKind::Animation, FrameKind::Pages] {
         let file = admission_document(kind);
         let header_only = with_last_frame(&file, |payload| {
             let at = last_frame_image_at(payload);
@@ -614,11 +591,7 @@ fn nested_admission_reads_no_chunk_or_pixel_payloads() {
 
 #[test]
 fn direct_selection_keeps_nested_admission_and_can_return_to_primary() {
-    for kind in [
-        FrameKind::Animation,
-        FrameKind::Pages,
-        FrameKind::MixedPages,
-    ] {
+    for kind in [FrameKind::Animation, FrameKind::Pages] {
         let file = admission_document(kind);
         let header_only = with_last_frame(&file, |payload| {
             let at = last_frame_image_at(payload);

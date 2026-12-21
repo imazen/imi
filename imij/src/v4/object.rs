@@ -276,6 +276,7 @@ impl<'s, C: Fn() -> bool + Sync> ObjectReader<'s, C> {
         if length < encoded_check_bytes {
             return Err(Error::Corrupt("short V4 encoded check results"));
         }
+        #[cfg(all(feature = "lab", feature = "std"))]
         let body_mark = r.mark();
         let body = r.bytes(length)?;
         #[cfg(all(feature = "lab", feature = "std"))]

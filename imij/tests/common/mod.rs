@@ -65,25 +65,18 @@ pub fn with_anim(file: &[u8], anim: &[u8]) -> Vec<u8> {
 
 /// Feature ids (SPEC 0.1) as mask bits.
 pub mod feature {
-    pub const SEED_BANK_1: u64 = 1;
-    pub const SEED_BANK_IDS: u64 = 1 << 28;
-    pub const EXACT_BLOCKS: u64 = 1 << 1;
-    pub const SIGNED_SAMPLES: u64 = 1 << 2;
-    pub const WIDE_SAMPLES: u64 = 1 << 3;
-    pub const NEAR_LOSSLESS: u64 = 1 << 4;
-    pub const FLOAT_SHIFT: u64 = 1 << 5;
-    pub const MIXED_PAGES: u64 = 1 << 6;
-    pub const DEQUANT_PRESETS: u64 = 1 << 7;
-    pub const EXPLICIT_TABLES: u64 = 1 << 8;
-    pub const COLOR_TRANSFORM: u64 = 1 << 10;
-    pub const OFFSET_MAP: u64 = 1 << 11;
-    pub const SUPERBLOCKS: u64 = 1 << 12;
-    pub const BILEVEL: u64 = 1 << 13;
-    pub const CHANNEL_LAYOUTS: u64 = 1 << 14;
-    pub const SAMPLES_32: u64 = 1 << 15;
-    pub const LOSSY: u64 = 1 << 16;
-    pub const TEMPLATE_PALETTES: u64 = 1 << 24;
-    /// Assigned capability: named through the library's variant.
+    pub const SEED_BANK_1: u64 = 1 << imij::Feature::SeedBank1.id() as u32;
+    pub const EXACT_BLOCKS: u64 = 1 << imij::Feature::ExactBlocks.id() as u32;
+    pub const SIGNED_SAMPLES: u64 = 1 << imij::Feature::SignedSamples.id() as u32;
+    pub const WIDE_SAMPLES: u64 = 1 << imij::Feature::WideSamples.id() as u32;
+    pub const NEAR_LOSSLESS: u64 = 1 << imij::Feature::NearLossless.id() as u32;
+    pub const FLOAT_SHIFT: u64 = 1 << imij::Feature::FloatShift.id() as u32;
+    pub const OFFSET_MAP: u64 = 1 << imij::Feature::OffsetMap.id() as u32;
+    pub const SUPERBLOCKS: u64 = 1 << imij::Feature::Superblocks.id() as u32;
+    pub const BILEVEL: u64 = 1 << imij::Feature::Bilevel.id() as u32;
+    pub const SAMPLES_32: u64 = 1 << imij::Feature::Samples32.id() as u32;
+    pub const LOSSY: u64 = 1 << imij::Feature::Lossy.id() as u32;
+    pub const TEMPLATE_PALETTES: u64 = 1 << imij::Feature::TemplatePalettes.id() as u32;
     pub const SMALL_TRANSFORMS: u64 = 1 << imij::Feature::SmallTransforms.id() as u32;
 }
 

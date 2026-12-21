@@ -882,7 +882,7 @@ fn craft_raw_planar_file(
 
 #[test]
 fn planar_exhaustive_negative_header_data_and_inter_tests() {
-    let feat_planar = 1u64 << 38;
+    let feat_planar = 1u64 << imij::Feature::Planar.id();
     // Minimal valid 1-plane Y U8 HEADER_PLANAR record: flags=0, count=1, role=0(Y), sample=0(U8), sig=0, hx=1, vy=1.
     let valid_rec = [0u8, 1, 0, 0, 0, 1, 1];
 

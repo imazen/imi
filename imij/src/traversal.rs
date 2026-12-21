@@ -107,8 +107,7 @@ fn scan_inner(
     let header_bytes = r.vector(end, limits.head)?;
     let hp = header::read_header_sized(&mut ByteReader::new(&header_bytes))?;
     header::check_decodable(&hp.header, hp.declared)?;
-    let mut rules = chunks::Rules::new(hp.mixed_pages(), true)
-        .with_sequence_items(hp.declared.contains(header::Feature::SequenceItems));
+    let mut rules = chunks::Rules::new(true);
     let mut result = Scan {
         header_bytes,
         header: hp,

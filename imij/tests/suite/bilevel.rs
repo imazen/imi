@@ -217,7 +217,7 @@ fn geometry_lanes_stripes_and_column_groups() {
 fn pages_and_animation_frames_declare_the_feature() {
     let info = ImageInfo::new(240, 200, Channels::Gray, SampleType::U8);
     let cfg = FrameConfig::new(no_palettes());
-    let mut pages = FrameEncoder::pages(info.clone(), Metadata::default(), cfg.clone());
+    let mut pages = FrameEncoder::pages(cfg.clone());
     let mut srcs = Vec::new();
     for s in 0..3u64 {
         let px = gray8(&page(240, 200, s + 11), 0, 255);

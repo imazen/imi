@@ -228,10 +228,7 @@ impl Kind {
 pub(crate) struct Rules {
     /// Bit i: [`ONCE`]`[i]` (or its `mCMP` form) was seen.
     seen: u16,
-    /// The header declares the feature `mixed_pages` (SPEC 0.1).
-    mixed_pages: bool,
-    sequence_items: bool,
-    /// The `aNIM` chunk's kind byte (`Some(None)`: empty payload).
+    /// The `aNIM` chunk's version byte (`Some(None)`: empty payload).
     anim: Option<Option<u8>>,
     /// `cSUM` chunks are checksum tables (verification on); off, they
     /// are skipped like any unknown ancillary chunk.
@@ -243,11 +240,9 @@ pub(crate) struct Rules {
 }
 
 impl Rules {
-    pub(crate) fn new(mixed_pages: bool, checksums: bool) -> Rules {
+    pub(crate) fn new(checksums: bool) -> Rules {
         Rules {
             seen: 0,
-            mixed_pages,
-            sequence_items: false,
             anim: None,
             checksums,
             max_mcmp_record: MAX_PACKED_METADATA_RECORD as u64,
@@ -264,11 +259,6 @@ impl Rules {
                 .saturating_mul(2)
                 .saturating_add(64);
         }
-        self
-    }
-
-    pub(crate) fn with_sequence_items(mut self, present: bool) -> Self {
-        self.sequence_items = present;
         self
     }
 
@@ -332,9 +322,7 @@ impl Rules {
         self.once(&tag)?;
         Ok(match tag {
             DATA => {
-                // aNIM precedes DATA: its kind is checked against the
-                // declared features before any of the image is read.
-                self.check_mixed_pages()?;
+                self.check_anim()?;
                 if let Some(count) = self.pixel_count {
                     let images = self.image_count.clone().unwrap_or(Ok(1))?;
                     if count != images {
@@ -404,31 +392,19 @@ impl Rules {
         self.has(&DATA)
     }
 
-    /// `aNIM` kind 3 (mixed pages) is gated syntax: the header declares the
-    /// feature `mixed_pages` (SPEC 0.1, 1.3). Declaring it without using
-    /// it is allowed (over-declaring).
-    fn check_mixed_pages(&self) -> Result<(), Error> {
-        if self.has(&SDEF) && !matches!(self.anim.flatten(), Some(3 | 4)) {
-            return Err(Error::Corrupt("sDEF needs mixed pages or sequence items"));
-        }
-        if self.anim.flatten() == Some(4) && !self.sequence_items {
-            return Err(Error::Corrupt(
-                "aNIM kind 4 needs the feature sequence_items",
-            ));
-        }
-        if self.anim.flatten() == Some(3) && !self.mixed_pages {
-            return Err(Error::Corrupt("aNIM kind 3 needs the feature mixed_pages"));
+    /// `sDEF` requires a unified `aNIM` chunk before `DATA`.
+    fn check_anim(&self) -> Result<(), Error> {
+        if self.has(&SDEF) && self.anim.flatten() != Some(1) {
+            return Err(Error::Corrupt("sDEF requires aNIM"));
         }
         Ok(())
     }
 
     /// The end of a prefix read (`header`, `previews`), which stops at
-    /// `DATA` or earlier: an `aNIM` it saw is checked against the declared
-    /// features once `DATA` is reached, which `head` did; a prefix that ends
-    /// before `DATA` may end before `aNIM` too, so nothing else holds.
+    /// `DATA` or earlier.
     pub(crate) fn finish_prefix(&self) -> Result<(), Error> {
         if self.anim.is_some() && !self.data_seen() {
-            return self.check_mixed_pages();
+            return self.check_anim();
         }
         Ok(())
     }
@@ -436,7 +412,7 @@ impl Rules {
     /// The end of a whole file: it has `DATA`.
     pub(crate) fn finish(&self) -> Result<(), Error> {
         if !self.data_seen() {
-            self.check_mixed_pages()?;
+            self.check_anim()?;
             return Err(Error::Corrupt("no DATA chunk"));
         }
         Ok(())
@@ -459,8 +435,8 @@ mod tests {
 
     /// Feeds `chunks` to the rules as a whole-file reader does (head, then
     /// body for the chunks with body rules), then `finish`.
-    fn run(mixed: bool, checksums: bool, chunks: &[Chunk<'_>]) -> Result<Vec<Kind>, Error> {
-        let mut rules = Rules::new(mixed, checksums);
+    fn run(checksums: bool, chunks: &[Chunk<'_>]) -> Result<Vec<Kind>, Error> {
+        let mut rules = Rules::new(checksums);
         let mut kinds = Vec::new();
         for (tag, payload) in chunks {
             let len = payload.as_ref().map(|p| p.len() as u64);
@@ -476,12 +452,8 @@ mod tests {
 
     /// The same chunks as a partial reader sees them: [`Rules::identity`] on
     /// the first [`prefix_len`] bytes only, then [`record`] on the payload.
-    fn run_prefixed(
-        mixed: bool,
-        checksums: bool,
-        chunks: &[Chunk<'_>],
-    ) -> Result<Vec<Kind>, Error> {
-        let mut rules = Rules::new(mixed, checksums);
+    fn run_prefixed(checksums: bool, chunks: &[Chunk<'_>]) -> Result<Vec<Kind>, Error> {
+        let mut rules = Rules::new(checksums);
         let mut kinds = Vec::new();
         for (tag, payload) in chunks {
             let len = payload.as_ref().map(|p| p.len() as u64);
@@ -505,7 +477,7 @@ mod tests {
     fn rules_over_chunk_sequences() {
         let mdcv = [0u8; 24];
         let clli = [0u8; 8];
-        let ok = |chunks: &[Chunk<'_>]| run(false, true, chunks).map(|_| ());
+        let ok = |chunks: &[Chunk<'_>]| run(true, chunks).map(|_| ());
         // A plain file, and every once-only chunk once.
         assert_eq!(ok(&[c(b"DATA", b"x")]), Ok(()));
         assert_eq!(
@@ -590,7 +562,7 @@ mod tests {
             ok(&[c(b"mCMP", &bad), c(b"DATA", b"d")]),
             Err(Error::Corrupt("invalid compressed metadata identity"))
         );
-        let mut huge = Rules::new(false, true);
+        let mut huge = Rules::new(true);
         assert_eq!(
             huge.head(MCMP, Some(MAX_PACKED_METADATA_RECORD as u64 + 1)),
             Err(Error::TooLarge)
@@ -602,7 +574,6 @@ mod tests {
         );
         assert_eq!(
             run(
-                false,
                 false,
                 &[c(b"cSUM", b"1"), c(b"cSUM", b"2"), c(b"DATA", b"d")]
             ),
@@ -620,44 +591,25 @@ mod tests {
     }
 
     #[test]
-    fn mixed_pages_feature_gates_anim_kind_3() {
-        for mixed in [false, true] {
-            for kind in [None, Some(0u8), Some(1), Some(2), Some(3), Some(9)] {
-                let mut chunks = Vec::new();
-                if let Some(k) = kind {
-                    chunks.push(c(b"aNIM", &[k, 0, 0, 0]));
-                }
-                chunks.push(c(b"DATA", b"d"));
-                // Kind 3 needs the feature; the feature without kind 3 is
-                // over-declared, which is allowed. Unknown kinds are the
-                // frame decoder's to refuse.
-                let want = if kind == Some(3) && !mixed {
-                    Err(Error::Corrupt("aNIM kind 3 needs the feature mixed_pages"))
-                } else {
-                    Ok(())
-                };
-                assert_eq!(
-                    run(mixed, true, &chunks).map(|_| ()),
-                    want,
-                    "{mixed} {kind:?}"
-                );
-                // A prefix read that stops before DATA checks it at its end.
-                let mut prefix = Rules::new(mixed, true);
-                if let Some(k) = kind {
-                    prefix.head(ANIM, Some(4)).unwrap();
-                    prefix.identity(ANIM, &[k]).unwrap();
-                }
-                let want_prefix = if kind.is_some() { want.clone() } else { Ok(()) };
-                assert_eq!(
-                    prefix.finish_prefix(),
-                    want_prefix,
-                    "{mixed} {kind:?} prefix"
-                );
-            }
-        }
-        // An empty aNIM payload carries no kind.
+    fn sdef_requires_unified_anim_v1() {
         assert_eq!(
-            run(true, true, &[c(b"aNIM", &[]), c(b"DATA", b"d")]).map(|_| ()),
+            run(true, &[c(b"sDEF", &[1]), c(b"DATA", b"d")]).map(|_| ()),
+            Err(Error::Corrupt("sDEF requires aNIM"))
+        );
+        assert_eq!(
+            run(
+                true,
+                &[
+                    c(b"aNIM", &[1, 0, 1, 0, 1, 0]),
+                    c(b"sDEF", &[1]),
+                    c(b"DATA", b"d")
+                ]
+            )
+            .map(|_| ()),
+            Ok(())
+        );
+        assert_eq!(
+            run(true, &[c(b"aNIM", &[]), c(b"DATA", b"d")]).map(|_| ()),
             Ok(())
         );
     }
@@ -674,8 +626,8 @@ mod tests {
             c(b"eXIf", b"e"),
             c(b"mDCv", &[0; 24]),
             c(b"mDCv", &[0; 3]),
-            c(b"aNIM", &[1, 0, 0, 0]),
-            c(b"aNIM", &[3]),
+            c(b"aNIM", &[1, 0, 1, 0, 1, 0]),
+            c(b"sDEF", &[1]),
             c(b"mCMP", &mcmp(&ICCP)),
             c(b"mCMP", &mcmp(&XMP)),
             c(b"mCMP", b"xM"),
@@ -692,10 +644,10 @@ mod tests {
             let seq: Vec<Chunk<'static>> = (0..n)
                 .map(|i| alphabet[((s >> (8 * i + 8)) % alphabet.len() as u64) as usize].clone())
                 .collect();
-            for (mixed, checksums) in [(false, true), (true, true), (false, false)] {
+            for checksums in [true, false] {
                 assert_eq!(
-                    run(mixed, checksums, &seq),
-                    run_prefixed(mixed, checksums, &seq),
+                    run(checksums, &seq),
+                    run_prefixed(checksums, &seq),
                     "{seq:?}"
                 );
             }

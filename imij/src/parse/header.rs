@@ -137,8 +137,6 @@ pub enum Feature {
     NearLossless = crate::registry::FEATURE_NEAR_LOSSLESS as isize,
     /// The `FloatShift` channel map (mode 8).
     FloatShift = crate::registry::FEATURE_FLOAT_SHIFT as isize,
-    /// Heterogeneous pages (`aNIM` kind 3).
-    MixedPages = crate::registry::FEATURE_MIXED_PAGES as isize,
     /// The `Offset` channel map (mode 7).
     OffsetMap = crate::registry::FEATURE_OFFSET_MAP as isize,
     /// Lossy superblocks (Compact tier): 16x16, 16x8 and 8x16 DCTs merged
@@ -159,8 +157,6 @@ pub enum Feature {
     /// parent, selected by the joint superblock/small-transform map
     /// (SPEC 2.11).
     SmallTransforms = crate::registry::FEATURE_SMALL_TRANSFORMS as isize,
-    /// Common frame/page items with their own metadata and optional earlier-image reference.
-    SequenceItems = crate::registry::FEATURE_SEQUENCE_ITEMS as isize,
     /// Explicit opaque alpha or undefined stored padding.
     AlphaInterpretation = crate::registry::FEATURE_ALPHA_INTERPRETATION as isize,
     /// Native CMYK and Oklab channel identities, without RGB conversion.
@@ -175,13 +171,6 @@ pub enum Feature {
     /// Value-table channel maps: a coded channel's values index a table of
     /// the sample values it uses (map mode 9, SPEC 2.1).
     ValueTables = crate::registry::FEATURE_VALUE_TABLES as isize,
-    /// Every main unit record in `DATA` prefixes its payload with its 0-based
-    /// main-record ordinal (`varint`), declared by head record 37 (SPEC 2.7).
-    UnitOrdinals = crate::registry::FEATURE_UNIT_ORDINALS as isize,
-    /// Full-width seed-bank identifiers and extensible scope masks.
-    SeedBankIds = crate::registry::FEATURE_SEED_BANK_IDS as isize,
-    /// Typed independent DC and AC probability model references.
-    ModelReferences = crate::registry::FEATURE_MODEL_REFERENCES as isize,
     /// Per-lane adaptive pixel color transform in lossless stripes (SPEC 2.4.1).
     AdaptiveColor = crate::registry::FEATURE_ADAPTIVE_COLOR as isize,
     /// V4 unified adaptive rANS model table (`H_ADAPTIVE_MODELS`).
@@ -198,9 +187,9 @@ pub enum Feature {
     Planar = crate::registry::FEATURE_PLANAR as isize,
 }
 
-/// Number of implemented feature ids; retired/unassigned bits and higher
-/// reservations are unsupported until their syntax is implemented.
-const FEATURE_COUNT: usize = 30;
+/// Number of implemented feature ids; higher reservations are unsupported until
+/// their syntax is implemented.
+const FEATURE_COUNT: usize = 25;
 /// Every assigned feature's bit.
 const FEATURES_ALL: u64 = {
     let mut bits = 0u64;
@@ -221,23 +210,18 @@ impl Feature {
         Feature::WideSamples,
         Feature::NearLossless,
         Feature::FloatShift,
-        Feature::MixedPages,
         Feature::OffsetMap,
         Feature::Superblocks,
         Feature::Bilevel,
         Feature::Samples32,
         Feature::Lossy,
         Feature::SmallTransforms,
-        Feature::SequenceItems,
         Feature::AlphaInterpretation,
         Feature::PixelModels,
         Feature::QuickPixels,
         Feature::QuickBitSmarts,
         Feature::TemplatePalettes,
         Feature::ValueTables,
-        Feature::UnitOrdinals,
-        Feature::SeedBankIds,
-        Feature::ModelReferences,
         Feature::AdaptiveColor,
         Feature::AdaptiveModels,
         Feature::ZstdGroups,
@@ -261,23 +245,18 @@ impl Feature {
             Feature::WideSamples => "wide_samples",
             Feature::NearLossless => "near_lossless",
             Feature::FloatShift => "float_shift",
-            Feature::MixedPages => "mixed_pages",
             Feature::OffsetMap => "offset_map",
             Feature::Superblocks => "superblocks",
             Feature::Bilevel => "bilevel",
             Feature::Samples32 => "samples_32",
             Feature::Lossy => "lossy",
             Feature::SmallTransforms => "small_transforms",
-            Feature::SequenceItems => "sequence_items",
             Feature::AlphaInterpretation => "alpha_interpretation",
             Feature::PixelModels => "pixel_models",
             Feature::QuickPixels => "quick_pixels",
             Feature::QuickBitSmarts => "quick_bit_smarts",
             Feature::TemplatePalettes => "template_palettes",
             Feature::ValueTables => "value_tables",
-            Feature::UnitOrdinals => "unit_ordinals",
-            Feature::SeedBankIds => "seed_bank_ids",
-            Feature::ModelReferences => "model_references",
             Feature::AdaptiveColor => "adaptive_color",
             Feature::AdaptiveModels => "adaptive_models",
             Feature::ZstdGroups => "zstd_groups",
@@ -297,23 +276,18 @@ impl Feature {
             Feature::WideSamples => "feature wide_samples (64-bit samples, extended tier)",
             Feature::NearLossless => "feature near_lossless",
             Feature::FloatShift => "feature float_shift",
-            Feature::MixedPages => "feature mixed_pages",
             Feature::OffsetMap => "feature offset_map",
             Feature::Superblocks => "feature superblocks (Compact)",
             Feature::Bilevel => "feature bilevel (Bilevel)",
             Feature::Samples32 => "feature samples_32 (32-bit coding)",
             Feature::Lossy => "feature lossy (lossy coding)",
             Feature::SmallTransforms => "feature small_transforms (Compact)",
-            Feature::SequenceItems => "feature sequence_items",
             Feature::AlphaInterpretation => "feature alpha_interpretation",
             Feature::PixelModels => "feature pixel_models",
             Feature::QuickPixels => "feature quick_pixels",
             Feature::QuickBitSmarts => "feature quick_bit_smarts",
             Feature::TemplatePalettes => "feature template_palettes (Bilevel 0.2)",
             Feature::ValueTables => "feature value_tables (Scientific 0.2)",
-            Feature::UnitOrdinals => "feature unit_ordinals",
-            Feature::SeedBankIds => "feature seed_bank_ids (Lossy 0.6)",
-            Feature::ModelReferences => "feature model_references (Lossy 0.7)",
             Feature::AdaptiveColor => "feature adaptive_color",
             Feature::AdaptiveModels => "feature adaptive_models",
             Feature::ZstdGroups => "feature zstd_groups",
@@ -529,13 +503,6 @@ pub(crate) struct ParsedHeader {
     pub checksum: Option<ChecksumRecord>,
 }
 
-impl ParsedHeader {
-    /// The header declares `mixed_pages`: `aNIM` kind 3 may follow.
-    pub(crate) fn mixed_pages(&self) -> bool {
-        self.declared.contains(Feature::MixedPages)
-    }
-}
-
 /// A header's file checksum record (record 2).
 #[derive(Clone, Copy)]
 pub(crate) struct ChecksumRecord {
@@ -674,9 +641,6 @@ fn read_header_sized_for<const V4: bool>(
         body: mut h,
     } = read_header_prefix_for::<true>(r, max_header_bytes)?;
     let _ = V4;
-    if version == 4 && low & (0x3f << 26) != 0 {
-        return Err(Error::Corrupt("reserved V4 syntax features"));
-    }
     let has = |f: u64| present & f != 0;
     let declared = Features::from_bits(low)
         .filter(|_| !high)
@@ -995,86 +959,30 @@ mod tests {
 
     #[test]
     fn feature_ids_and_sets() {
-        let ids: Vec<_> = (0..39usize)
-            .filter(|&id| !matches!(id, 7 | 8 | 9 | 10 | 14 | 18 | 27 | 29 | 31))
-            .collect();
+        let ids: Vec<_> = (0..FEATURE_COUNT).collect();
         assert_eq!(Feature::ALL.len(), ids.len());
         for (id, f) in ids.into_iter().zip(Feature::ALL) {
             assert_eq!(f as usize, id);
             assert_eq!(f.bit(), 1 << id);
         }
-        assert_eq!(Features::from_bits(1 << 18), None);
         assert_eq!(
-            Features::from_bits((1 << 17) | (1 << 19)).unwrap(),
+            Features::from_bits(Feature::SmallTransforms.bit() | Feature::Planar.bit()).unwrap(),
             Features::EMPTY
                 .with(Feature::SmallTransforms)
-                .with(Feature::SequenceItems)
+                .with(Feature::Planar)
         );
-        assert_eq!(
-            Features::from_bits(1 << 19),
-            Some(Features::EMPTY.with(Feature::SequenceItems))
-        );
-        assert_eq!(
-            Features::from_bits(1 << 23),
-            Some(Features::EMPTY.with(Feature::QuickBitSmarts))
-        );
-        assert_eq!(
-            Features::from_bits(1 << 24),
-            Some(Features::EMPTY.with(Feature::TemplatePalettes))
-        );
-        assert_eq!(
-            Features::from_bits(1 << 25),
-            Some(Features::EMPTY.with(Feature::ValueTables))
-        );
-        assert_eq!(
-            Features::from_bits(1 << 26),
-            Some(Features::EMPTY.with(Feature::UnitOrdinals))
-        );
-        assert_eq!(
-            Features::from_bits(1 << 28),
-            Some(Features::EMPTY.with(Feature::SeedBankIds))
-        );
-        assert_eq!(
-            Features::from_bits(1 << 30),
-            Some(Features::EMPTY.with(Feature::ModelReferences))
-        );
-        assert_eq!(
-            Features::from_bits(1 << 32),
-            Some(Features::EMPTY.with(Feature::AdaptiveColor))
-        );
-        assert_eq!(
-            Features::from_bits(1 << 33),
-            Some(Features::EMPTY.with(Feature::AdaptiveModels))
-        );
-        assert_eq!(
-            Features::from_bits(1 << 34),
-            Some(Features::EMPTY.with(Feature::ZstdGroups))
-        );
-        assert_eq!(
-            Features::from_bits(1 << 35),
-            Some(Features::EMPTY.with(Feature::ZstdDict))
-        );
-        assert_eq!(
-            Features::from_bits(1 << 36),
-            Some(Features::EMPTY.with(Feature::FastLz))
-        );
-        assert_eq!(
-            Features::from_bits(1 << 37),
-            Some(Features::EMPTY.with(Feature::ParametricCicp))
-        );
-        assert_eq!(
-            Features::from_bits(1 << 38),
-            Some(Features::EMPTY.with(Feature::Planar))
-        );
-        // Retired/unassigned bits are rejected.
-        for bit in [7, 8, 9, 10, 14, 18, 27, 29, 31, 39] {
+        // Unassigned bits past the dense range are rejected.
+        for bit in [FEATURE_COUNT, FEATURE_COUNT + 1, 39, 63] {
             assert_eq!(Features::from_bits(1 << bit), None);
         }
         assert_eq!(Features::from_bits(u64::MAX), None);
         let f = Features::EMPTY
             .with(Feature::SeedBank1)
             .with(Feature::Superblocks);
-        assert_eq!(f.bits(), 1 | (1 << 12));
+        assert_eq!(
+            f.bits(),
+            Feature::SeedBank1.bit() | Feature::Superblocks.bit()
+        );
         assert_eq!(
             f.iter().map(Feature::name).collect::<Vec<_>>(),
             ["seed_bank_1", "superblocks"]
@@ -1266,7 +1174,7 @@ mod tests {
         let parse = |f: &[u8]| read_header_sized(&mut ByteReader::new(f));
         let ok = parse(&header_bytes(F_FEATURES, 0, &[])).unwrap();
         assert_eq!(ok.declared, Features::EMPTY);
-        for bit in [18, Feature::Planar as usize + 1, 40, 63] {
+        for bit in [Feature::Planar as usize + 1, 30, 40, 63] {
             assert_eq!(
                 parse(&header_bytes(F_FEATURES, 1 << bit, &[])).err(),
                 Some(Error::Unsupported("unknown feature"))
@@ -1281,9 +1189,9 @@ mod tests {
         let p = parse(&header_bytes(F_SAMPLE | F_FEATURES, signed, &[i16])).unwrap();
         assert_eq!(p.declared, Features::EMPTY.with(Feature::SignedSamples));
         // Declared but unused.
-        let over = Feature::ExactBlocks.bit() | Feature::MixedPages.bit();
+        let over = Feature::ExactBlocks.bit() | Feature::Superblocks.bit();
         let p = parse(&header_bytes(F_FEATURES, over, &[])).unwrap();
-        assert!(p.mixed_pages());
+        assert!(p.declared.contains(Feature::Superblocks));
         check_decodable(&p.header, p.declared).unwrap();
         // Every implemented feature is available with `extended`; without
         // it the extended tier's features are refused by name.

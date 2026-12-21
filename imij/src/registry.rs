@@ -46,30 +46,25 @@ feature_ids! {
     FEATURE_WIDE_SAMPLES = 3, "wide_samples";
     FEATURE_NEAR_LOSSLESS = 4, "near_lossless";
     FEATURE_FLOAT_SHIFT = 5, "float_shift";
-    FEATURE_MIXED_PAGES = 6, "mixed_pages";
-    FEATURE_OFFSET_MAP = 11, "offset_map";
-    FEATURE_SUPERBLOCKS = 12, "superblocks";
-    FEATURE_BILEVEL = 13, "bilevel";
-    FEATURE_SAMPLES_32 = 15, "samples_32";
-    FEATURE_LOSSY = 16, "lossy";
-    FEATURE_SMALL_TRANSFORMS = 17, "small_transforms";
-    FEATURE_SEQUENCE_ITEMS = 19, "sequence_items";
-    FEATURE_ALPHA_INTERPRETATION = 20, "alpha_interpretation";
-    FEATURE_PIXEL_MODELS = 21, "pixel_models";
-    FEATURE_QUICK_PIXELS = 22, "quick_pixels";
-    FEATURE_QUICK_BIT_SMARTS = 23, "quick_bit_smarts";
-    FEATURE_TEMPLATE_PALETTES = 24, "template_palettes";
-    FEATURE_VALUE_TABLES = 25, "value_tables";
-    FEATURE_UNIT_ORDINALS = 26, "unit_ordinals";
-    FEATURE_SEED_BANK_IDS = 28, "seed_bank_ids";
-    FEATURE_MODEL_REFERENCES = 30, "model_references";
-    FEATURE_ADAPTIVE_COLOR = 32, "adaptive_color";
-    FEATURE_ADAPTIVE_MODELS = 33, "adaptive_models";
-    FEATURE_ZSTD_GROUPS = 34, "zstd_groups";
-    FEATURE_ZSTD_DICT = 35, "zstd_dict";
-    FEATURE_FAST_LZ = 36, "fast_lz";
-    FEATURE_PARAMETRIC_CICP = 37, "parametric_cicp";
-    FEATURE_PLANAR = 38, "planar";
+    FEATURE_OFFSET_MAP = 6, "offset_map";
+    FEATURE_SUPERBLOCKS = 7, "superblocks";
+    FEATURE_BILEVEL = 8, "bilevel";
+    FEATURE_SAMPLES_32 = 9, "samples_32";
+    FEATURE_LOSSY = 10, "lossy";
+    FEATURE_SMALL_TRANSFORMS = 11, "small_transforms";
+    FEATURE_ALPHA_INTERPRETATION = 12, "alpha_interpretation";
+    FEATURE_PIXEL_MODELS = 13, "pixel_models";
+    FEATURE_QUICK_PIXELS = 14, "quick_pixels";
+    FEATURE_QUICK_BIT_SMARTS = 15, "quick_bit_smarts";
+    FEATURE_TEMPLATE_PALETTES = 16, "template_palettes";
+    FEATURE_VALUE_TABLES = 17, "value_tables";
+    FEATURE_ADAPTIVE_COLOR = 18, "adaptive_color";
+    FEATURE_ADAPTIVE_MODELS = 19, "adaptive_models";
+    FEATURE_ZSTD_GROUPS = 20, "zstd_groups";
+    FEATURE_ZSTD_DICT = 21, "zstd_dict";
+    FEATURE_FAST_LZ = 22, "fast_lz";
+    FEATURE_PARAMETRIC_CICP = 23, "parametric_cicp";
+    FEATURE_PLANAR = 24, "planar";
 }
 
 record_ids! {
@@ -88,9 +83,7 @@ record_ids! {
     HEAD_SMALL_TRANSFORMS = 23, "lossy head", "joint superblock and small-transform map", "critical", "small_transforms";
     HEAD_BILEVEL = 25, "lossless head", "bilevel probability table", "critical", "bilevel";
     HEAD_TEMPLATE = 35, "lossless head", "template palette tables", "critical", "template_palettes";
-    HEAD_UNIT_ORDINALS = 37, "lossless and lossy heads", "unit record ordinals", "critical", "unit_ordinals";
-    HEAD_MODEL_REFERENCES = 43, "lossy head", "typed independent DC and AC model references", "critical", "model_references";
-    FRAME_REFERENCE = 111, "frame records", "earlier image ordinal and decoded raster hash", "critical", "sequence_items";
+    FRAME_REFERENCE = 111, "frame records", "earlier image ordinal and decoded raster hash", "critical", "none";
     UNIT_DC = 51, "unit records", "DC image stripe", "critical", "lossy";
     UNIT_ALPHA = 53, "unit records", "alpha image stripe", "critical", "lossy";
     UNIT_AC = 55, "unit records", "AC stripe", "critical", "lossy";
@@ -136,10 +129,7 @@ const fn same(a: &str, b: &str) -> bool {
 const _: () = {
     let mut i = 0;
     while i < FEATURES.len() {
-        assert!(
-            FEATURES[i].1 != 9 && FEATURES[i].1 != 10 && FEATURES[i].1 != 18,
-            "retired or unassigned feature bit"
-        );
+        assert!(FEATURES[i].1 == i as u8, "feature bits must be dense 0..N");
         let mut j = i + 1;
         while j < FEATURES.len() {
             assert!(FEATURES[i].1 != FEATURES[j].1, "duplicate feature bit");

@@ -387,8 +387,7 @@ impl<R: ReadAt> IndexedFile<R> {
         let mut frames = 0u64;
         let mut unified_sequence = false;
         let mut pixel_status = crate::PixelChecksumStatus::Absent;
-        let mut rules = chunks::Rules::new(parsed.mixed_pages(), verify)
-            .with_sequence_items(parsed.declared.contains(crate::Feature::SequenceItems));
+        let mut rules = chunks::Rules::new(verify);
         let (data_at, data_length) = loop {
             let chunk_at = input.at;
             let mut tag = [0; 4];
@@ -446,7 +445,7 @@ impl<R: ReadAt> IndexedFile<R> {
                 if let Some(profile) = session.v4_profile() {
                     profile.check_sequence()?;
                 }
-                unified_sequence = bytes.first() == Some(&4);
+                unified_sequence = bytes.first() == Some(&1);
             }
             if kind == chunks::Kind::Frame {
                 frames = frames.checked_add(1).ok_or(Error::TooLarge)?;
@@ -670,7 +669,7 @@ impl<R: ReadAt> IndexedFile<R> {
                 }
             }
             if kind == chunks::Kind::Anim {
-                unified_sequence = bytes.first() == Some(&4);
+                unified_sequence = bytes.first() == Some(&1);
             }
             if kind == chunks::Kind::Frame {
                 frames = frames.checked_add(1).ok_or(Error::TooLarge)?;

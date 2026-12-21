@@ -600,15 +600,14 @@ pub fn add_pixel_checksum_with(mut file: Vec<u8>, algo: HashAlgorithm) -> Result
     } else {
         let mut decoder = crate::FrameDecoder::new(&file)?;
         let mut last_use = alloc::collections::BTreeMap::new();
-        let unified = f.anim.is_some_and(|a| a.first() == Some(&4));
-        if unified {
-            while let Some(frame) = decoder.next_frame()? {
-                if let Some(reference) = decoder.reference_index() {
-                    last_use.insert(reference, frame.index);
-                }
+        while let Some(frame) = decoder.next_frame()? {
+            if decoder.has_explicit_reference()
+                && let Some(reference) = decoder.reference_index()
+            {
+                last_use.insert(reference, frame.index);
             }
-            decoder = crate::FrameDecoder::new(&file)?;
         }
+        decoder = crate::FrameDecoder::new(&file)?;
         let mut references: alloc::collections::BTreeMap<usize, Vec<u8>> =
             alloc::collections::BTreeMap::new();
         let mut pixels = Vec::new();
@@ -627,7 +626,9 @@ pub fn add_pixel_checksum_with(mut file: Vec<u8>, algo: HashAlgorithm) -> Result
                     .map_err(|_| Error::TooLarge)?;
             }
             pixels.resize(size, 0);
-            if unified && let Some(reference) = decoder.reference_index() {
+            if decoder.has_explicit_reference()
+                && let Some(reference) = decoder.reference_index()
+            {
                 let raster = references
                     .get(&reference)
                     .ok_or(Error::Corrupt("missing checksum reference"))?;

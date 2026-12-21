@@ -277,7 +277,7 @@ fn ab(px: &[u8], info: &ImageInfo, cfg: &LossyConfig) -> (usize, usize, u8) {
         crate::v1::parse_header_lossy(f)
             .unwrap()
             .3
-            .contains(crate::parse::header::Feature::SeedBankIds)
+            .contains(crate::parse::header::Feature::SeedBank1)
     };
     assert!(!seeds(&a));
     assert_eq!(seeds(&b), seed != 0);

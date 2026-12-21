@@ -167,11 +167,10 @@ fn header_reports_the_declared_features() {
         supported_features().contains(Feature::WideSamples),
         cfg!(feature = "extended")
     );
-    // Retired bits 7..=10, unassigned bit 18, and the top bit are unknown to this decoder.
-    assert_eq!(Features::from_bits(1 << 7), None);
-    assert_eq!(Features::from_bits(1 << 8), None);
-    assert_eq!(Features::from_bits(1 << 9), None);
-    assert_eq!(Features::from_bits(1 << 10), None);
-    assert_eq!(Features::from_bits(1 << 18), None);
+    // Unassigned bits past the dense feature range (0..=24) and the top bit are unknown.
+    assert_eq!(Features::from_bits(1 << 25), None);
+    assert_eq!(Features::from_bits(1 << 26), None);
+    assert_eq!(Features::from_bits(1 << 32), None);
+    assert_eq!(Features::from_bits(1 << 38), None);
     assert_eq!(Features::from_bits(1 << 63), None);
 }

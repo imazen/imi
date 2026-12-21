@@ -167,11 +167,12 @@ fn count_simd_groups(file: &[u8]) -> usize {
     let mut p = 0;
     let payload = &file[ps..pe];
     let n = read_varint(payload, &mut p) as usize;
-    let mut q = 0;
-    for _ in 0..3 {
-        read_varint(&payload[p..p + n], &mut q);
-    }
-    let trailer = if payload[p + q] == 0 { 0 } else { 16 };
+    let setup = &payload[p..p + n];
+    let trailer = if setup.ends_with(&[4, 1, 1, 16, 0]) {
+        16
+    } else {
+        0
+    };
     split(payload)
         .1
         .iter()

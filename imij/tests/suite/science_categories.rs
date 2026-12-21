@@ -94,10 +94,10 @@ fn class_map_round_trips_with_nodata_and_keeps_values() {
         assert!(listed != cal.is_missing(f64::from(v)), "{v}");
     }
     // Pages: the outer record describes every page.
-    let mut e = FrameEncoder::pages(info.clone(), meta.clone(), FrameConfig::new(lossless()));
-    for _ in 0..2 {
-        e.push_page(&px, 40, &info).unwrap();
-    }
+    let mut e = FrameEncoder::pages(FrameConfig::new(lossless()));
+    e.push_page_with(&px, 40, &info, &meta, &lossless())
+        .unwrap();
+    e.push_page(&px, 40, &info).unwrap();
     let file = e.finish().unwrap();
     let d = FrameDecoder::new(&file).unwrap();
     assert_eq!(

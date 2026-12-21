@@ -411,12 +411,8 @@ fn metadata_only_remux_preserves_coverage_and_encoded_checksum_is_independent() 
 #[test]
 fn uniform_and_mixed_pages_use_each_page_descriptor_and_ordinal() {
     let cfg = FrameConfig::new(imij::ImiEncoderConfig::default());
-    let mut uniform = FrameEncoder::pages(
-        ImageInfo::new(17, 3, Channels::Gray, SampleType::U8),
-        Metadata::default(),
-        cfg.clone(),
-    );
-    let mut mixed = FrameEncoder::mixed_pages(cfg);
+    let mut uniform = FrameEncoder::pages(cfg.clone());
+    let mut mixed = FrameEncoder::pages(cfg);
     let mut uniform_sources = Vec::new();
     let mut mixed_sources = Vec::new();
     for i in 0..3 {

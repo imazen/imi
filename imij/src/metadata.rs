@@ -21,7 +21,6 @@ fn chunks<const VALIDATE: bool>(
 ) -> Result<(usize, Option<(usize, usize, &[u8])>), Error> {
     let mut reader = ByteReader::new(file);
     let hp = crate::parse::header::read_versioned(&mut reader, u64::MAX)?;
-    let mixed_pages = hp.mixed_pages();
     let crate::parse::header::ParsedHeader {
         header,
         declared,
@@ -35,12 +34,10 @@ fn chunks<const VALIDATE: bool>(
             .for_structure()
             .with_max_input_bytes(file.len() as u64),
     );
-    let mut rules = Rules::new(mixed_pages, true)
-        .with_sequence_items(declared.contains(crate::parse::header::Feature::SequenceItems))
-        .with_metadata_limits(Some(
-            crate::MetadataLimits::from_profile(crate::SecurityProfile::Unbounded)
-                .with_max_single_chunk_bytes(max_block_bytes as u64),
-        ));
+    let mut rules = Rules::new(true).with_metadata_limits(Some(
+        crate::MetadataLimits::from_profile(crate::SecurityProfile::Unbounded)
+            .with_max_single_chunk_bytes(max_block_bytes as u64),
+    ));
     let mut checksum = None;
     // A rule or parse error with the table read before it: a mismatching
     // piece under the bytes read explains it (SPEC 1.4).

@@ -356,14 +356,8 @@ fn gray_alpha_ranges_and_precision_aware_pages_and_animation() {
     let coding = FrameConfig::new(
         imij::ImiEncoderConfig::default().tune_lossless(|t| t.set_allow_zstd_groups(false)),
     );
-    let mut pages = FrameEncoder::pages(info.clone(), Metadata::default(), coding.clone());
+    let mut pages = FrameEncoder::pages(coding.clone());
     pages.push_page(&original, info.row_bytes(), &info).unwrap();
-    let wrong = info.clone().with_significant_bits(&[10, 1]).unwrap();
-    assert!(
-        pages
-            .push_page(&original, info.row_bytes(), &wrong)
-            .is_err()
-    );
     pages.push_page(&original, info.row_bytes(), &info).unwrap();
     let page_file = pages.finish().unwrap();
     let mut reader = FrameDecoder::new(&page_file).unwrap();
@@ -373,29 +367,6 @@ fn gray_alpha_ranges_and_precision_aware_pages_and_animation() {
         reader.decode_into(&mut out, info.row_bytes(), 4).unwrap();
         assert_eq!(out, original);
     }
-    let mut forged = page_file.clone();
-    let signature = &page_file[..8];
-    let nested = page_file.windows(8).rposition(|v| v == signature).unwrap();
-    assert!(nested > 0);
-    // Nested page header: version 4, present 0x8a (sample, channels, bits),
-    // U16, GrayAlpha, bits 11, 1.
-    assert!(page_file[nested + 8] < 128);
-    assert_eq!(
-        &page_file[nested + 9..nested + 16],
-        &[
-            4,
-            0x8a,
-            0x01,
-            SampleType::U16 as u8,
-            Channels::GrayAlpha as u8,
-            11,
-            1
-        ]
-    );
-    forged[nested + 14] = 10;
-    let mut reader = FrameDecoder::new(&forged).unwrap();
-    assert!(reader.next_frame().unwrap().is_some());
-    assert!(reader.next_frame().is_err());
 
     let mut animation = FrameEncoder::animation(info.clone(), Metadata::default(), coding);
     let mut changed = original.clone();

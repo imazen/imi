@@ -99,7 +99,7 @@ fn frame_fields_are_checked_before_narrowing_or_offset_math() {
         (0, u32::MAX as u64 + 2),
     ] {
         let mut chunks = c.clone();
-        chunks.insert(0, (*b"aNIM", vec![1, 0, 2, 1, 1]));
+        chunks.insert(0, (*b"aNIM", vec![1, 0, 2, 1, 1, 1]));
         let mut frame = Vec::new();
         for value in [x, 0, 1, den] {
             put_varint(&mut frame, value);
@@ -127,6 +127,7 @@ fn frame_fields_are_checked_before_narrowing_or_offset_math() {
         let mut chunks = c.clone();
         let mut anim = vec![1, 0, 1, 1];
         put_varint(&mut anim, den);
+        anim.push(1);
         chunks.insert(0, (*b"aNIM", anim));
         assert!(FrameDecoder::new(&join(&h, &chunks, false)).is_err());
     }
@@ -134,6 +135,7 @@ fn frame_fields_are_checked_before_narrowing_or_offset_math() {
     let mut anim = vec![1, 0, 1];
     put_varint(&mut anim, u64::MAX);
     put_varint(&mut anim, u32::MAX as u64);
+    anim.push(1);
     chunks.insert(0, (*b"aNIM", anim));
     let file = join(&h, &chunks, false);
     assert_eq!(
@@ -185,7 +187,7 @@ fn palette_reference_predictors_are_rejected_before_dispatch() {
         let mut frame = vec![0, 0, 1, 1, 1];
         frame.extend(join(&h, &nested, false));
         let mut outer = chunks.clone();
-        outer.insert(0, (*b"aNIM", vec![1, 0, 2, 1, 1]));
+        outer.insert(0, (*b"aNIM", vec![1, 0, 2, 1, 1, 1]));
         outer.push((*b"fRAM", frame));
         let bad = join(&h, &outer, false);
         let mut d = FrameDecoder::new(&bad).unwrap();
@@ -283,7 +285,7 @@ fn nested_frame_color_is_inherited_from_the_canvas() {
     let mut frame = vec![0, 0, 1, 1, 0];
     frame.extend(join(&nested_header, &nested_chunks, false));
     let (outer_header, mut chunks) = parts(&original);
-    chunks.insert(0, (*b"aNIM", vec![1, 0, 2, 1, 1]));
+    chunks.insert(0, (*b"aNIM", vec![1, 0, 2, 1, 1, 1]));
     chunks.push((*b"fRAM", frame));
     let file = join(&outer_header, &chunks, false);
     let mut decoder = FrameDecoder::new(&file).unwrap();

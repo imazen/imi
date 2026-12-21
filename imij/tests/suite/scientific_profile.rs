@@ -14,7 +14,7 @@ use imij::{
 };
 
 use crate::common;
-use common::feature::{FLOAT_SHIFT, MIXED_PAGES, NEAR_LOSSLESS};
+use common::feature::{FLOAT_SHIFT, NEAR_LOSSLESS};
 use common::{
     anim_of, feature_mask, has_scientific_feature, header_layout, header_record, with_feature_mask,
 };
@@ -113,7 +113,7 @@ fn near_pages() -> (ImageInfo, Vec<u8>) {
         });
         cfg
     });
-    let mut enc = FrameEncoder::pages(info.clone(), Metadata::default(), cfg);
+    let mut enc = FrameEncoder::pages(cfg);
     enc.push_page(&flat, 64, &info).unwrap();
     let page2 = ImageInfo::new(128, 32, Channels::Gray, SampleType::U8);
     enc.push_page(&busy, 128, &page2).unwrap();
@@ -257,13 +257,13 @@ fn mixed_pages_carry_scientific_in_the_outer_mask() {
         });
         cfg
     };
-    let mut e = FrameEncoder::mixed_pages(FrameConfig::new(plain.clone()));
+    let mut e = FrameEncoder::pages(FrameConfig::new(plain.clone()));
     e.push_page_with(&px, rgb.row_bytes(), &rgb, &Metadata::default(), &plain)
         .unwrap();
     e.push_page_with(&gray_px, 128, &gray, &Metadata::default(), &near_cfg)
         .unwrap();
     let file = e.finish().unwrap();
-    assert_eq!(feature_mask(&file), MIXED_PAGES | NEAR_LOSSLESS);
+    assert_eq!(feature_mask(&file), NEAR_LOSSLESS);
     let (_, b) = anim_of(&file);
     assert_eq!(decode_pages(&file), Ok(2));
     // Page two's own feature cleared: its payload is undeclared.
@@ -272,7 +272,7 @@ fn mixed_pages_carry_scientific_in_the_outer_mask() {
     corrupt("mixed page without its feature", decode_pages(&hidden));
     // `near_lossless` dropped from the outer mask: page two declares a
     // feature the file does not.
-    let unlisted = with_feature_mask(&file, Some(MIXED_PAGES));
+    let unlisted = with_feature_mask(&file, None);
     assert!(matches!(decode_pages(&unlisted), Err(Error::Corrupt(_))));
 }
 

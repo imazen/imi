@@ -512,9 +512,17 @@ fn region_reads_follow_the_chunk_rules() {
 fn pages_carry_their_own_tables() {
     let info = ImageInfo::new(200, 150, Channels::Rgb, SampleType::U8);
     let cfg = FrameConfig::new(lossless_cfg(16, None));
-    let mut enc = FrameEncoder::pages(info.clone(), metadata(), cfg);
+    let mut enc = FrameEncoder::pages(cfg);
     let pages: Vec<Vec<u8>> = (0..3).map(|i| pixels(&info, 20 + i)).collect();
-    for p in &pages {
+    enc.push_page_with(
+        &pages[0],
+        info.row_bytes(),
+        &info,
+        &metadata(),
+        &lossless_cfg(16, None),
+    )
+    .unwrap();
+    for p in &pages[1..] {
         enc.push_page(p, info.row_bytes(), &info).unwrap();
     }
     let file = enc.finish().unwrap();
@@ -587,10 +595,16 @@ fn pages_and_animations_open_in_two_batches() {
     let info = ImageInfo::new(128, 64, Channels::Gray, SampleType::U8);
     let frames: Vec<Vec<u8>> = (0..100).map(|i| pixels(&info, 300 + i)).collect();
     let cfg = || FrameConfig::new(lossless_cfg(16, None));
-    let mut pages = FrameEncoder::pages(info.clone(), metadata(), cfg());
+    let mut pages = FrameEncoder::pages(cfg());
     let mut anim = FrameEncoder::animation(info.clone(), metadata(), cfg());
-    for f in &frames {
-        pages.push_page(f, 128, &info).unwrap();
+    for (idx, f) in frames.iter().enumerate() {
+        if idx == 0 {
+            pages
+                .push_page_with(f, 128, &info, &metadata(), &lossless_cfg(16, None))
+                .unwrap();
+        } else {
+            pages.push_page(f, 128, &info).unwrap();
+        }
         anim.push_frame(f, 128, imij::FrameDuration::from_millis(40))
             .unwrap();
     }
@@ -769,14 +783,10 @@ fn mixed_pages_keep_header_extensions_in_order() {
     let b = ImageInfo::new(64, 40, Channels::Gray, SampleType::U16);
     let (pa, pb) = (pixels(&a, 71), pixels(&b, 72));
     let cfg = FrameConfig::new(lossless_cfg(16, Some(64)));
-    let mut enc = FrameEncoder::mixed_pages(cfg);
+    let mut enc = FrameEncoder::pages(cfg);
     enc.push_page(&pa, a.row_bytes(), &a).unwrap();
     enc.push_page(&pb, b.row_bytes(), &b).unwrap();
     let file = enc.finish().unwrap();
-    assert_eq!(
-        common::feature_mask(&file) & common::feature::MIXED_PAGES,
-        common::feature::MIXED_PAGES
-    );
     assert_eq!(decode(&file).unwrap().1, pa);
     let mut dec = FrameDecoder::new(&file).unwrap();
     let mut seen = 0;
@@ -899,7 +909,7 @@ fn checksums_and_the_locator_agree() {
     let remuxed = imij::compress_metadata(&file, 1 << 20).unwrap();
     assert!(remuxed.len() < file.len());
     check(&remuxed, "remux");
-    let mut enc = FrameEncoder::mixed_pages(FrameConfig::new(cfg));
+    let mut enc = FrameEncoder::pages(FrameConfig::new(cfg));
     let b = ImageInfo::new(64, 40, Channels::Gray, SampleType::U16);
     enc.push_page(&px, rb, &info).unwrap();
     enc.push_page(&pixels(&b, 92), b.row_bytes(), &b).unwrap();

@@ -450,13 +450,14 @@ fn parametric_cicp_negative_validation() {
         )
         .unwrap();
     let hdr_bits = imij::header(&adobe_file).unwrap().features.bits();
-    let stripped_feat = patch_header_record(&adobe_file, 999, None, Some(hdr_bits & !(1u64 << 37)));
+    let feat_bit = 1u64 << imij::Feature::ParametricCicp.id();
+    let stripped_feat = patch_header_record(&adobe_file, 999, None, Some(hdr_bits & !feat_bit));
     assert!(matches!(
         imij::header(&stripped_feat).map_err(|err| err.decompose().0),
         Err(Error::Corrupt(_))
     ));
 
-    let with_feat37 = Some(hdr_bits | (1u64 << 37));
+    let with_feat37 = Some(hdr_bits | feat_bit);
     // 2. flags == 0 -> Corrupt.
     let bad_empty = patch_header_record(&base_rgb, 31, Some(&[0]), with_feat37);
     assert!(matches!(

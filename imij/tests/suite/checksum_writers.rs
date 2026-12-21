@@ -286,7 +286,7 @@ fn animations_and_pages_carry_one_outer_table() {
     ] {
         let (i0, p0) = image(10, 6, Channels::Gray);
         let (i1, p1) = image(7, 11, Channels::Gray);
-        let mut e = FrameEncoder::pages(i0.clone(), Metadata::default(), FrameConfig::new(cfg));
+        let mut e = FrameEncoder::pages(FrameConfig::new(cfg));
         e.push_page(&p0, i0.row_bytes(), &i0).unwrap();
         e.push_page(&p1, i1.row_bytes(), &i1).unwrap();
         pages.push(e.finish().unwrap());

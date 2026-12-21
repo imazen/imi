@@ -137,8 +137,10 @@ fn frames_and_pages_carry_the_outer_records() {
     a.axes[0].binding = AxisBinding::Frames;
     let pages: Vec<Vec<u8>> = (0..3).map(|i| gray16(12, 10, i * 101)).collect();
     let build = |meta: Metadata| {
-        let mut e = FrameEncoder::pages(info.clone(), meta, FrameConfig::new(lossless()));
-        for p in &pages {
+        let mut e = FrameEncoder::pages(FrameConfig::new(lossless()));
+        e.push_page_with(&pages[0], info.row_bytes(), &info, &meta, &lossless())
+            .unwrap();
+        for p in &pages[1..] {
             e.push_page(p, info.row_bytes(), &info).unwrap();
         }
         e.finish().unwrap()

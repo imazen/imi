@@ -257,14 +257,6 @@ impl RangeImage {
         let out = js_sys::Object::new();
         super::set_info(&out, self.reader.info());
         super::set(&out, "indexed", self.reader.has_unit_table());
-        super::set(
-            &out,
-            "unitOrdinals",
-            self.reader
-                .header()
-                .features
-                .contains(imij::Feature::UnitOrdinals),
-        );
         out
     }
 

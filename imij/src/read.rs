@@ -661,7 +661,6 @@ async fn read_file<R: Input, A: crate::parse::limits::Admission>(
     // `pre` holds file bytes 0.. so its addresses map to absolute offsets.
     crate::trace::window(&pre, 0);
     let hp = crate::parse::header::read_header_sized(&mut ByteReader::new(&pre))?;
-    let mixed_pages = hp.mixed_pages();
     let crate::parse::header::ParsedHeader {
         header,
         declared,
@@ -688,9 +687,7 @@ async fn read_file<R: Input, A: crate::parse::limits::Admission>(
         resource_hint: header.resource_hint,
         ..Default::default()
     };
-    let mut rules = Rules::new(mixed_pages, limits.verify_checksum)
-        .with_sequence_items(declared.contains(crate::parse::header::Feature::SequenceItems))
-        .with_metadata_limits(metadata_limits);
+    let mut rules = Rules::new(limits.verify_checksum).with_metadata_limits(metadata_limits);
     let mut payload = Vec::new();
     let mut pixel_check: Option<crate::pixelsum::RowCheck> = None;
     let mut pixel_count = None;

@@ -255,11 +255,6 @@ pub(crate) fn write_head_v4_features(
     speed: DecodeSpeed,
     features: Features,
 ) -> Result<(), Error> {
-    use crate::parse::header::Feature;
-    let features = features
-        .without(Feature::UnitOrdinals)
-        .without(Feature::SeedBankIds)
-        .without(Feature::ModelReferences);
     write_head_form(
         out, info, meta, coding, color, speed, features, false, 4, false,
     )
@@ -280,9 +275,6 @@ pub(crate) fn write_group_head_features(
 ) -> Result<(), Error> {
     if version != HEADER_VERSION && version != 4 {
         return Err(Error::Unsupported("group header version"));
-    }
-    if version == 4 && features.bits() & (0x3f << 26) != 0 {
-        return Err(Error::InvalidInput("reserved V4 syntax features"));
     }
     write_head_form(
         out, info, meta, coding, color, speed, features, false, version, true,
@@ -537,11 +529,7 @@ pub(crate) fn write_planar_head(
             "planar alpha mode requires Alpha plane",
         ));
     }
-    let mut features = features
-        .without(Feature::UnitOrdinals)
-        .without(Feature::SeedBankIds)
-        .without(Feature::ModelReferences)
-        .union(planar.required_sample_features(outer_coding));
+    let mut features = features.union(planar.required_sample_features(outer_coding));
     if alpha_mode >= 2 {
         features = features.with(Feature::AlphaInterpretation);
     }
@@ -945,7 +933,6 @@ fn parse_checked_version<'a, const V4: bool>(
         crate::parse::header::check_decodable(&hp.header, hp.declared)?;
     }
     let is_v4 = true;
-    let mixed_pages = hp.mixed_pages();
     let ParsedHeader {
         header,
         declared,
@@ -970,9 +957,7 @@ fn parse_checked_version<'a, const V4: bool>(
         a.log2()?;
     }
     let metadata_limits = admission.metadata_limits();
-    let mut rules = Rules::new(mixed_pages, verify != Verify::Off)
-        .with_sequence_items(declared.contains(crate::parse::header::Feature::SequenceItems))
-        .with_metadata_limits(metadata_limits);
+    let mut rules = Rules::new(verify != Verify::Off).with_metadata_limits(metadata_limits);
     let mut metadata = Vec::new();
     let mut pixelsum = crate::pixelsum::Table::Absent;
     let mut previews = Vec::new();

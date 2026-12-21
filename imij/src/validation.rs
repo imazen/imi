@@ -426,11 +426,10 @@ impl<S: Read + Write + Seek> Validator<'_, S> {
         depth: usize,
         primary: &Raster,
         kind: FrameKind,
-        anim: Option<&[u8]>,
+        _anim: Option<&[u8]>,
         table: crate::pixelsum::Table<'_>,
         retained: &[bool],
     ) -> Result<(), Error> {
-        let unified = anim.is_some_and(|a| a.first() == Some(&4));
         let mut images = Vec::new();
         images.try_reserve(1).map_err(|_| Error::TooLarge)?;
         images.push(primary.clone());
@@ -449,11 +448,10 @@ impl<S: Read + Write + Seek> Validator<'_, S> {
                     }
                     let previous = control.present & 1 != 0;
                     let empty = control.present & 2 != 0;
-                    if !unified && control.reference.is_some() {
-                        return Err(Error::Corrupt("reference outside unified sequence"));
-                    }
-                    if unified && (control.x0 != 0 || control.y0 != 0 || previous || empty) {
-                        return Err(Error::Corrupt("unified item controls"));
+                    if control.reference.is_some()
+                        && (control.x0 != 0 || control.y0 != 0 || previous || empty)
+                    {
+                        return Err(Error::Corrupt("conflicting frame reference controls"));
                     }
                     let mut checked = false;
                     let image = if empty {
@@ -476,72 +474,67 @@ impl<S: Read + Write + Seek> Validator<'_, S> {
                             return Err(Error::Corrupt("undeclared nested frame feature"));
                         }
                         let child_info = &hp.header.info;
-                        if unified && kind == FrameKind::Animation && child_info != &primary.info {
-                            return Err(Error::Corrupt("animation canvas format changes"));
-                        }
-                        let reference = if unified {
-                            if let Some((index, expected)) = control.reference {
-                                let earlier = images
-                                    .get(usize::try_from(index).map_err(|_| Error::TooLarge)?)
-                                    .ok_or(Error::Corrupt("reference is not an earlier image"))?;
-                                if &earlier.info != child_info {
-                                    return Err(Error::Corrupt(
-                                        "reference pixel description differs",
-                                    ));
-                                }
-                                if self.digest(earlier, index, expected.algorithm())? != expected {
-                                    return Err(Error::Corrupt("reference checksum mismatch"));
-                                }
-                                self.report.reference_checksums += 1;
-                                Some(Reference {
-                                    raster: earlier.clone(),
-                                    x: 0,
-                                    y: 0,
-                                })
-                            } else {
-                                None
+                        let reference = if let Some((index, expected)) = control.reference {
+                            if kind == FrameKind::Animation && child_info != &primary.info {
+                                return Err(Error::Corrupt("animation canvas format changes"));
                             }
-                        } else {
-                            if kind != FrameKind::MixedPages
-                                && (child_info.channels != primary.info.channels
-                                    || child_info.sample != primary.info.sample
-                                    || (0..child_info.channels.count()).any(|c| {
-                                        child_info.channel_bits(c) != primary.info.channel_bits(c)
-                                    }))
+                            let earlier = images
+                                .get(usize::try_from(index).map_err(|_| Error::TooLarge)?)
+                                .ok_or(Error::Corrupt("reference is not an earlier image"))?;
+                            if &earlier.info != child_info {
+                                return Err(Error::Corrupt("reference pixel description differs"));
+                            }
+                            if self.digest(earlier, index, expected.algorithm())? != expected {
+                                return Err(Error::Corrupt("reference checksum mismatch"));
+                            }
+                            self.report.reference_checksums += 1;
+                            Some(Reference {
+                                raster: earlier.clone(),
+                                x: 0,
+                                y: 0,
+                            })
+                        } else if kind == FrameKind::Animation {
+                            if child_info.channels != primary.info.channels
+                                || child_info.sample != primary.info.sample
+                                || (0..child_info.channels.count()).any(|c| {
+                                    child_info.channel_bits(c) != primary.info.channel_bits(c)
+                                })
                             {
                                 return Err(Error::Corrupt(
                                     "frame pixel format differs from canvas",
                                 ));
                             }
-                            if kind == FrameKind::Animation {
-                                let fits = control
-                                    .x0
-                                    .checked_add(child_info.width)
-                                    .is_some_and(|v| v <= primary.info.width)
-                                    && control
-                                        .y0
-                                        .checked_add(child_info.height)
-                                        .is_some_and(|v| v <= primary.info.height);
-                                let full = control.x0 == 0
-                                    && control.y0 == 0
-                                    && child_info.width == primary.info.width
-                                    && child_info.height == primary.info.height;
-                                if !fits || (!previous && !full) {
-                                    return Err(Error::Corrupt("frame rectangle"));
-                                }
-                            } else if control.x0 != 0 || control.y0 != 0 || previous {
-                                return Err(Error::Corrupt("page with rectangle"));
+                            let fits = control
+                                .x0
+                                .checked_add(child_info.width)
+                                .is_some_and(|v| v <= primary.info.width)
+                                && control
+                                    .y0
+                                    .checked_add(child_info.height)
+                                    .is_some_and(|v| v <= primary.info.height);
+                            let full = control.x0 == 0
+                                && control.y0 == 0
+                                && child_info.width == primary.info.width
+                                && child_info.height == primary.info.height;
+                            if !fits || (!previous && !full) {
+                                return Err(Error::Corrupt("frame rectangle"));
                             }
                             previous.then(|| Reference {
                                 raster: images.last().unwrap().clone(),
                                 x: control.x0,
                                 y: control.y0,
                             })
+                        } else {
+                            if control.x0 != 0 || control.y0 != 0 || previous {
+                                return Err(Error::Corrupt("page with rectangle"));
+                            }
+                            None
                         };
-                        let inherited =
-                            (!unified && kind != FrameKind::MixedPages).then_some(&primary.info);
-                        let compose = !unified
-                            && kind == FrameKind::Animation
+                        let inherited = (kind == FrameKind::Animation
+                            && control.reference.is_none())
+                        .then_some(&primary.info);
+                        let compose = kind == FrameKind::Animation
+                            && control.reference.is_none()
                             && (control.x0 != 0
                                 || control.y0 != 0
                                 || child_info.width != primary.info.width
@@ -717,7 +710,7 @@ impl<S: Read + Write + Seek> Validator<'_, S> {
 fn retention_plan(
     source: &mut dyn ReadAt,
     scan: &Scan,
-    anim: Option<&[u8]>,
+    _anim: Option<&[u8]>,
     cap: usize,
 ) -> Result<Vec<bool>, Error> {
     let count = 1 + scan.chunks.iter().filter(|c| c.tag == chunks::FRAM).count();
@@ -726,7 +719,6 @@ fn retention_plan(
         .try_reserve_exact(count)
         .map_err(|_| Error::TooLarge)?;
     retained.resize(count, false);
-    let unified = anim.is_some_and(|a| a.first() == Some(&4));
     for (i, chunk) in scan
         .chunks
         .iter()
@@ -736,14 +728,12 @@ fn retention_plan(
         let ordinal = i + 1;
         let (bytes, _) = frame_prefix(source, chunk, cap)?;
         let control = crate::frames::frame_control(&bytes, scan.header.header.version)?;
-        if unified {
-            if let Some((index, _)) = control.reference {
-                let index = usize::try_from(index).map_err(|_| Error::TooLarge)?;
-                if index >= ordinal {
-                    return Err(Error::Corrupt("reference is not an earlier image"));
-                }
-                retained[index] = true;
+        if let Some((index, _)) = control.reference {
+            let index = usize::try_from(index).map_err(|_| Error::TooLarge)?;
+            if index >= ordinal {
+                return Err(Error::Corrupt("reference is not an earlier image"));
             }
+            retained[index] = true;
         } else if control.present & 1 != 0 {
             retained[ordinal - 1] = true;
         }
