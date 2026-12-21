@@ -1022,7 +1022,7 @@ pub(crate) struct FrameControl<'a> {
 /// `version` is the outer header's: frame record ids are numbered for it
 /// (SPEC Appendix V3), and the bare eight-byte reference digest was written
 /// only under header version 2.
-pub(crate) fn frame_control(payload: &[u8], version: u8) -> Result<FrameControl<'_>, Error> {
+pub(crate) fn frame_control(payload: &[u8], _version: u8) -> Result<FrameControl<'_>, Error> {
     let mut r = ByteReader::new(payload);
     let x0 = r.var_u32()?;
     let y0 = r.var_u32()?;
@@ -1041,22 +1041,13 @@ pub(crate) fn frame_control(payload: &[u8], version: u8) -> Result<FrameControl<
             return Err(Error::Corrupt("frame records past fRAM"));
         }
         head_records(r.bytes(n as usize)?, |id, bytes| {
-            let id = crate::registry::frame_id(version, id);
             if id == crate::registry::FRAME_REFERENCE {
                 let mut rr = ByteReader::new(bytes);
                 let index = rr.varint()?;
-                // The digest: an algorithm byte and that algorithm's width of
-                // bytes, or (header version 2 only) exactly eight bytes of
-                // XXH3-64, written before 2026-10-25.
-                let legacy = false;
-                let hash = if legacy && rr.remaining() == 8 {
-                    crate::Digest::from_bytes(crate::HashAlgorithm::Xxh3_64, rr.bytes(8)?)
-                } else {
-                    let algo = crate::HashAlgorithm::from_wire(rr.u8()?)
-                        .ok_or(Error::Unsupported("unknown reference digest algorithm"))?;
-                    crate::Digest::from_bytes(algo, rr.bytes(rr.remaining())?)
-                }
-                .ok_or(Error::Corrupt("frame reference length"))?;
+                let algo = crate::HashAlgorithm::from_wire(rr.u8()?)
+                    .ok_or(Error::Unsupported("unknown reference digest algorithm"))?;
+                let hash = crate::Digest::from_bytes(algo, rr.bytes(rr.remaining())?)
+                    .ok_or(Error::Corrupt("frame reference length"))?;
                 reference = Some((index, hash));
             } else if id & 1 == 1 {
                 return Err(Error::Unsupported("unknown frame record"));

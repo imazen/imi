@@ -37,7 +37,6 @@ pub struct LossyUnit<'a> {
     entropy: Cow<'a, [u8]>,
     deferred_digest: Option<crate::v4::object::DeferredDigest<'a>>,
     _owned: Option<crate::decode_resources::V4Retained>,
-    compact: bool,
 }
 
 pub(crate) struct StoredLossyUnit {
@@ -47,7 +46,6 @@ pub(crate) struct StoredLossyUnit {
     id: u64,
     settings: core::ops::Range<usize>,
     entropy: core::ops::Range<usize>,
-    compact: bool,
 }
 impl StoredLossyUnit {
     pub(crate) fn id(&self) -> u64 {
@@ -62,7 +60,6 @@ impl StoredLossyUnit {
             model: self.model.clone(),
             role: self.role,
             id: self.id,
-            compact: self.compact,
             settings: input
                 .get(self.settings.clone())
                 .ok_or(Error::Corrupt("V4 stored settings span"))?
@@ -111,15 +108,6 @@ pub(crate) fn read_unit<'a>(
         &[]
     };
     let model_id = crate::trace::tf!("model ID", r, r.varint()?);
-    let compact = if role == 1 && setup.as_ref().coder == LossyEntropy::RunLevel {
-        match crate::trace::tf!("compact restart", r, r.varint()?) {
-            0 => false,
-            1 => true,
-            _ => return Err(Error::Corrupt("V4 AC restart form")),
-        }
-    } else {
-        false
-    };
     let model = resolver.take(role, id, model_id)?;
     #[cfg(all(feature = "lab", feature = "std"))]
     if crate::trace::on() && role == 1 {
@@ -157,7 +145,6 @@ pub(crate) fn read_unit<'a>(
         entropy: (&bytes[r.pos..]).into(),
         deferred_digest: None,
         _owned: None,
-        compact,
     })
 }
 
@@ -209,7 +196,7 @@ pub(crate) struct AcBuffers {
     q_chunk: Vec<i32>,
     eobs: Vec<u8>,
     dc: Vec<i32>,
-    pub(super) scales: Vec<f32>,
+    pub(super) skip: Vec<u8>,
     planes: Vec<f32>,
     linear: Vec<f32>,
     roles: Vec<u8>,
@@ -227,7 +214,7 @@ impl AcBuffers {
             .saturating_add(self.q_chunk.capacity().saturating_mul(4))
             .saturating_add(self.eobs.capacity())
             .saturating_add(self.dc.capacity().saturating_mul(4))
-            .saturating_add(self.scales.capacity().saturating_mul(4))
+            .saturating_add(self.skip.capacity())
             .saturating_add(self.planes.capacity().saturating_mul(4))
             .saturating_add(self.linear.capacity().saturating_mul(4))
             .saturating_add(self.roles.capacity())
@@ -268,7 +255,6 @@ impl<'a> LossyUnit<'a> {
         model.decode_into(
             rect.width(),
             rect.height(),
-            self.compact,
             self.ac_entropy()?.0,
             output,
             stride,
@@ -284,10 +270,6 @@ impl<'a> LossyUnit<'a> {
     #[cfg(all(test, feature = "lab", feature = "encode"))]
     pub(crate) fn inspection_ac_slice(&self) -> Result<&[u8], Error> {
         Ok(self.ac_entropy()?.0)
-    }
-    #[cfg(all(test, feature = "lab", feature = "encode"))]
-    pub(crate) fn inspection_compact(&self) -> bool {
-        self.compact
     }
     #[cfg(all(feature = "lab", feature = "encode"))]
     pub(crate) fn inspect_partitions<C: Fn() -> bool + Sync>(
@@ -428,7 +410,6 @@ impl<'a> LossyUnit<'a> {
             settings,
             entropy,
             deferred_digest: None,
-            compact: self.compact,
             _owned: self._owned.or(Some(charge)),
         })
     }
@@ -456,7 +437,6 @@ impl<'a> LossyUnit<'a> {
             model: self.model,
             role: self.role,
             id: self.id,
-            compact: self.compact,
         })
     }
     pub(super) fn shared_setup(&self) -> Arc<LossySetup> {
@@ -669,14 +649,8 @@ impl<'a> LossyUnit<'a> {
             .ok_or(Error::TooLarge)?;
         ac.eobs.clear();
         ac.eobs.try_reserve(eobs_len).map_err(|_| Error::TooLarge)?;
-        let split_streams = model.decode_split_side(
-            &g,
-            self.compact,
-            entropy,
-            &mut ac.eobs,
-            &mut ac.wid,
-            &mut ac.huf,
-        )?;
+        let split_streams =
+            model.decode_split_side(&g, entropy, &mut ac.eobs, &mut ac.wid, &mut ac.huf)?;
         if split_streams.is_none() {
             if ac.q_dirty {
                 ac.q.fill(0);
@@ -690,7 +664,6 @@ impl<'a> LossyUnit<'a> {
             ac.q_dirty = true;
             model.decode_quantized(
                 &g,
-                self.compact,
                 entropy,
                 &mut ac.q,
                 &mut ac.eobs,
@@ -702,21 +675,22 @@ impl<'a> LossyUnit<'a> {
             ac.q[coefficients..].fill(0);
         }
         ac.dc.clear();
-        ac.scales.clear();
+        ac.skip.clear();
         ac.dc
             .try_reserve(blocks.checked_mul(3).ok_or(Error::TooLarge)?)
             .map_err(|_| Error::TooLarge)?;
-        ac.scales.try_reserve(blocks).map_err(|_| Error::TooLarge)?;
+        if p.control != 0 {
+            ac.skip.try_reserve(blocks).map_err(|_| Error::TooLarge)?;
+        }
         let dc_row = bw * dc_info.channels.count() * dc_info.sample.bytes();
         if input.dc.stride == dc_row {
             session.adapter_work(0)?;
             dc_values(
                 dc_info.sample,
                 p.control != 0,
-                p.control == 2,
                 &input.dc.pixels[..bh * dc_row],
                 &mut ac.dc,
-                &mut ac.scales,
+                &mut ac.skip,
             )?;
         } else {
             for y in 0..bh {
@@ -724,16 +698,15 @@ impl<'a> LossyUnit<'a> {
                 dc_values(
                     dc_info.sample,
                     p.control != 0,
-                    p.control == 2,
                     &input.dc.pixels[y * input.dc.stride..][..dc_row],
                     &mut ac.dc,
-                    &mut ac.scales,
+                    &mut ac.skip,
                 )?;
             }
         }
-        let skips = matches!(p.control, 2..=4);
-        let exact_count = if p.control == 2 {
-            ac.scales.iter().filter(|&&a| a == 0.0).count()
+        let skips = p.control != 0;
+        let exact_count = if p.control == 1 {
+            ac.skip.iter().filter(|&&b| b != 0).count()
         } else {
             0
         };
@@ -750,7 +723,7 @@ impl<'a> LossyUnit<'a> {
             );
             view(exact, &exact_info, exact_info.width, exact_info.height)?;
         }
-        if matches!(p.control, 3 | 4) && ac.scales.contains(&0.0) && input.reference.is_none() {
+        if p.control == 2 && ac.skip.contains(&1) && input.reference.is_none() {
             return Err(Error::Corrupt("V4 kept pixels require a reference"));
         }
         let min_planes = 2 * NCH * 8 * 32;
@@ -761,34 +734,28 @@ impl<'a> LossyUnit<'a> {
         if ac.linear.len() < min_linear {
             resize_fallible(&mut ac.linear, min_linear, 0f32)?;
         }
-        let kind = InputKind::of(&p.info).unwrap();
         let settings =
             p.settings
                 .prepare_unit(&self.settings, (bh as u32, bw as u32), p.declared, session)?;
         let mut has_merge = false;
         let mut has_small = false;
-        let mut has_subblock = false;
         ac.roles.clear();
         ac.small_split.clear();
         let mut borrowed_small: &[u8] = &[];
         if let Some((partitions, flags)) = settings.joint_maps() {
-            has_merge = expand_partitions(partitions, bh, bw, skips, &ac.scales, &mut ac.roles)?;
+            has_merge = expand_partitions(partitions, bh, bw, &ac.skip, &mut ac.roles)?;
             if flags.iter().any(|&f| f != 0) {
                 has_small = true;
                 borrowed_small = flags;
             }
         } else if let Some(partitions) = settings.range_partitions() {
-            has_merge = expand_partitions(partitions, bh, bw, skips, &ac.scales, &mut ac.roles)?;
+            has_merge = expand_partitions(partitions, bh, bw, &ac.skip, &mut ac.roles)?;
         } else if !settings.inherits_default() {
             settings.visit(|cy, cx, state| {
                 let (x, y) = (cx as usize * 2, cy as usize * 2);
                 let (cw, ch) = (2.min(bw - x), 2.min(bh - y));
                 let part = state.partition();
                 let plans = state.plane_plans();
-                let codes = state.ac_codes();
-                if ac.scales.is_empty() && codes.iter().any(|&v| v != 0) {
-                    resize_fallible(&mut ac.scales, blocks, 1.0)?;
-                }
                 if part != 0 && !has_merge {
                     has_merge = true;
                     resize_fallible(&mut ac.roles, blocks, 0u8)?;
@@ -797,11 +764,7 @@ impl<'a> LossyUnit<'a> {
                     for xx in 0..cw {
                         let j = yy * 2 + xx;
                         let at = (y + yy) * bw + x + xx;
-                        let bypass = skips && ac.scales.get(at).copied() == Some(0.0);
-                        let code = codes[j];
-                        if code != 0 && !bypass {
-                            ac.scales[at] = f32::from(code) / 64.0;
-                        }
+                        let bypass = skips && ac.skip[at] != 0;
                         if part != 0 {
                             let role = superblock::PARTITIONS[part as usize][j];
                             if role != 0 && bypass {
@@ -810,15 +773,12 @@ impl<'a> LossyUnit<'a> {
                             ac.roles[at] = role;
                         }
                         for color in 0..NCH {
-                            let plan = plans[j * 3 + color];
-                            if plan == 1 {
+                            if plans[j * 3 + color] == 1 {
                                 if !has_small {
                                     has_small = true;
                                     resize_fallible(&mut ac.small_split, blocks, 0u8)?;
                                 }
                                 ac.small_split[at] |= 1 << color;
-                            } else if plan >= 2 {
-                                has_subblock = true;
                             }
                         }
                     }
@@ -827,18 +787,13 @@ impl<'a> LossyUnit<'a> {
             })?;
         }
         if has_merge {
-            superblock::validate(&ac.roles, &ac.scales, bw, skips)?;
+            superblock::validate(&ac.roles, &ac.skip, bw)?;
         }
-        let use_split_fused =
-            split_streams.is_some() && !has_merge && !has_small && !has_subblock && !skips;
+        let use_split_fused = split_streams.is_some() && !has_merge && !has_small && !skips;
         let skip_fill_dc = {
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
             {
-                !use_split_fused
-                    && !has_subblock
-                    && has_merge
-                    && !skips
-                    && !crate::v1::force_scalar()
+                !use_split_fused && has_merge && !skips && !crate::v1::force_scalar()
             }
             #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
             {
@@ -866,7 +821,6 @@ impl<'a> LossyUnit<'a> {
             }
         }
         let direct_rgba8 = rgba8
-            && !has_subblock
             && !skips
             && p.info.channels == Channels::Rgb
             && p.info.sample == SampleType::U8
@@ -877,11 +831,8 @@ impl<'a> LossyUnit<'a> {
             qybr: p.parameters.qybr,
             inv_scale: p.parameters.scale.map(|s| 1.0 / s),
             dq: &p.parameters.dq,
-            layouts: [LossyChannelLayout::default(); 3],
-            layout_steps: &EMPTY_LAYOUT_STEPS,
             xfer16: &p.parameters.xfer16,
-            code0_skips: skips,
-            clear_q: !has_subblock,
+            clear_q: true,
             rgba8: direct_rgba8,
             mode: p.coder,
         };
@@ -916,15 +867,9 @@ impl<'a> LossyUnit<'a> {
         // Direct RGB (or opaque RGBA8) reconstruction writes every pixel and
         // needs no staging copy for ordinary 8x8, superblock merges, and 4x4
         // small transforms.
-        let use_staged =
-            has_subblock || skips || p.info.channels != Channels::Rgb || (rgba8 && !direct_rgba8);
-        if use_staged {
-            if has_subblock {
-                ac.staged.clear();
-                resize_fallible(&mut ac.staged, rgb_bytes, 0)?;
-            } else if ac.staged.len() < rgb_bytes {
-                resize_fallible(&mut ac.staged, rgb_bytes, 0)?;
-            }
+        let use_staged = skips || p.info.channels != Channels::Rgb || (rgba8 && !direct_rgba8);
+        if use_staged && ac.staged.len() < rgb_bytes {
+            resize_fallible(&mut ac.staged, rgb_bytes, 0)?;
         }
         let (rgb, rgb_stride, active_row) = if use_staged {
             (&mut ac.staged[..rgb_bytes], rgb_row, rgb_row)
@@ -933,87 +878,66 @@ impl<'a> LossyUnit<'a> {
         } else {
             (&mut *output, stride, rgb_row)
         };
-        if !has_subblock {
-            let mut rows = Vec::new();
-            rows.try_reserve_exact(height)
-                .map_err(|_| Error::TooLarge)?;
-            rows.extend(
-                rgb.chunks_mut(rgb_stride)
-                    .take(height)
-                    .map(|row| &mut row[..active_row]),
-            );
-            if use_split_fused {
-                let (mag, sgn) = split_streams.unwrap();
-                recon_stripe_split_fused(
-                    &render,
-                    &g,
-                    0,
-                    mag,
-                    sgn,
-                    &ac.dc,
-                    &ac.scales,
-                    &mut rows,
-                    true,
-                    &mut ac.q_chunk,
-                    &ac.eobs,
-                    &ac.wid,
-                    &mut ac.planes,
-                    &mut ac.linear,
-                )?;
-            } else if let Some(tables) = merged_tables {
-                superblock::recon_stripe::<true>(
-                    &render,
-                    tables,
-                    &g,
-                    0,
-                    &ac.scales,
-                    &ac.roles,
-                    &mut rows,
-                    true,
-                    &mut ac.q,
-                    skip_fill_dc.then_some(ac.dc.as_slice()),
-                    &ac.eobs,
-                    &mut ac.planes,
-                    &mut ac.linear,
-                    small,
-                );
-                debug_assert!(ac.q.iter().all(|&v| v == 0));
-                ac.q_dirty = false;
-            } else {
-                recon_stripe_mode::<true>(
-                    &render,
-                    &g,
-                    0,
-                    &ac.scales,
-                    layout::ModeMap::Constant(0),
-                    &mut rows,
-                    true,
-                    &mut ac.q,
-                    &ac.eobs,
-                    &mut ac.planes,
-                    &mut ac.linear,
-                    small,
-                );
-                debug_assert!(ac.q.iter().all(|&v| v == 0));
-                ac.q_dirty = false;
-            }
-        } else {
-            session.adapter_work(self.settings_work() / 2)?;
-            decode_ac_subblocks(
-                p,
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(height)
+            .map_err(|_| Error::TooLarge)?;
+        rows.extend(
+            rgb.chunks_mut(rgb_stride)
+                .take(height)
+                .map(|row| &mut row[..active_row]),
+        );
+        if use_split_fused {
+            let (mag, sgn) = split_streams.unwrap();
+            recon_stripe_split_fused(
                 &render,
-                &settings,
-                &ac.q,
+                &g,
+                0,
+                mag,
+                sgn,
+                &ac.dc,
+                &mut rows,
+                true,
+                &mut ac.q_chunk,
                 &ac.eobs,
-                &ac.scales,
-                &mut ac.planes[..min_planes],
-                &mut ac.linear[..min_linear],
-                rgb,
-                rgb_stride,
-                (width, height, bw, bh, bps),
-                skips,
-                kind,
+                &ac.wid,
+                &mut ac.planes,
+                &mut ac.linear,
             )?;
+        } else if let Some(tables) = merged_tables {
+            superblock::recon_stripe::<true>(
+                &render,
+                tables,
+                &g,
+                0,
+                &ac.skip,
+                &ac.roles,
+                &mut rows,
+                true,
+                &mut ac.q,
+                skip_fill_dc.then_some(ac.dc.as_slice()),
+                &ac.eobs,
+                &mut ac.planes,
+                &mut ac.linear,
+                small,
+            );
+            debug_assert!(ac.q.iter().all(|&v| v == 0));
+            ac.q_dirty = false;
+        } else {
+            recon_stripe::<true>(
+                &render,
+                &g,
+                0,
+                &ac.skip,
+                &mut rows,
+                true,
+                &mut ac.q,
+                &ac.eobs,
+                &mut ac.planes,
+                &mut ac.linear,
+                small,
+            );
+            debug_assert!(ac.q.iter().all(|&v| v == 0));
+            ac.q_dirty = false;
         }
         if !use_staged {
             session.adapter_work(0)?;
@@ -1025,7 +949,7 @@ impl<'a> LossyUnit<'a> {
             let source = input.exact.unwrap();
             for by in 0..bh {
                 for bx in 0..bw {
-                    if ac.scales[by * bw + bx] != 0.0 {
+                    if ac.skip[by * bw + bx] == 0 {
                         continue;
                     }
                     let sy = exact_at * 8;
@@ -1065,13 +989,13 @@ impl<'a> LossyUnit<'a> {
                 );
             }
         }
-        if matches!(p.control, 3 | 4) && ac.scales.contains(&0.0) {
+        if p.control == 2 && ac.skip.contains(&1) {
             let source = input.reference.unwrap();
             let bpp = p.info.channels.count() * bps;
             for by in 0..bh {
                 session.adapter_work(0)?;
                 for bx in 0..bw {
-                    if ac.scales[by * bw + bx] != 0.0 {
+                    if ac.skip[by * bw + bx] == 0 {
                         continue;
                     }
                     let bytes = (8.min(width - bx * 8)) * bpp;
@@ -1088,15 +1012,12 @@ impl<'a> LossyUnit<'a> {
     }
 }
 
-const EMPTY_LAYOUT_STEPS: [[[f32; 64]; 2]; 3] = [[[0f32; 64]; 2]; 3];
-
 #[inline]
 fn expand_partitions(
     partitions: &[u8],
     bh: usize,
     bw: usize,
-    skips: bool,
-    scales: &[f32],
+    skip: &[u8],
     roles: &mut Vec<u8>,
 ) -> Result<bool, Error> {
     if !partitions.iter().any(|&part| part != 0) {
@@ -1120,7 +1041,7 @@ fn expand_partitions(
                 let role = pat[yy * 2 + xx];
                 if role != 0 {
                     let at = (y + yy) * bw + x + xx;
-                    if skips && scales.get(at).copied() == Some(0.0) {
+                    if !skip.is_empty() && skip[at] != 0 {
                         return Err(Error::Corrupt("V4 merge with bypassed parent"));
                     }
                     roles[at] = role;
@@ -1129,184 +1050,4 @@ fn expand_partitions(
         }
     }
     Ok(true)
-}
-
-#[cold]
-#[inline(never)]
-#[allow(clippy::too_many_arguments)]
-fn decode_ac_subblocks<C: Fn() -> bool + Sync>(
-    p: &LossySetup,
-    render: &Reconstruction<'_>,
-    settings: &crate::v4::PreparedUnit<'_, '_, C>,
-    q: &[i32],
-    eobs: &[u8],
-    scales: &[f32],
-    planes: &mut [f32],
-    linear: &mut [f32],
-    rgb: &mut [u8],
-    rgb_stride: usize,
-    (width, height, bw, bh, bps): (usize, usize, usize, usize, usize),
-    skips: bool,
-    kind: InputKind,
-) -> Result<(), Error> {
-    settings.visit(|cy, cx, state| {
-        let (x, y) = (cx as usize * 2, cy as usize * 2);
-        let (cw, ch) = (2.min(bw - x), 2.min(bh - y));
-        let mut cell_q = [0i32; 4 * NCH * 64 + 64];
-        let mut cell_eobs = [0u8; 4 * NCH];
-        let mut cell_scales = [1f32; 4];
-        let mut roles = [0u8; 4];
-        let codes = state.ac_codes();
-        let plans = state.plane_plans();
-        for yy in 0..ch {
-            for xx in 0..cw {
-                let j = yy * 2 + xx;
-                let dst = yy * cw + xx;
-                let src = (y + yy) * bw + x + xx;
-                cell_q[dst * NCH * 64..][..NCH * 64]
-                    .copy_from_slice(&q[src * NCH * 64..][..NCH * 64]);
-                cell_eobs[dst * NCH..][..NCH].copy_from_slice(&eobs[src * NCH..][..NCH]);
-                let base = scales.get(src).copied().unwrap_or(1.0);
-                let bypass = skips && base == 0.0;
-                cell_scales[dst] = if bypass || codes[j] == 0 {
-                    base
-                } else {
-                    f32::from(codes[j]) / 64.0
-                };
-                roles[dst] = superblock::PARTITIONS[state.partition() as usize][j];
-                if roles[dst] != 0 && bypass {
-                    return Err(Error::Corrupt("V4 merge with bypassed parent"));
-                }
-            }
-        }
-        if state.partition() != 0 {
-            superblock::validate(&roles[..cw * ch], &cell_scales[..cw * ch], cw, skips)?;
-        }
-        planes.fill(0.0);
-        let ps = 32;
-        let band = NCH * 8 * ps;
-        let mut visited = 0u8;
-        for yy in 0..ch {
-            for xx in 0..cw {
-                let j = yy * 2 + xx;
-                let b = yy * cw + xx;
-                if visited & (1 << j) != 0 {
-                    continue;
-                }
-                if let Some(shape) = superblock::Shape::from_role(roles[b]) {
-                    let tables = p
-                        .parameters
-                        .merged
-                        .as_deref()
-                        .ok_or(Error::Corrupt("V4 merge tables missing"))?;
-                    let (top, bot) = planes.split_at_mut(band);
-                    let mut dst = if yy == 0 {
-                        superblock::kernel::Bands {
-                            top,
-                            bot,
-                            stride: ps,
-                            off: xx * 8,
-                        }
-                    } else {
-                        superblock::kernel::Bands {
-                            top: bot,
-                            bot: &mut [],
-                            stride: ps,
-                            off: xx * 8,
-                        }
-                    };
-                    superblock::recon_merged(
-                        tables,
-                        p.coder,
-                        shape,
-                        &mut cell_q,
-                        &cell_eobs,
-                        (yy, xx, cw),
-                        cell_scales[b],
-                        &mut dst,
-                        true,
-                    );
-                    for dy in 0..shape.ph() {
-                        for dx in 0..shape.pw() {
-                            visited |= 1 << ((yy + dy) * 2 + xx + dx);
-                        }
-                    }
-                    continue;
-                }
-                if skips && cell_scales[b] == 0.0 {
-                    continue;
-                }
-                for color in 0..NCH {
-                    let spectrum = &cell_q[(b * NCH + color) * 64..][..64];
-                    let plan = plans[j * 3 + color];
-                    let pixels = inverse_plane(p, color, plan, spectrum, cell_scales[b])?;
-                    for py in 0..8 {
-                        planes[yy * band + (color * 8 + py) * ps + xx * 8..][..8]
-                            .copy_from_slice(&pixels[py * 8..][..8]);
-                    }
-                }
-            }
-        }
-        let n = (cw * 8).min(width - x * 8);
-        let rows = (ch * 8).min(height - y * 8);
-        for py in 0..rows {
-            let band = py / 8 * band;
-            let sy = py % 8;
-            let pl = |c: usize| &planes[band + (c * 8 + sy) * ps..];
-            let start = (y * 8 + py) * rgb_stride + x * 8 * 3 * bps;
-            color_chunk_row(
-                render,
-                kind,
-                kind == InputKind::U16,
-                p.parameters.xfer16.as_ref(),
-                true,
-                pl(0),
-                pl(1),
-                pl(2),
-                linear,
-                &mut rgb[start..][..n * 3 * bps],
-                n,
-            );
-        }
-        Ok(())
-    })
-}
-
-fn inverse_plane(
-    p: &LossySetup,
-    color: usize,
-    plan: u8,
-    q: &[i32],
-    aq: f32,
-) -> Result<[f32; 64], Error> {
-    let mut pixels = [0f32; 64];
-    if plan == 1 {
-        let small = p
-            .parameters
-            .small
-            .as_deref()
-            .ok_or(Error::Corrupt("V4 small tables missing"))?;
-        let dq = aq_dequant(&small[color], Some(aq));
-        for i in 0..64 {
-            pixels[i] = q[i] as f32 * dq[i];
-        }
-        small::inverse_ref(&mut pixels);
-    } else if plan == 0 {
-        let dq = aq_dequant(&p.parameters.dq[color], Some(aq));
-        for i in 0..64 {
-            pixels[i] = q[i] as f32 * dq[i];
-        }
-        dct::idct8x8(&mut pixels);
-    } else {
-        let layout = subblock::Layout::from_byte(plan - 2)?;
-        if (layout.samples()..64).any(|k| q[ZIGZAG[k] as usize] != 0) {
-            return Err(Error::Corrupt("nonzero unused V4 sampled coefficient"));
-        }
-        let steps = layout.steps(&p.parameters.steps[color]);
-        for i in 0..64 {
-            pixels[i] = q[i] as f32 * (steps[i] * if i == 0 { 1.0 } else { aq });
-        }
-        pixels = layout.inverse(&pixels);
-    }
-    Ok(pixels)
 }

@@ -46,25 +46,20 @@ pub(crate) enum Verify {
 impl Verify {}
 
 /// The header record (extension 2), as parsed; checked only when verifying.
-/// `[k]` announces XXH3-64 pieces (files written before 2026-10-25);
-/// `[k, algo]` names the algorithm by its id (SPEC 1.4.2): a table whose id
-/// differs from the record's is corrupt, and an id this build does not know
-/// means the table is skipped. `[k]` (`None`) binds XXH3-64 among the
-/// algorithms this build knows and leaves an unknown one to be skipped.
+/// `[k, algo]` names the piece size `2^k` and the algorithm by its id
+/// (SPEC 1.4.2): a table whose id differs from the record's is corrupt, and an
+/// id this build does not know means the table is skipped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Announced {
-    Pieces(u8, Option<u8>),
+    Pieces(u8, u8),
     Malformed,
 }
 
 impl Announced {
-    /// `version` is the header's: the one-byte form was written only under
-    /// header version 2.
-    pub(crate) fn parse(rec: &[u8], version: u8) -> Announced {
-        let _ = version;
+    pub(crate) fn parse(rec: &[u8]) -> Announced {
         match rec {
             [k, algo] if (MIN_PIECE_LOG2..=MAX_PIECE_LOG2).contains(k) => {
-                Announced::Pieces(*k, Some(*algo))
+                Announced::Pieces(*k, *algo)
             }
             _ => Announced::Malformed,
         }
@@ -77,19 +72,16 @@ impl Announced {
         }
     }
 
-    /// The announced algorithm (`None`: unknown to this build, or malformed);
-    /// a legacy `[k]` record announces XXH3-64.
+    /// The announced algorithm (`None`: unknown to this build, or malformed).
     pub(crate) fn algorithm(self) -> Option<HashAlgorithm> {
         match self {
-            Announced::Pieces(_, Some(algo)) => HashAlgorithm::from_wire(algo),
-            Announced::Pieces(_, None) => Some(HashAlgorithm::Xxh3_64),
+            Announced::Pieces(_, algo) => HashAlgorithm::from_wire(algo),
             Announced::Malformed => None,
         }
     }
 
-    /// The announced algorithm id, known to this build or not (`None` for a
-    /// legacy `[k]` record).
-    pub(crate) fn algorithm_id(self) -> Result<Option<u8>, Error> {
+    /// The announced algorithm id, known to this build or not.
+    pub(crate) fn algorithm_id(self) -> Result<u8, Error> {
         match self {
             Announced::Pieces(_, algo) => Ok(algo),
             Announced::Malformed => Err(Error::Corrupt("bad file checksum header record")),
@@ -99,17 +91,12 @@ impl Announced {
 
 /// The table's algorithm id (its first payload byte) against the header
 /// record's: a record that names an id must be matched whether or not this
-/// build knows the algorithm; a legacy `[k]` record admits XXH3-64 or an
-/// algorithm this build does not know (which is then skipped).
-pub(crate) fn same_algorithm(announced: Option<u8>, payload: &[u8]) -> Result<(), Error> {
+/// build knows the algorithm.
+pub(crate) fn same_algorithm(announced: u8, payload: &[u8]) -> Result<(), Error> {
     let Some(&id) = payload.first() else {
         return Err(Error::Corrupt("empty cSUM chunk"));
     };
-    let agrees = match announced {
-        Some(a) => a == id,
-        None => HashAlgorithm::from_wire(id).is_none_or(|a| a == HashAlgorithm::Xxh3_64),
-    };
-    if agrees {
+    if announced == id {
         Ok(())
     } else {
         Err(Error::Corrupt("cSUM algorithm differs from the header"))
@@ -232,7 +219,7 @@ pub(crate) struct Fetched {
     log2: u8,
     /// The header record's algorithm id, and the algorithm when this build
     /// knows it, used until the table arrives.
-    algo_id: Option<u8>,
+    algo_id: u8,
     algo: Option<HashAlgorithm>,
     covered_len: u64,
     table: Option<OwnedTable>,
@@ -247,11 +234,11 @@ impl Fetched {
         at: u64,
         len: u64,
         log2: u8,
-        algo_id: Option<u8>,
+        algo_id: u8,
         file_len: u64,
     ) -> Result<Fetched, Error> {
         check_chunk_len(len, file_len)?;
-        let algo = algo_id.map_or(Some(HashAlgorithm::Xxh3_64), HashAlgorithm::from_wire);
+        let algo = HashAlgorithm::from_wire(algo_id);
         let covered_len = file_len - len;
         let words = usize::try_from(covered_len.div_ceil(1 << log2).div_ceil(64))
             .map_err(|_| Error::TooLarge)?;
@@ -606,7 +593,7 @@ pub(crate) fn explain_fetched(
     at: u64,
     len: u64,
     log2: Result<u8, Error>,
-    algo: Result<Option<u8>, Error>,
+    algo: Result<u8, Error>,
     file_len: u64,
     to: u64,
     chunk: impl FnOnce() -> Result<Vec<u8>, Error>,
@@ -748,73 +735,24 @@ pub(crate) fn refinish(file: Vec<u8>) -> Result<Vec<u8>, Error> {
     seal(file, algo)
 }
 
-/// Passes [`seal`] may take: the locator settles in two or three.
-const SEAL_PASSES: usize = 8;
-
-/// `file` (a complete file without a `cSUM` chunk) with its DATA locator
-/// (SPEC 1.0) written as if a `cSUM` chunk of `len` bytes sat just before
-/// `DATA` (`len` 0: no chunk). Writers settle the locator with this, since
-/// the chunk's length depends on the covered length, which includes the
-/// locator.
-pub(crate) fn locate_with_chunk(file: Vec<u8>, len: usize) -> Result<Vec<u8>, Error> {
-    use crate::container::{data_at, locate};
-    if len == 0 {
-        return locate(file);
-    }
-    // A placeholder chunk of exactly `len` bytes: tag, length, zeros.
-    let payload = (1..=10)
-        .filter_map(|v| len.checked_sub(4 + v))
-        .find(|&p| 4 + crate::varint_len(p as u64 + 1) + p == len)
-        .ok_or(Error::InvalidInput("cSUM chunk length"))?;
-    let mut placeholder = Vec::with_capacity(len);
-    placeholder.extend_from_slice(&CSUM);
-    crate::put_varint(&mut placeholder, payload as u64 + 1);
-    placeholder.resize(len, 0);
-    let data = data_at(&file)?;
-    let mut placed = file;
-    placed.splice(data..data, placeholder);
-    let mut out = locate(placed)?;
-    let d = data_at(&out)?;
-    out.drain(d - len..d);
-    Ok(out)
-}
-
 /// Sets the checksum record's piece size for `file` (which has the record
-/// and no `cSUM` chunk) and inserts the chunk before `DATA`. A DATA locator
-/// (SPEC 1.0) names every chunk before `DATA`, the `cSUM` chunk too, and is
-/// itself covered; the chunk's length depends on the covered length, so the
-/// locator is rewritten with a chunk of that length in place until the
-/// covered length stops changing. The piece size is chosen once, from the
-/// file as given (readers take it from the record): with it fixed the
-/// chunk's length only grows with the covered length, and so does the
-/// locator. Chosen again on every pass, a covered length on a piece-size
-/// boundary flipped between two piece counts forever. Without a locator
-/// the first pass is the result.
+/// and no `cSUM` chunk) and inserts the chunk before `DATA`.
 fn seal(mut file: Vec<u8>, algo: HashAlgorithm) -> Result<Vec<u8>, Error> {
     use crate::container::data_at;
     use crate::parse::header::read_header_sized;
     let width = writer_width(algo);
     let k = piece_log2_for(file.len() as u64);
-    for _ in 0..SEAL_PASSES {
-        let at = read_header_sized(&mut ByteReader::new(&file))?
-            .checksum
-            .map(|c| c.at)
-            .ok_or(Error::InvalidInput("file has no checksum record"))?;
-        file[at] = k;
-        let clen = chunk_len(file.len() as u64, k, width);
-        let next = locate_with_chunk(file.clone(), clen)?;
-        if next == file {
-            let data = data_at(&file)?;
-            let chunk = chunk_bytes(&file[..data], &file[data..], k, algo, width);
-            debug_assert_eq!(chunk.len(), clen);
-            file.splice(data..data, chunk);
-            return Ok(file);
-        }
-        file = next;
-    }
-    Err(Error::InvalidInput(
-        "file checksum: DATA locator did not settle",
-    ))
+    let at = read_header_sized(&mut ByteReader::new(&file))?
+        .checksum
+        .map(|c| c.at)
+        .ok_or(Error::InvalidInput("file has no checksum record"))?;
+    file[at] = k;
+    let clen = chunk_len(file.len() as u64, k, width);
+    let data = data_at(&file)?;
+    let chunk = chunk_bytes(&file[..data], &file[data..], k, algo, width);
+    debug_assert_eq!(chunk.len(), clen);
+    file.splice(data..data, chunk);
+    Ok(file)
 }
 
 #[cfg(all(test, feature = "encode"))]
@@ -843,13 +781,8 @@ mod tests {
             let file_len = 64 + next(12 * piece);
             let len = 1 + next(40.min(file_len / 2));
             let at = next(file_len - len + 1);
-            let Ok(mut f) = Fetched::new(
-                at,
-                len,
-                log2,
-                Some(HashAlgorithm::Xxh3_128.wire()),
-                file_len,
-            ) else {
+            let Ok(mut f) = Fetched::new(at, len, log2, HashAlgorithm::Xxh3_128.wire(), file_len)
+            else {
                 continue;
             };
             let covered_len = file_len - len;
@@ -917,14 +850,7 @@ mod tests {
         // length, the case that underflowed.
         let (at, len) = (50, 120);
         let file_len = at + len + 12 * piece;
-        let f = Fetched::new(
-            at,
-            len,
-            log2,
-            Some(HashAlgorithm::Xxh3_128.wire()),
-            file_len,
-        )
-        .unwrap();
+        let f = Fetched::new(at, len, log2, HashAlgorithm::Xxh3_128.wire(), file_len).unwrap();
         // Independent mapping: before the chunk, inside it, after it.
         for (pos, want) in [
             (0, 0),

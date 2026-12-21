@@ -141,18 +141,13 @@ fn palette_and_narrow_mapped_f32_rows_match_slice() {
 }
 
 #[test]
-fn lossy_entropy_nested_dc_alpha_aq_and_nondefault_layouts() {
+fn lossy_entropy_nested_dc_alpha_and_small_transforms() {
     for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
         let info = ImageInfo::new(25, 27, Channels::Rgba, SampleType::U8);
         let mut cfg = imij::ImiEncoderConfig::lossy(55.0);
         cfg = cfg.with_column_groups(Some(8));
         cfg = cfg.tune_lossy(|t| {
             t.set_stripe_block_rows(2);
-        });
-        cfg = cfg.tune_lossy(|t| {
-            t.set_aq_gamma(0.5);
-        });
-        cfg = cfg.tune_lossy(|t| {
             t.set_entropy(entropy);
         });
         let file = cfg
@@ -173,17 +168,10 @@ fn lossy_entropy_nested_dc_alpha_aq_and_nondefault_layouts() {
         assert!(usage.units > 8); // outer units plus nested DC and alpha
     }
     let info = ImageInfo::new(25, 19, Channels::GrayAlpha, SampleType::U16);
-    let mut cfg = imij::ImiEncoderConfig::lossy(55.0);
+    let mut cfg = imij::ImiEncoderConfig::lossy(55.0).with_decode_speed(imij::DecodeSpeed::Compact);
     cfg = cfg.with_column_groups(Some(8));
     cfg = cfg.tune_lossy(|t| {
-        t.set_channel_layouts([
-            imij::LossyChannelLayout::default(),
-            imij::LossyChannelLayout::new(
-                imij::LossyTransform::Dct4,
-                imij::ChannelSampling::HalfBoth,
-            ),
-            imij::LossyChannelLayout::new(imij::LossyTransform::Dct2, imij::ChannelSampling::Full),
-        ]);
+        t.set_small_transforms(true);
     });
     let file = cfg
         .encode_samples(
@@ -270,9 +258,6 @@ fn nested_streaming_capacity_rejects_before_callbacks() {
     cfg = cfg.with_column_groups(Some(8));
     cfg = cfg.tune_lossy(|t| {
         t.set_stripe_block_rows(3);
-    });
-    cfg = cfg.tune_lossy(|t| {
-        t.set_aq_gamma(0.5);
     });
     let file = cfg
         .encode_samples(
@@ -501,9 +486,6 @@ fn cancellation_inside_nested_alpha_and_group_rows_suppresses_callback() {
     let info = ImageInfo::new(65, 19, Channels::Rgba, SampleType::U16);
     let mut cfg = imij::ImiEncoderConfig::lossy(55.0);
     cfg = cfg.with_column_groups(Some(8));
-    cfg = cfg.tune_lossy(|t| {
-        t.set_aq_gamma(0.5);
-    });
     let file = cfg
         .encode_samples(
             imij::ImageRef::new(&pixels(&info), info.row_bytes(), &info),

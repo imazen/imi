@@ -101,17 +101,17 @@ fn decide(
 ) -> Result<(), crate::Error> {
     let bw = sc.bw;
     let b_of = |py: usize, px: usize| (g.r + py) * bw + g.bx + px;
-    // Parents that may merge or split: not kept or exact (code 0 here),
+    // Parents that may merge or split: not kept or exact (bypass == 1),
     // not an all-white / all-black block (their DCs round toward the
     // clamp).
-    let code = |b: usize| sc.aq.get(b).copied().unwrap_or(64);
+    let bypassed = |b: usize| sc.bypass.get(b) == Some(&1);
     let mut ok = [[false; 2]; 2];
     for py in 0..g.rows {
         for px in 0..g.cols {
             let extreme = ext[py]
                 .get(g.bx + px)
                 .is_some_and(|&(white, black)| white == u64::MAX || black);
-            ok[py][px] = code(b_of(py, px)) != 0 && !extreme;
+            ok[py][px] = !bypassed(b_of(py, px)) && !extreme;
         }
     }
     let all_ok = (0..g.rows).all(|py| (0..g.cols).all(|px| ok[py][px]));
@@ -130,11 +130,10 @@ fn decide(
                 if !ok[py][px] {
                     continue;
                 }
-                let aq = code(b_of(py, px)) as f32 / 64.0;
                 for ch in 0..NCH {
                     let c = &coefs[py][(ch * bw + g.bx + px) * 64..][..64];
                     let ac_energy: f32 = c[1..].iter().map(|&v| v * v).sum();
-                    let thr = enc.min4[ch] * aq * (1.0 - round.abs());
+                    let thr = enc.min4[ch] * (1.0 - round.abs());
                     cand[py][px] |= ((ac_energy >= thr * thr) as u8) << ch;
                 }
             }
@@ -163,8 +162,7 @@ fn decide(
                 let c = &coefs[py][(ch * bw + g.bx + px) * 64..][..64];
                 let e: f64 = c[1..].iter().map(|&v| (v as f64) * (v as f64)).sum();
                 sum += e;
-                let aq = code(b_of(py, px)) as f32 / 64.0;
-                let d = enc.steps8[ch][1] * aq;
+                let d = enc.steps8[ch][1];
                 let ms = (e / 63.0) as f32 / (d * d);
                 wt[ch][py][px] = FLAT_A0 / (FLAT_A0 + ms);
             }
@@ -352,7 +350,6 @@ fn solo_parent(
 ) -> Solo {
     let bw = sc.bw;
     let b = (g.r + py) * bw + g.bx + px;
-    let aq = sc.aq.get(b).copied().unwrap_or(64) as f32 / 64.0;
     let r0 = prev_refs(sc, b);
     // Per plane, 8x8 and 4x4: the units, their nonzero masks, the
     // distortion term and the split choice's extra term (the distortion
@@ -370,10 +367,10 @@ fn solo_parent(
             .unwrap();
         let st = &enc.steps8[ch];
         let (d, en) = incant!(
-            terms_impl(c, q8[ch], (&enc.inv8[ch], st), aq),
+            terms_impl(c, q8[ch], (&enc.inv8[ch], st)),
             [v3, neon, wasm128, scalar]
         );
-        let ring = RING * ring_unit(st[1] * aq, wt[ch][py][px], en);
+        let ring = RING * ring_unit(st[1], wt[ch][py][px], en);
         (d8[ch], x8[ch]) = (w[ch] * (d + ring), w[ch] * kx * (d + ring));
         if small.is_some_and(|(_, cand)| cand >> ch & 1 != 0) {
             let mut pix = [0.0f32; 64];
@@ -382,25 +379,20 @@ fn solo_parent(
             }
             let cf = (opts.forward)(&pix);
             let (d, en) = incant!(
-                cand4_impl(
-                    &cf,
-                    (&enc.inv4[ch], &enc.steps4[ch]),
-                    (aq, round),
-                    &mut q4[ch]
-                ),
+                cand4_impl(&cf, (&enc.inv4[ch], &enc.steps4[ch]), round, &mut q4[ch]),
                 [v3, neon, wasm128, scalar]
             );
             // The DC is the parent's: pass 1's value (the DC image does not
             // depend on the split).
             q4[ch][0] = q8[ch][0];
             m4[ch] = nonzero(&q4[ch]);
-            let ring = RING * ring_unit(st[1] * aq, wt[ch][py][px], en);
+            let ring = RING * ring_unit(st[1], wt[ch][py][px], en);
             (d4[ch], x4[ch]) = (w[ch] * (d + ring), w[ch] * kx * (d + ring));
             if opts.edge > 0.0 {
-                let first = (st[1] * aq) as f64;
+                let first = st[1] as f64;
                 let k = w[ch] * (opts.kappa * opts.edge) as f64 / (first * first);
-                x8[ch] += k * inner_edge(&pix, &recon(q8[ch], &enc.dq8[ch], aq, false));
-                x4[ch] += k * inner_edge(&pix, &recon(&q4[ch], &enc.dq4[ch], aq, true));
+                x8[ch] += k * inner_edge(&pix, &recon(q8[ch], &enc.dq8[ch], false));
+                x4[ch] += k * inner_edge(&pix, &recon(&q4[ch], &enc.dq4[ch], true));
             }
         }
     }
@@ -543,17 +535,9 @@ fn merged(
 ) {
     let bw = sc.bw;
     let b_of = |py: usize, px: usize| (g.r + py0 + py) * bw + g.bx + px0 + px;
-    // AQ: the finest code among the parents.
-    let aqc = (0..s.ph())
-        .flat_map(|py| (0..s.pw()).map(move |px| (py, px)))
-        .map(|(py, px)| sc.aq.get(b_of(py, px)).copied().unwrap_or(64))
-        .min()
-        .unwrap();
-    let aq = aqc as f32 / 64.0;
     // Every unit slot but the DCs is written below; the DCs after it.
     out.shape = s;
     out.j = 0.0;
-    out.aq = aqc;
     let mut qs = [0i32; 256];
     for ch in 0..NCH {
         let c = sp[ch].get(s, py0, px0);
@@ -565,7 +549,7 @@ fn merged(
                 (s.h(), s.w() / 8),
                 c,
                 tabs,
-                (aq, round),
+                round,
                 &mut qs,
                 &mut spec_err[ch]
             ),
@@ -592,7 +576,6 @@ fn merged(
         enc,
         s,
         (py0, px0),
-        aq,
         w,
         wt,
         coder,

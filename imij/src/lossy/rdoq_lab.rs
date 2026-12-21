@@ -466,7 +466,6 @@ fn optimize_impl<const CLASSIC: bool, const STEER: bool, const NEIGHBOR: bool>(
                         sc.bw,
                         ch,
                         &inv,
-                        &[],
                         cfg.round.clamp(0.0, 0.5),
                         &mut q,
                         &mut nz,
@@ -562,7 +561,7 @@ mod tests {
             bw,
             q: vec![0; bw * 4 * NCH * 64],
             nz: vec![0; bw * 4 * NCH],
-            aq: Vec::new(),
+            bypass: Vec::new(),
             modes: Vec::new(),
             splits: Vec::new(),
         };
@@ -598,9 +597,8 @@ mod tests {
             bw,
             q: vec![0; bw * nby * NCH * 64],
             nz: vec![0; bw * nby * NCH],
-            aq: vec![],
+            bypass: vec![],
             modes: vec![],
-
             splits: Vec::new(),
         };
         for bc in 0..bw * nby * NCH {

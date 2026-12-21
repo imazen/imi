@@ -220,7 +220,7 @@ pub fn add_scoped_checks<C: Fn() -> bool + Sync>(
                     let role = u8::try_from(body.varint()?)
                         .map_err(|_| Error::Corrupt("V4 model role"))?;
                     let id = body.varint()?;
-                    (EntryKind::model_lifetime(body.varint()?)?, role, id)
+                    (EntryKind::Model, role, id)
                 } else {
                     let role = match object.kind {
                         crate::registry::UNIT_STRIPE | crate::registry::UNIT_DC => 0,
@@ -292,7 +292,6 @@ pub fn add_scoped_checks<C: Fn() -> bool + Sync>(
         }
     }
     super::emit::extend_chunk(&mut output, b"uIDX", &converted.index, max_encoded_bytes)?;
-    output = crate::container::locate(output)?;
     if summed {
         output = crate::checksum::refinish(output)?;
     }

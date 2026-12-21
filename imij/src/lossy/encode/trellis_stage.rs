@@ -12,8 +12,8 @@ use crate::lossy::prof;
 use crate::lossy::rdoq_lab;
 use crate::lossy::{
     Coded, Geom, LossyColor, LossyConfig, LossyEntropy, RowPlanes, SMALL_IMAGE, StripeCoefs,
-    encode_ans_stripes, encode_huffman_stripes, exact_aq_to_selector, exact_aq_to_wire,
-    huf_max_ratio, predicted_huf_ratio, side_stats, side_stats_lanes, split_units, trellis,
+    encode_ans_stripes, encode_huffman_stripes, huf_max_ratio, predicted_huf_ratio, side_stats,
+    side_stats_lanes, split_units, trellis,
 };
 use crate::{Error, ImageInfo};
 
@@ -119,7 +119,6 @@ pub(super) fn run_trellis_and_rdoq(
     ng: usize,
     color: LossyColor,
     steps: &[[f32; 64]; 3],
-    has_exact: bool,
     resolved: &ResolvedTrellis,
     trellis_aq: &[f32],
     open_lambda_map: &[f32],
@@ -166,14 +165,7 @@ pub(super) fn run_trellis_and_rdoq(
 
     // The AC trellis re-decides the AC coefficients from each stripe's
     // recomputed transform.
-    // Exact masks use 0 = lossy, 1 = exact; trellis block codes use
-    // 64 = ordinary quantization, 0 = keep. Translate only for the search,
-    // then restore the wire codes used by the already encoded DC image.
-    let mut stripes = stripes;
-    if resolved.trellis.is_some() && has_exact {
-        exact_aq_to_selector(&mut stripes);
-    }
-    let mut stripes = match &resolved.trellis {
+    let stripes = match &resolved.trellis {
         Some(t) => trellis::optimize(
             stripes,
             rows.expect("the coefficient path runs no pixel stages"),
@@ -197,35 +189,23 @@ pub(super) fn run_trellis_and_rdoq(
     // Small tier images' split-Huffman candidate: the split-Huffman rate
     // model's trellis of the pass-1 coefficients.
     let pass1 = match (pass1, &resolved.trellis) {
-        (Some(mut p), Some(t)) if trellis::huf_rate(cfg) => {
-            if has_exact {
-                exact_aq_to_selector(&mut p);
-            }
-            let mut p = trellis::optimize(
-                p,
-                rows.expect("the coefficient path runs no pixel stages"),
-                pw,
-                g.bw,
-                gcols / 8,
-                steps,
-                cfg,
-                effort,
-                t,
-                trellis_aq,
-                open_lambda_map,
-                true,
-                pulse,
-            )?;
-            if has_exact {
-                exact_aq_to_wire(&mut p);
-            }
-            Some(p)
-        }
+        (Some(p), Some(t)) if trellis::huf_rate(cfg) => Some(trellis::optimize(
+            p,
+            rows.expect("the coefficient path runs no pixel stages"),
+            pw,
+            g.bw,
+            gcols / 8,
+            steps,
+            cfg,
+            effort,
+            t,
+            trellis_aq,
+            open_lambda_map,
+            true,
+            pulse,
+        )?),
         (p, _) => p,
     };
-    if resolved.trellis.is_some() && has_exact {
-        exact_aq_to_wire(&mut stripes);
-    }
     // Lab counters of the coded coefficients (`lab::lossy_side_stats`).
     #[cfg(all(feature = "lab", feature = "std"))]
     if resolved.trellis.is_some() {

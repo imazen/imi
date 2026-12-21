@@ -6,8 +6,8 @@ use alloc::vec::Vec;
 use how_far::{ProgressExt, Pulse, Report};
 
 use super::{
-    Group, LossyConfig, LossyEntropy, NCH, StripeCoefs, coef, huf, local_ans, model_candidates,
-    rawbits, table_k_mode,
+    Group, LossyConfig, LossyEntropy, NCH, StripeCoefs, coef, huf, model_candidates, rawbits,
+    table_k_mode,
 };
 #[cfg(all(feature = "lab", feature = "std"))]
 use super::{block_lab, prof};
@@ -188,7 +188,7 @@ pub(in crate::lossy) fn split_units(sc: StripeCoefs, gb: usize) -> Vec<StripeCoe
         .map(|bx0| {
             let gbw = gb.min(bw - bx0);
             let n = sc.nby * gbw;
-            let (mut q, mut nz, mut aq) = (
+            let (mut q, mut nz, mut bypass) = (
                 Vec::with_capacity(n * NCH * 64),
                 Vec::with_capacity(n * NCH),
                 Vec::new(),
@@ -205,8 +205,8 @@ pub(in crate::lossy) fn split_units(sc: StripeCoefs, gb: usize) -> Vec<StripeCoe
                 if !sc.splits.is_empty() {
                     splits.extend_from_slice(&sc.splits[b0..b0 + gbw]);
                 }
-                if !sc.aq.is_empty() {
-                    aq.extend_from_slice(&sc.aq[b0..b0 + gbw]);
+                if !sc.bypass.is_empty() {
+                    bypass.extend_from_slice(&sc.bypass[b0..b0 + gbw]);
                 }
             }
             StripeCoefs {
@@ -215,7 +215,7 @@ pub(in crate::lossy) fn split_units(sc: StripeCoefs, gb: usize) -> Vec<StripeCoe
                 bw: gbw,
                 q,
                 nz,
-                aq,
+                bypass,
                 modes,
                 splits,
             }
@@ -652,9 +652,6 @@ pub(in crate::lossy) fn encode_ans_stripes(
                 stripe_symbols(sc, sc.bw, &mut lanes);
                 let mut out = Vec::new();
                 encode_lanes_tables(&encoder, &lanes, sc.bw.min(NL), &mut out);
-                if cfg.local_ans_contexts {
-                    out = local_ans::encode(&lanes, sc.bw.min(NL), cfg, effort, &out)?;
-                }
                 let tokens = if want {
                     lanes.iter().map(|l| l.len() as u64).sum()
                 } else {

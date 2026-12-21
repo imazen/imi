@@ -393,57 +393,6 @@ impl BoundedLossySession {
         })
     }
 
-    /// Experimental AQ-controlled byte budgets (`lab`, proposed for review).
-    ///
-    /// Extends the one-pass profile with AC scales64/80/96/128/160/192/224/255
-    /// over64. Each source band is read once and staged before publication;
-    /// the first tested scale fitting the byte limits is selected. DC steps,
-    /// exact alpha and entropy models remain fixed by the frame head.
-    ///
-    /// `max_output_bytes` counts the entire native file, including headers,
-    /// tables, checksums and trailing index. `max_band_record_bytes` counts
-    /// all framed DC/alpha/AC records of each source band. A conservative tail
-    /// reservation can refuse a budget even if another encoder could fit.
-    /// Exhaustion returns `TooLarge`; discard partial/provisional output.
-    /// This does not pad a constant-rate stream or guarantee real-time work.
-    ///
-    /// Supports U8/U16 Gray/GrayAlpha/RGB/RGBA under the one-pass restrictions.
-    /// Additional trial working storage is admitted before metadata cloning.
-    #[cfg(feature = "lab")]
-    pub fn one_pass_budgeted(
-        info: ImageInfo,
-        metadata: &Metadata,
-        cfg: &ImiEncoderConfig,
-        max_index_bytes: u64,
-        max_working_bytes: u64,
-        max_output_bytes: u64,
-        max_band_record_bytes: u64,
-    ) -> Result<Self, StreamEncodeError> {
-        let lossy = lossy_of(cfg)?;
-        let limits = crate::lossy::bounded::one_pass::rate::Limits {
-            frame_bytes: max_output_bytes,
-            band_record_bytes: max_band_record_bytes,
-        };
-        crate::lossy::bounded::one_pass::rate::admit(
-            &info,
-            metadata,
-            &lossy,
-            max_index_bytes,
-            max_working_bytes,
-            limits,
-        )?;
-        Ok(Self {
-            inner: crate::lossy::bounded::Session::budgeted(
-                info,
-                metadata.clone(),
-                lossy,
-                max_index_bytes,
-                max_working_bytes,
-                limits,
-            )?,
-        })
-    }
-
     pub(crate) fn pending_rows(&mut self) -> Option<BoundedLossyStep<'_>> {
         let (pass, y0, rows) = self.inner.pending_rows()?;
         Some(BoundedLossyStep::Rows {

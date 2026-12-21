@@ -27,7 +27,7 @@ forward publication and integrity rules. A profile adds no wire field.
 | Profile | Admitted coding |
 |---|---|
 | `narrow-still` | U8 and U16 Gray/GrayAlpha/RGB/RGBA exact numeric or DCT, and exact F16 in those layouts. Every numeric model, including DC and alpha, uses at most 16-bit slots and exact arithmetic. DCT may use adaptive settings and exact overlays. Keep/reference controls are outside the profile. |
-| `fixed-8x8-photo` | RGB8 DCT with exact biased-U16 three-component DC (constant components can omit a slot), control 0, and ordinary 8×8 plans and partition zero after resolving settings. AC scale may come from the quantizer, inherited settings or a per-parent override. Both AC coders are available. |
+| `fixed-8x8-photo` | RGB8 DCT with exact biased-U16 three-component DC (constant components can omit a slot), control 0, and ordinary 8×8 plans and partition zero after resolving settings. Both AC coders are available. |
 | `exact-numeric` | Exact numeric coding, including Quick and supported signed, wide and floating-point samples. Typed metadata and plane crop access are available. |
 | `complete-v4` | All V4 coding, including bounded numeric arithmetic and sequences. A reader's available feature and integrity implementation still applies. |
 
@@ -192,19 +192,19 @@ to a defining record ordinal.
 ```
 plane_role       uvarint   0 DC, 1 AC, 2 alpha, 3 exact
 model_id         uvarint   0 is this plane's root
-lifetime         uvarint   0 payload, 1 next unit
-target_unit      uvarint   only for lifetime 1
 bank_id          uvarint   0 explicit; otherwise a declared immutable bank
 definition_len   uvarint
 definition       exactly definition_len bytes
 ```
 
-Each active plane has exactly one root, lifetime 0, before the first main
+Each active plane has exactly one root (`model_id = 0`) before the first main
 unit. Subsequent model IDs strictly increase **within that plane**, with gaps
 allowed. Root 0 cannot be redefined. One high-water ID per plane detects reuse
-without a bitmap indexed by ID magnitude. Definitions are immutable. Numeric
-models use ANS; AC uses the setup's coder. Role, coder and seed scope are
-inferred from the plane, not redundantly repeated at each use.
+without a bitmap indexed by ID magnitude. Definitions are immutable and
+payload-lifetime: they may be reused by any later unit of the same plane within
+this DATA payload. Numeric models use ANS; AC uses the setup's coder. Role,
+coder and seed scope are inferred from the plane, not redundantly repeated at
+each use.
 
 An AC definition is the existing coefficient-table blob. A numeric definition
 contains `present`, channel maps, `models_len, models`, and the optional head
@@ -220,44 +220,32 @@ never depends on decoder software version. Unknown bank/coder is Unsupported;
 wrong role, malformed body, geometry fields or trailing bytes are Corrupt.
 
 Every unit names exactly one `model_id`, including zero for the root. Only
-definitions physically preceding that unit can be used. A lifetime-1 definition
-must target and be used by the immediately following main unit of the same role;
-the next main record must have that role and target ID. It expires after that
-unit, even if its ID is retained in an index. A later reference is Corrupt.
-Payload-lifetime definitions may be reused throughout this DATA payload.
+definitions physically preceding that unit can be used.
 
 ```
-definition (AC, 0, payload)       root
-definition (AC, 17, payload)     once, before use
-AC unit 0: model_id=17           fresh entropy states
-AC unit 1: model_id=0            fresh entropy states
-AC unit 2: model_id=17           same immutable tables, fresh states
+definition (AC, 0)                root
+definition (AC, 17)               once, before use
+AC unit 0: model_id=17            fresh entropy states
+AC unit 1: model_id=0             fresh entropy states
+AC unit 2: model_id=17            same immutable tables, fresh states
 ```
 
 There are no forward references, chains, cross-payload references, predictor-row
-inheritance or carried entropy states. An ANS AC unit carries restart 0 full or
-1 compact after its model ID. Numeric units use the existing full restart;
-Huffman has no restart field. No redundant numeric restart selector is stored.
+inheritance or carried entropy states. A RunLevel AC unit's entropy bytes always
+begin with the one-byte compact-restart tag (`0` raw u32 states, `1` implicit
+`RANS_L`, `2` shared common u32 state); SplitHuf and numeric units carry no
+separate restart selector.
 
 ## 5. One authority for DC geometry and unit identity
 
-`coverage` begins with a form:
-
-- 0: one positive uniform span length, counted in AC stripes. Repeat within
-  each spatial tile's stripe range, clipping its final span. Apply it to every
-  column group. No uniform span crosses a spatial tile-row boundary.
-- 1: list count 1 or NG, then each list's span count and positive coverage
-  counts. Each list sums exactly to the actual AC stripe count.
+Setup carries `dc_span`, a single positive uniform span length counted in AC
+stripes. Repeat it within each spatial tile's stripe range, clipping its final
+span, and apply it to every column group. No span crosses a spatial tile-row
+boundary.
 
 There is no nested DC stripe height to reconcile with this declaration. Derive
-the maximum DC rectangle from the admitted counts. Numeric tables cannot change
-geometry. Counts must fit the AC geometry and enclosing bytes before allocation.
-
-```
-AC stripe:    0    1    2    3    4    5
-DC coverage: [1]  [------ 3 ------]  [-- 2 --]
-DC start:     D0   D1                 D2
-```
+the maximum DC rectangle from `dc_span`. Numeric tables cannot change geometry.
+Counts must fit the AC geometry and enclosing bytes before allocation.
 
 Within each spatial tile traverse its AC stripes, then its column groups.
 Emit DC when its span starts,
@@ -275,10 +263,10 @@ Walking decoders check this identity against geometry. Indexed decoders check
 it when fetching the unit. There is no optional ordinal capability or global
 main-record ordinal affected by inserted model definitions.
 
-An AC body is `unit_id, settings_len, settings, model_id`, then ANS restart
-when applicable and the existing entropy bytes. Numeric DC/alpha bodies are
-`unit_id, model_id, existing numeric entropy bytes`. Exact has the same prefix
-before its existing packed-stripe body. Counts and packing follow setup.
+An AC body is `unit_id, settings_len, settings, model_id, entropy_bytes`.
+Numeric DC/alpha bodies are `unit_id, model_id, existing numeric entropy bytes`.
+Exact has the same prefix before its existing packed-stripe body. Counts and
+packing follow setup.
 
 ### 5.1 Spatial tiles and physical order
 
@@ -404,9 +392,8 @@ or the image: trailing integrity and metadata still apply.
 The index has `entry_count`, then entries in increasing physical offset order:
 
 ```
-kind             uvarint   0 main unit, 1 payload-lifetime model,
-                          2 tile begin, 3 tile end, 4 ignorable object,
-                          5 next-main model
+kind             uvarint   0 main unit, 1 model definition,
+                          2 tile begin, 3 tile end, 4 ignorable object
 plane_role       uvarint   0..3; zero for tile/ignorable objects
 id               uvarint   unit/model/tile ID; zero-based global ordinal
                           among ignorable objects
@@ -433,23 +420,6 @@ reader can walk framed objects before the tail arrives, but must reconcile its
 complete observed entry stream before validated file completion. Caller-owned
 scratch is allowed; no count-sized in-memory observation vector is required.
 
-Model entry kinds 1 and 5 share the same `(plane_role, model_id)` namespace;
-changing lifetime never permits ID reuse. Their codes each occupy one byte,
-so the distinction adds no field or byte to an entry. Kind 5 binds to the
-immediately following main entry, across intervening definitions, ignorable
-objects and tile markers. Only one such binding may be pending globally; the
-following main must have the definition's role. Its encoded model selector
-must choose that model. A fetched definition's lifetime and target ID must
-match its directory kind and derived next-main identity. Root 0 always uses
-payload lifetime and precedes every main. A definition must have a later main
-before image completion.
-
-This metadata lets a sparse reader locate and enforce a next-main binding
-without reading unrelated definition headers or prior unit prefixes/entropy.
-It does not prove unfetched definition bodies agree with the directory; full
-physical reconciliation retains that separate obligation. Unreleased V4
-prototypes that labelled transient definitions as kind 1 must be regenerated.
-
 An indexed query validates the complete directory structure, identity and tile
 schedule, then the prefixes/integrity of fetched objects and their dependencies.
 This is **fetched-object validation**, not validation of unread bodies. Prefix
@@ -459,9 +429,8 @@ pixel validation decodes all required entropy. APIs expose that scope.
 
 An ROI can locate `(model, AC, 17)` directly. It reads the definition record,
 not an earlier AC unit prefix or entropy. It also verifies the definition
-precedes the dependent unit and checks transient target/lifetime rules.
-Checksum coverage can require additional encoded bytes; that does not make
-the earlier entropy a decode dependency.
+precedes the dependent unit. Checksum coverage can require additional encoded
+bytes; that does not make the earlier entropy a decode dependency.
 
 Numeric-only lossless DATA uses the [shared head and stripe arithmetic](docs/spec/lossless.md#2-data-chunk). Its main
 records use role 0 and stripe-major plane-local unit IDs; its V4 index uses
@@ -485,17 +454,15 @@ description. A live reader does this as each group arrives, not by constructing
 an image-wide decoded plan or waiting for the tail index.
 
 Admit serialized bytes, counts, decoded model tables, retained definitions,
-current work and output before allocation. A payload-lifetime definition may
-be kept compressed and expanded lazily within the same cumulative budget.
-Expiring a transient permits reclamation; it never permits ID reuse. Sparse
-IDs are map keys. Model sharing never authorizes unbounded retained memory.
+current work and output before allocation. A model definition may be kept
+compressed and expanded lazily within the same cumulative budget. Sparse IDs
+are map keys. Model sharing never authorizes unbounded retained memory.
 
 ### Decoder checkpoints
 
 - Verify that each indexed definition starts at an actual record boundary.
   For a complete structural check, walk all headers and lengths or prove
   equivalent coverage. A crop alone cannot establish that unread bytes match.
-- Only one transient definition may be pending across all planes.
-- Resolve structural declarations first. Decode DC before resolving adaptive
-  quantization, exact blocks and keep controls. Check their interactions
+- Resolve structural declarations first. Decode DC before resolving exact
+  blocks and keep controls. Check their interactions
   with the partition and plane plans before decoding AC.

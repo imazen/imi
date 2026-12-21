@@ -37,16 +37,12 @@ pub(crate) mod block_lab;
 pub(crate) mod bounded;
 #[cfg(feature = "lab")]
 pub mod chroma_lab;
-#[cfg(feature = "encode")]
-mod coding_defaults;
 #[allow(dead_code)]
 pub(crate) mod coef;
 pub(crate) mod color;
 #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
 mod color_v4x;
 mod compact;
-#[cfg(feature = "encode")]
-pub(crate) mod dc_coverage;
 pub(crate) mod dct;
 pub(crate) mod dering;
 #[cfg(feature = "encode")]
@@ -59,7 +55,6 @@ mod entropy_avx512;
 mod entropy_neon;
 #[cfg(feature = "encode")]
 pub(crate) mod exact;
-mod local_ans;
 #[cfg(feature = "encode")]
 mod model_candidates;
 #[cfg(feature = "encode")]
@@ -68,6 +63,8 @@ mod qybr;
 mod reconstruction;
 mod xyb_power;
 use reconstruction::Reconstruction;
+#[cfg(feature = "encode")]
+pub(crate) use xyb_power::resolve_encoder_color_and_transfer;
 pub(crate) mod v4;
 #[cfg(feature = "std")]
 #[cfg(feature = "encode")]
@@ -77,20 +74,13 @@ pub(crate) use superblock::map::{decode_v4_partitions, joint as joint_settings};
 // Callers are gated on wasm32 (the portable kernels' target); `test` also
 // compiles it on other arches so its hostile-input sweeps exercise the
 // generic scalar tier, and the items are dead there outside tests.
+#[cfg(feature = "lab")]
+mod aq_field_lab;
 #[cfg(any(target_arch = "wasm32", all(test, feature = "encode")))]
 #[allow(dead_code)]
 mod entropy_portable;
 mod envelope;
 pub(crate) mod huf;
-mod layout;
-mod small;
-#[cfg(feature = "lab")]
-pub(crate) mod small_lab;
-#[cfg_attr(not(feature = "encode"), allow(dead_code))]
-mod subblock;
-pub use layout::{ChannelSampling, LossyChannelLayout, LossyTransform};
-#[cfg(feature = "lab")]
-mod aq_field_lab;
 #[cfg(target_arch = "x86_64")]
 mod kernel_choice;
 mod quality_scale;
@@ -100,6 +90,9 @@ mod rawbits;
 mod rdoq_lab;
 #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
 mod recon_v4;
+mod small;
+#[cfg(feature = "lab")]
+pub(crate) mod small_lab;
 #[cfg(feature = "encode")]
 pub(crate) mod trellis;
 #[cfg(all(test, feature = "encode"))]
@@ -126,10 +119,10 @@ mod split_tables;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod split_wasm;
 mod transfer;
-#[cfg(feature = "lab")]
-pub use config::{LossyAqField, LossyLabSwitches, SmallLab};
 #[cfg(feature = "encode")]
 pub(crate) use config::{LossyConfig, adaptive_enabled, adaptive_mode};
+#[cfg(feature = "lab")]
+pub use config::{LossyLabSwitches, SmallLab};
 #[cfg(all(test, feature = "encode"))]
 pub(crate) use encode::encode_lossy;
 #[cfg(all(feature = "lab", feature = "encode"))]
@@ -147,7 +140,7 @@ use entropy_encode::{
     stripe_counts_widths, stripe_raw_split, stripe_symbols, stripe_tokens,
 };
 #[cfg(feature = "encode")]
-use partition::{exact_aq_to_selector, exact_aq_to_wire, small_on, superblocks_on};
+use partition::{small_on, superblocks_on};
 use qparams::QParams;
 pub(crate) use qparams::default_dc_step;
 pub use quality_scale::{ButteraugliNorm, LossyQuality};
@@ -158,7 +151,6 @@ use alloc::vec::Vec;
 
 #[cfg(all(feature = "encode", feature = "std"))]
 use crate::Metadata;
-use crate::bits::BitReader;
 #[cfg(feature = "encode")]
 use crate::bits::BitWriter;
 #[cfg(feature = "encode")]
@@ -175,13 +167,6 @@ pub use color::LossyColor;
 #[cfg(feature = "encode")]
 use how_far::Pulse;
 pub use qybr::QYbrParams;
-
-/// Lossy 0.4 explicit quantization tables (feature `explicit_tables`).
-const H_EXPLICIT: u64 = crate::registry::HEAD_EXPLICIT;
-
-pub(crate) use envelope::MATRIX_EXPLICIT;
-#[cfg(feature = "encode")]
-pub(crate) use envelope::MATRIX_LAST_PRESET;
 
 /// Validate a lossy plane-level encoder config using the exact same sample-aware
 /// color and transfer resolution as whole-image and bounded streaming encoders.
@@ -283,7 +268,7 @@ fn huf_max_ratio(speed: crate::DecodeSpeed) -> Option<f64> {
 
 /// Pixel formats the lossy mode accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum InputKind {
+pub(crate) enum InputKind {
     U8,
     U16,
     U32,
@@ -545,10 +530,10 @@ struct StripeCoefs {
     q: Vec<i32>,
     /// Per (block, ch): bit k set when zigzag coefficient k is nonzero.
     nz: Vec<u64>,
-    /// Per block: AQ code a (step multiplier a / 64); empty without AQ.
-    aq: Vec<u8>,
-    /// One three-bit transform selector per parent, empty for fixed layouts;
-    /// with superblocks one merge role per parent.
+    /// Per block: `0 = coded, 1 = bypass` (exact or kept); empty when no
+    /// 4th DC control channel is present.
+    bypass: Vec<u8>,
+    /// With superblocks, one merge role per parent; empty otherwise.
     modes: Vec<u8>,
     /// Small transforms: per parent the bits of its 4x4 planes (bit c =
     /// plane c); empty without them.
@@ -568,13 +553,6 @@ pub(crate) struct Group {
 impl Group {
     /// All three channels in one group (4:4:4).
     pub(crate) const ALL: Group = Group { ch0: 0, nch: NCH };
-}
-
-/// The DC image carries the AQ channel: the activity rule (`aq_gamma`) or,
-/// in lab builds, a caller-supplied map.
-#[cfg(feature = "encode")]
-fn aq_on_cfg(cfg: &LossyConfig) -> bool {
-    cfg.aq_gamma != 0.0 || aq_map(cfg).is_some() || aq_field(cfg).is_some()
 }
 
 /// LAB: a lossy file's entropy-decoded coefficients (quantized DCs from the
@@ -614,30 +592,6 @@ pub(crate) fn dc_image_lab(data: &[u8]) -> Result<(ImageInfo, Vec<u8>, u32), Err
         return v4::inspect_dc_image(data);
     }
     Err(Error::Unsupported("version"))
-}
-
-#[cfg(feature = "lab")]
-#[cfg(feature = "encode")]
-fn aq_map(cfg: &LossyConfig) -> Option<&[u8]> {
-    cfg.aq_map.as_deref()
-}
-
-#[cfg(feature = "lab")]
-#[cfg(feature = "encode")]
-fn aq_field(cfg: &LossyConfig) -> Option<LossyAqField> {
-    cfg.aq_field
-}
-
-#[cfg(not(feature = "lab"))]
-#[cfg(feature = "encode")]
-fn aq_field(_: &LossyConfig) -> Option<()> {
-    None
-}
-
-#[cfg(not(feature = "lab"))]
-#[cfg(feature = "encode")]
-fn aq_map(_: &LossyConfig) -> Option<&[u8]> {
-    None
 }
 
 /// LAB: replaces low-frequency AC coefficients by their difference from a
@@ -949,14 +903,12 @@ pub(crate) fn table_k_mode(cfg: &LossyConfig) -> u8 {
     }
 }
 
-/// LAB: the base tables of preset `id` (0..=[`MATRIX_LAST_PRESET`], raster
-/// order, as the decoder reads them): imij-cmp's explicit-table catalog
-/// builds its variants (swapped chroma and the like) from these.
+/// LAB: the base tables of matrix `id` (`0` = XYB, `1` = QYbr, raster order).
 #[cfg(feature = "lab")]
 #[doc(hidden)]
 #[cfg(feature = "encode")]
 pub fn lab_base_tables(id: u8) -> Option<[[f32; 64]; 3]> {
-    (id <= MATRIX_LAST_PRESET).then(|| {
+    (id <= 1).then(|| {
         let qp = QParams::from_quality(90.0, LossyColor::QYbr, id);
         [0, 1, 2].map(|c| qp.base(c))
     })
@@ -1022,24 +974,22 @@ mod decode;
 pub(crate) use decode::IDCT_FMA;
 #[cfg(feature = "encode")]
 pub(crate) use decode::MapKind;
-#[cfg(all(target_arch = "x86_64", feature = "avx512"))]
-pub(crate) use decode::aq_dequant_in;
 #[cfg(all(target_arch = "x86_64", any(test, feature = "lab")))]
 pub(crate) use decode::force_gather;
 #[cfg(all(target_arch = "x86_64", feature = "lab"))]
 pub(crate) use decode::kernel_choice_str;
 use decode::parse::RansTables;
 use decode::recon::{
-    AcModelView, RECON_CHUNK, color_chunk_block_rows, color_chunk_row, dc_values,
-    decode_coefficient_unit, decode_split_side, fill_dc, flat_run, pack_rows, recon_chunk_blocks,
-    recon_stripe_mode, recon_stripe_split_fused, split_unpack,
+    RECON_CHUNK, color_chunk_block_rows, color_chunk_row, dc_values, decode_coefficient_unit,
+    decode_split_side, fill_dc, flat_run, pack_rows, recon_chunk_blocks, recon_stripe,
+    recon_stripe_split_fused, split_unpack,
 };
 #[cfg(all(test, feature = "encode", feature = "lab", feature = "std"))]
 pub(crate) use decode::scoped_recon_chunk_override;
 #[cfg(all(feature = "std", feature = "lab"))]
 pub(crate) use decode::set_keep_scratch;
 pub(crate) use decode::{
-    aq_dequant, decoder_recon_bytes, decoder_table_bytes, decoder_transfer_table_bytes, prof,
+    decoder_recon_bytes, decoder_table_bytes, decoder_transfer_table_bytes, prof,
 };
 
 /// Whether CICP + optional `ParametricCicp` defines a known transfer function

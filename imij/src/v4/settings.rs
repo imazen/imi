@@ -3,7 +3,6 @@
 use alloc::vec::Vec;
 
 use crate::decode_resources::{DecodeSession, V4Working};
-use crate::parse::limits::Admission;
 use crate::{ByteReader, Error, Feature, Features};
 
 pub(crate) const RANGE_PARTITIONS: u8 = 3;
@@ -27,7 +26,6 @@ pub(crate) fn map_budget(bytes: &[u8], rows: u32, columns: u32) -> (u128, u128) 
 pub struct CellSettings {
     partition: u8,
     plans: [u8; 12],
-    ac: [u8; 4],
 }
 
 impl CellSettings {
@@ -36,16 +34,10 @@ impl CellSettings {
         self.partition
     }
 
-    /// Parent-major, then color-plane order. 0 is ordinary 8×8, 1 is the
-    /// existing four-4×4 path, and 2+layout names the channel-layout path.
+    /// Parent-major, then color-plane order. 0 is ordinary 8×8, 1 is four-4×4
+    /// small transforms (`Feature::SmallTransforms`).
     pub const fn plane_plans(self) -> [u8; 12] {
         self.plans
-    }
-
-    /// Parent AC codes. Zero inherits numeric AQ (or 64 without AQ); positive
-    /// codes replace it. Exact/keep bypass is evaluated before applying these.
-    pub const fn ac_codes(self) -> [u8; 4] {
-        self.ac
     }
 
     fn apply(mut self, delta: Delta) -> Self {
@@ -56,9 +48,6 @@ impl CellSettings {
             if delta.edits & (1 << i) != 0 {
                 *plan = delta.plans[i];
             }
-        }
-        if let Some(v) = delta.ac {
-            self.ac = v;
         }
         self
     }
@@ -84,12 +73,7 @@ impl CellSettings {
                 continue;
             }
             for &plan in &self.plans[p * 3..p * 3 + 3] {
-                let feature = match plan {
-                    0 => continue,
-                    1 => Feature::SmallTransforms,
-                    _ => Feature::ChannelLayouts,
-                };
-                if !declared.contains(feature) {
+                if plan == 1 && !declared.contains(Feature::SmallTransforms) {
                     return Err(Error::Corrupt("V4 plane plan without capability"));
                 }
             }
@@ -103,13 +87,12 @@ struct Delta {
     partition: Option<u8>,
     edits: u16,
     plans: [u8; 12],
-    ac: Option<[u8; 4]>,
 }
 
 impl Delta {
     fn read(r: &mut ByteReader<'_>) -> Result<Self, Error> {
         let mask = crate::trace::tf!("settings fields", r, r.varint()?);
-        if mask & !7 != 0 {
+        if mask & !3 != 0 {
             return Err(Error::Unsupported("V4 settings field"));
         }
         let mut out = Self::default();
@@ -129,38 +112,20 @@ impl Delta {
             for (i, plan) in out.plans.iter_mut().enumerate() {
                 if out.edits & (1 << i) != 0 {
                     let value = crate::trace::tf!("plane plan", r, r.varint()?);
-                    if value > 13 || value == 10 {
+                    if value > 1 {
                         return Err(Error::Unsupported("V4 plane plan"));
                     }
                     *plan = value as u8;
                 }
             }
         }
-        if mask & 4 != 0 {
-            out.ac = Some(match crate::trace::tf!("AC scale", r, r.varint()?) {
-                v @ 0..=255 => [v as u8; 4],
-                256 => {
-                    let mut values = [0; 4];
-                    for value in &mut values {
-                        *value = u8::try_from(crate::trace::tf!("parent AC scale", r, r.varint()?))
-                            .map_err(|_| Error::Corrupt("V4 parent AC multiplier"))?;
-                    }
-                    values
-                }
-                _ => return Err(Error::Unsupported("V4 AC multiplier form")),
-            });
-        }
         Ok(out)
     }
 }
 
-/// Immutable image settings and reusable, nonrecursive deltas from V4 setup.
-/// The owning driver admits the framed setup bytes. This component charges
-/// retained capacity and work; it does not parse a lossy file or render pixels.
+/// Immutable image-default settings from V4 setup.
 pub struct LossySettings {
-    sets: Vec<(u64, Delta)>,
     image: CellSettings,
-    _charge: crate::decode_resources::V4Retained,
 }
 
 impl LossySettings {
@@ -168,39 +133,13 @@ impl LossySettings {
         bytes: &[u8],
         session: &DecodeSession<C>,
     ) -> Result<Self, Error> {
-        let scope = session.v4_model_scope();
         session.adapter_work(bytes.len() as u128 + 1)?;
         let mut r = ByteReader::new(bytes);
-        let count = crate::trace::tf!("reusable settings", r, r.var_usize()?);
-        // Every set needs an ID and a mask, followed by the image delta.
-        if r.remaining() == 0 || count > (r.remaining() - 1) / 2 {
-            return Err(Error::Corrupt("V4 settings set count"));
-        }
-        let capacity = count
-            .checked_mul(core::mem::size_of::<(u64, Delta)>())
-            .ok_or(Error::TooLarge)?;
-        session.v4_models().hint(capacity)?;
-        let mut sets = Vec::new();
-        sets.try_reserve_exact(count).map_err(|_| Error::TooLarge)?;
-        let mut previous = 0;
-        for _ in 0..count {
-            session.adapter_work(1)?;
-            let id = crate::trace::tf!("settings ID", r, r.varint()?);
-            if id <= previous {
-                return Err(Error::Corrupt("V4 settings set IDs"));
-            }
-            previous = id;
-            sets.push((id, Delta::read(&mut r)?));
-        }
         let image = CellSettings::default().apply(Delta::read(&mut r)?);
         if r.remaining() != 0 {
             return Err(Error::Corrupt("V4 image settings trailing bytes"));
         }
-        Ok(Self {
-            sets,
-            image,
-            _charge: scope.commit()?,
-        })
+        Ok(Self { image })
     }
 
     pub const fn image(&self) -> CellSettings {
@@ -215,14 +154,6 @@ impl LossySettings {
         match r.varint()? {
             0 => Ok(parent),
             1 => Ok(parent.apply(Delta::read(r)?)),
-            2 => {
-                let id = r.varint()?;
-                let i = self
-                    .sets
-                    .binary_search_by_key(&id, |&(id, _)| id)
-                    .map_err(|_| Error::Corrupt("V4 undefined settings set"))?;
-                Ok(parent.apply(self.sets[i].1))
-            }
             _ => Err(Error::Unsupported("V4 settings selection")),
         }
     }
@@ -410,7 +341,7 @@ pub(crate) struct PreparedUnit<'s, 'a, C> {
 }
 
 impl<C: Fn() -> bool + Sync> PreparedUnit<'_, '_, C> {
-    /// Ordinary transforms and numeric AQ are valid for every edge shape.
+    /// Ordinary 8×8 transforms are valid for every edge shape.
     pub(crate) fn inherits_default(&self) -> bool {
         self.overrides.is_empty() && self.maps.is_empty() && self.group == CellSettings::default()
     }
@@ -520,7 +451,7 @@ mod tests {
     #[test]
     fn joint_settings_validate_literal_and_reject_before_delivery() {
         let session = DecodeSession::new(DecodePolicy::default());
-        let settings = LossySettings::read(&[0, 0], &session).unwrap();
+        let settings = LossySettings::read(&[0], &session).unwrap();
         let small = Features::EMPTY.with(Feature::SmallTransforms);
         let both = small.with(Feature::Superblocks);
         let valid = [JOINT_SETTINGS, 0x5f, 0xff, 0xf8, 0];
@@ -530,7 +461,6 @@ mod tests {
                 assert_eq!((y, x), (0, 0));
                 assert_eq!(state.partition(), 0);
                 assert_eq!(state.plane_plans(), [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-                assert_eq!(state.ac_codes(), [0; 4]);
                 delivered += 1;
                 Ok(())
             })
@@ -573,7 +503,6 @@ mod tests {
         Features::EMPTY
             .with(Feature::Superblocks)
             .with(Feature::SmallTransforms)
-            .with(Feature::ChannelLayouts)
     }
 
     fn states(settings: &LossySettings, bytes: &[u8], rows: u32, cols: u32) -> Vec<CellSettings> {
@@ -593,27 +522,37 @@ mod tests {
     }
 
     #[test]
-    fn settings_inherit_sparse_edits_without_carry_or_recursive_ids() {
-        // Set MAX edits TL plane 1 and BR plane 2, and resets all AC codes.
-        // Image independently edits TL plane 0 and sets numeric AC replacement.
-        let bytes = fields(&[1, u64::MAX, 6, (1 << 1) | (1 << 11), 1, 13, 0, 6, 1, 3, 32]);
+    fn settings_inherit_sparse_edits_without_carry() {
+        // Image edits TL plane 0 to Small (1).
+        let bytes = fields(&[2, 1, 1]);
         let session = DecodeSession::new(DecodePolicy::default());
         let settings = LossySettings::read(&bytes, &session).unwrap();
         assert_eq!(
             settings.image().plane_plans(),
-            [3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+            [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
         );
-        assert_eq!(settings.image().ac_codes(), [32; 4]);
 
-        // Group edits TR plane 0, retaining the image's TL edit. Cell 1 uses
-        // the reusable delta; cell 3 inherits the group. Cells 0 and 2 must
-        // retain the group, including cell 2 after the preceding override.
-        let unit = fields(&[1, 2, 1 << 3, 1, 2, 1, 2, u64::MAX, 1, 0]);
+        // Group edits TR plane 0, retaining the image's TL edit. Cell 1 overrides
+        // TL plane 1 and BR plane 2; cell 3 inherits the group.
+        let unit = fields(&[
+            1,
+            2,
+            1 << 3,
+            1,
+            2,
+            1,
+            1,
+            2,
+            (1 << 1) | (1 << 11),
+            1,
+            1,
+            1,
+            0,
+        ]);
         let got = states(&settings, &unit, 4, 4);
         assert_eq!(got.len(), 4);
-        assert_eq!(got[0].plane_plans(), [3, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(got[1].plane_plans(), [3, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 13]);
-        assert_eq!(got[1].ac_codes(), [0; 4]);
+        assert_eq!(got[0].plane_plans(), [1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(got[1].plane_plans(), [1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1]);
         assert_eq!(got[2], got[0]);
         assert_eq!(got[3], got[0]);
         assert_eq!(states(&settings, &[], 2, 2), vec![settings.image()]);
@@ -622,9 +561,7 @@ mod tests {
     #[test]
     fn settings_partition_edges_and_plane_paths_follow_existing_footprints() {
         let session = DecodeSession::new(DecodePolicy::default());
-        let settings = LossySettings::read(&[0, 0], &session).unwrap();
-        // Legal partition symbols for full, horizontal-only, vertical-only,
-        // and singleton edge cells, independently from decoder role bytes.
+        let settings = LossySettings::read(&[0], &session).unwrap();
         for (rows, cols, allowed) in [(2, 2, 255u8), (1, 2, 5), (2, 1, 33), (1, 1, 1)] {
             for partition in 0..8 {
                 let unit = fields(&[1, 1, partition, 0]);
@@ -641,11 +578,11 @@ mod tests {
                 assert_eq!(delivered, usize::from(r.is_ok()));
             }
         }
-        for plan in 0..=14 {
+        for plan in 0..=3 {
             let unit = fields(&[1, 2, 1, plan, 0]);
             let result = settings.visit_unit(&unit, 2, 2, features(), &session, |_, _, _| Ok(()));
-            assert_eq!(result.is_ok(), plan != 10 && plan < 14, "plan {plan}");
-            if plan != 0 {
+            assert_eq!(result.is_ok(), plan <= 1, "plan {plan}");
+            if plan == 1 {
                 assert!(
                     settings
                         .visit_unit(&unit, 2, 2, Features::EMPTY, &session, |_, _, _| Ok(()))
@@ -669,11 +606,11 @@ mod tests {
     #[test]
     fn settings_validate_complete_prefix_before_delivery_and_bound_work() {
         let session = DecodeSession::new(DecodePolicy::default());
-        let settings = LossySettings::read(&[0, 0], &session).unwrap();
-        let valid = fields(&[1, 4, 256, 0, 32, 64, 255, 1, 3, 1, 4, 0]);
+        let settings = LossySettings::read(&[0], &session).unwrap();
+        let valid = fields(&[1, 2, 1, 1, 1, 3, 1, 2, 1, 0]);
         let got = states(&settings, &valid, 4, 4);
-        assert_eq!(got[0].ac_codes(), [0, 32, 64, 255]);
-        assert_eq!(got[3].ac_codes(), [0; 4]);
+        assert_eq!(got[0].plane_plans()[0], 1);
+        assert_eq!(got[3].plane_plans()[0], 0);
         for end in 1..valid.len() {
             let mut calls = 0;
             assert!(
@@ -701,7 +638,8 @@ mod tests {
             settings.prepare_unit(&[0, 0, 0], (3, 3), features(), &session),
             Err(Error::Corrupt("V4 unit settings trailing bytes"))
         ));
-        let unknown = fields(&[2, u64::MAX, 0]);
+        // Selection kind 2 (reusable sets) is unsupported.
+        let unknown = fields(&[2, 1, 0]);
         assert!(
             settings
                 .visit_unit(&unknown, 2, 2, features(), &session, |_, _, _| panic!(
@@ -729,17 +667,7 @@ mod tests {
                 ))
                 .is_err()
         );
-        let denied = DecodeSession::new(DecodePolicy::default().with_max_working_bytes(0));
-        assert!(matches!(
-            LossySettings::read(&fields(&[1, u64::MAX, 0, 0]), &denied),
-            Err(Error::TooLarge)
-        ));
-        for bad in [
-            fields(&[1, 0, 0, 0]),
-            fields(&[2, 1, 0, 1, 0, 0]),
-            fields(&[0, 8]),
-            fields(&[0, 4, 257]),
-        ] {
+        for bad in [fields(&[4, 0]), fields(&[8]), fields(&[0, 0])] {
             assert!(LossySettings::read(&bad, &session).is_err());
         }
     }

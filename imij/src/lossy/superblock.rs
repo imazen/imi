@@ -380,12 +380,11 @@ pub(super) fn ac_bits(q: &[i32], parents: usize) -> Vec<u8> {
         .collect()
 }
 
-/// Checks a unit's merges against its block codes (`aq`: one multiplier per
-/// parent, empty without the DC image's fourth channel): every parent of a
-/// merged block has the same multiplier, and none is an exact or kept block
-/// (`skip`: multiplier 0 marks those).
-pub(super) fn validate(roles: &[u8], aq: &[f32], cols: usize, skip: bool) -> Result<(), Error> {
-    if aq.is_empty() {
+/// Checks a unit's merges against its bypass flags (`skip`: `0 = coded,
+/// 1 = exact/keep`, empty when there is no 4th DC control channel): no parent
+/// of a merged block may be bypassed.
+pub(super) fn validate(roles: &[u8], skip: &[u8], cols: usize) -> Result<(), Error> {
+    if skip.is_empty() {
         return Ok(());
     }
     for (b, &role) in roles.iter().enumerate() {
@@ -396,16 +395,10 @@ pub(super) fn validate(roles: &[u8], aq: &[f32], cols: usize, skip: bool) -> Res
         if r % s.ph() != 0 || x % s.pw() != 0 {
             continue;
         }
-        let a = aq[b];
-        if skip && a == 0.0 {
-            return Err(Error::Corrupt("superblock over an exact or kept block"));
-        }
         for py in 0..s.ph() {
             for px in 0..s.pw() {
-                if aq[(r + py) * cols + x + px].to_bits() != a.to_bits() {
-                    return Err(Error::Corrupt(
-                        "superblock parents with different block codes",
-                    ));
+                if skip[(r + py) * cols + x + px] != 0 {
+                    return Err(Error::Corrupt("superblock over an exact or kept block"));
                 }
             }
         }
@@ -450,7 +443,6 @@ pub(super) fn recon_merged(
     q: &mut [i32],
     eobs: &[u8],
     (r, x0, bw): (usize, usize, usize),
-    aq: f32,
     dst: &mut kernel::Bands<'_>,
     simd: bool,
 ) {
@@ -479,7 +471,7 @@ pub(super) fn recon_merged(
                 if p > 0 {
                     let o = q[(r * bw + x0) * NCH * 64 + ch * 64 + py * 8 + px];
                     if o != 0 {
-                        src.ori[p] = o as f32 * (dq[py * 8 * 16 + px * 8] * aq);
+                        src.ori[p] = o as f32 * dq[py * 8 * 16 + px * 8];
                         vr[px] = vr[px].max(py * 8 + 1);
                         cn = cn.max(px * 8 + 1);
                     }
@@ -500,7 +492,7 @@ pub(super) fn recon_merged(
         src
     });
     let dqs: [&[f32; 256]; NCH] = core::array::from_fn(|ch| &t.dq[ch][s as usize]);
-    kernel::group(s, q, &srcs, &dqs, aq, dst, simd);
+    kernel::group(s, q, &srcs, &dqs, dst, simd);
 }
 
 /// Column panel width of the merged traversal: the reconstruction chunk
@@ -521,14 +513,14 @@ fn panel_blocks<const BOUNDED: bool>(bw: usize) -> usize {
 /// block row: a 16-tall merge writes its lower half into the band that
 /// becomes the next block row's, so no row is copied. Coded runs, kept and
 /// exact blocks, the flat fast path and the color stage are those of
-/// [`recon_stripe_mode`].
+/// [`recon_stripe`].
 #[allow(clippy::too_many_arguments)]
 pub(super) fn recon_stripe<const BOUNDED: bool>(
     p: &Reconstruction<'_>,
     t: &Tables,
     g: &Geom,
     s: usize,
-    aq: &[f32],
+    skip: &[u8],
     roles: &[u8],
     out: &mut [&mut [u8]],
     simd: bool,
@@ -542,7 +534,7 @@ pub(super) fn recon_stripe<const BOUNDED: bool>(
     let (by0, by1) = g.rows(s);
     let pb = panel_blocks::<BOUNDED>(g.bw);
     let pw = pb * 8;
-    // Padded by 64 bytes against 4K aliasing (see `recon_stripe_mode`).
+    // Padded by 64 bytes against 4K aliasing (see `recon_stripe`).
     let ps = pw + 16;
     // Both bands in one buffer (no second scratch vector).
     let band = NCH * 8 * ps;
@@ -554,7 +546,7 @@ pub(super) fn recon_stripe<const BOUNDED: bool>(
     let wide = kind == InputKind::U16;
     let xyb16 = p.xfer16.as_ref();
     let bps = p.info.sample.bytes();
-    let skip = p.code0_skips;
+    let has_skip = !skip.is_empty();
     let clear_q = p.clear_q;
     let mode = p.mode;
     let fused_simd = {
@@ -577,7 +569,7 @@ pub(super) fn recon_stripe<const BOUNDED: bool>(
     };
     let (a, b) = planes.split_at_mut(band);
     let (mut cur, mut nxt): (&mut [f32], &mut [f32]) = (a, b);
-    let track_flat = fused_simd && pb <= 32 && p.layouts == [LossyChannelLayout::default(); 3];
+    let track_flat = fused_simd && pb <= 32;
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     let wasm_kc4 = kernel::Kc4::new();
     for px0 in (0..g.bw).step_by(pb) {
@@ -585,19 +577,19 @@ pub(super) fn recon_stripe<const BOUNDED: bool>(
         let mut flat_cur = 0u32;
         let mut flat_nxt = 0u32;
         for r in 0..by1 - by0 {
-            let aqr = if aq.is_empty() {
-                &[][..]
+            let skipr = if has_skip {
+                &skip[r * g.bw..(r + 1) * g.bw]
             } else {
-                &aq[r * g.bw..(r + 1) * g.bw]
+                &[][..]
             };
             let y0 = (by0 + r) * 8;
             let rows = 8.min(g.h - y0);
             let rl = &roles[r * g.bw..(r + 1) * g.bw];
             // Runs of coded blocks inside the panel; kept and exact blocks
-            // (multiplier 0) are skipped and their coefficients cleared.
+            // (`skipr[bx] != 0`) are skipped and their coefficients cleared.
             let mut bx = px0;
             while bx < px1 {
-                if skip && aqr[bx] == 0.0 {
+                if has_skip && skipr[bx] != 0 {
                     if clear_q {
                         let b = r * g.bw + bx;
                         q[b * NCH * 64..(b + 1) * NCH * 64].fill(0);
@@ -606,7 +598,7 @@ pub(super) fn recon_stripe<const BOUNDED: bool>(
                     continue;
                 }
                 let a = bx;
-                while bx < px1 && !(skip && aqr[bx] == 0.0) {
+                while bx < px1 && !(has_skip && skipr[bx] != 0) {
                     bx += 1;
                 }
                 let (bx0, bx1) = (a, bx);
@@ -644,7 +636,6 @@ pub(super) fn recon_stripe<const BOUNDED: bool>(
                         g.bw,
                         (bx0, bx1),
                         px0,
-                        aqr,
                         rl,
                         cur,
                         nxt,
@@ -672,7 +663,6 @@ pub(super) fn recon_stripe<const BOUNDED: bool>(
                                 r,
                                 g.bw,
                                 (x, e),
-                                aqr,
                                 cur,
                                 (x - px0) * 8,
                                 ps,
@@ -684,14 +674,13 @@ pub(super) fn recon_stripe<const BOUNDED: bool>(
                         };
                         debug_assert_eq!((x - px0) % sh.pw(), 0);
                         if r % sh.ph() == 0 {
-                            let a = aqr.get(x).copied().unwrap_or(1.0);
                             let mut dst = kernel::Bands {
                                 top: cur,
                                 bot: nxt,
                                 stride: ps,
                                 off: (x - px0) * 8,
                             };
-                            recon_merged(t, mode, sh, q, eobs, (r, x, g.bw), a, &mut dst, simd);
+                            recon_merged(t, mode, sh, q, eobs, (r, x, g.bw), &mut dst, simd);
                         }
                         x += sh.pw();
                     }
@@ -843,7 +832,6 @@ pub(super) fn recon8(
     r: usize,
     bw: usize,
     (a, b): (usize, usize),
-    aqr: &[f32],
     planes: &mut [f32],
     x: usize,
     ps: usize,
@@ -853,7 +841,7 @@ pub(super) fn recon8(
     if simd && !small.int {
         // The SIMD row kernel places block bx at (bx - a) * 8.
         let pl = &mut planes[x..];
-        return simd::recon_block_row(q, eobs, r, bw, a, b, p.dq, aqr, pl, ps, small, p.clear_q);
+        return simd::recon_block_row(q, eobs, r, bw, a, b, p.dq, pl, ps, small, p.clear_q);
     }
     for bx in a..b {
         let blk_i = r * bw + bx;
@@ -862,7 +850,7 @@ pub(super) fn recon8(
             let mut blk = [0.0f32; 64];
             let qq = &mut q[(blk_i * NCH + ch) * 64..][..64];
             if split >> ch & 1 != 0 {
-                let dqs = aq_dequant(&small.dq[ch], aqr.get(bx).copied());
+                let dqs = &small.dq[ch];
                 for i in 0..64 {
                     blk[i] = qq[i] as f32 * dqs[i];
                 }
@@ -883,7 +871,7 @@ pub(super) fn recon8(
                 }
                 continue;
             }
-            let dqs = aq_dequant(&p.dq[ch], aqr.get(bx).copied());
+            let dqs = &p.dq[ch];
             for i in 0..64 {
                 blk[i] = qq[i] as f32 * dqs[i];
             }

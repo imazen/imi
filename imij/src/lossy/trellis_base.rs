@@ -105,25 +105,10 @@ impl Default for BaseTrellis {
     }
 }
 
-/// LAB: the exponent k of the per-block lambda factor m^k for AQ multipliers
-/// m (f32 bits; 0 = off). Process-global (`lab::set_trellis_aq_lambda_exp`).
-#[cfg(feature = "lab")]
-pub(crate) static AQ_LAMBDA_EXP: core::sync::atomic::AtomicU32 =
-    core::sync::atomic::AtomicU32::new(0);
-
-/// LAB: per-channel offsets of `lambda_log_scale1` (f32 bits; 0 = none),
-/// distortion weights per channel (`lab::set_trellis_channel_shift`).
-#[cfg(feature = "lab")]
-pub(crate) static CH_SHIFT: [core::sync::atomic::AtomicU32; 3] =
-    [const { core::sync::atomic::AtomicU32::new(0) }; 3];
-
 /// Lab switches the trellis reads, fixed for one encode
 /// ([`crate::lossy::LossyLabSwitches`]); empty without `lab`.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Lab {
-    /// Exponent k of the lambda factor m^k per AQ multiplier m (0 = off).
-    #[cfg(feature = "lab")]
-    aq_exp: f32,
     /// Per-channel lambda log scale 1 offsets.
     #[cfg(feature = "lab")]
     shift: [f32; 3],
@@ -135,10 +120,6 @@ impl Lab {
         {
             use core::sync::atomic::Ordering::Relaxed;
             Self {
-                aq_exp: cfg
-                    .lab
-                    .trellis_aq_lambda_exp
-                    .unwrap_or_else(|| f32::from_bits(AQ_LAMBDA_EXP.load(Relaxed))),
                 shift: cfg.lab.trellis_channel_shift.unwrap_or_else(|| {
                     CH_SHIFT.each_ref().map(|s| f32::from_bits(s.load(Relaxed)))
                 }),
@@ -151,6 +132,12 @@ impl Lab {
         }
     }
 }
+
+/// LAB: per-channel offsets of `lambda_log_scale1` (f32 bits; 0 = none),
+/// distortion weights per channel (`lab::set_trellis_channel_shift`).
+#[cfg(feature = "lab")]
+pub(crate) static CH_SHIFT: [core::sync::atomic::AtomicU32; 3] =
+    [const { core::sync::atomic::AtomicU32::new(0) }; 3];
 
 /// The settings for channel `ch` (lab: with its channel offset).
 #[inline]
@@ -872,37 +859,9 @@ pub(crate) fn block<'a>(
     lab: &Lab,
     cands: &mut Cands,
 ) {
-    let scaled: [[f32; 64]; 3];
-    let steps = match sc.aq.get(b) {
-        Some(0) => return,
-        Some(&a) if a != 64 => {
-            let m = a as f32 * (1.0 / 64.0);
-            scaled = core::array::from_fn(|c| {
-                core::array::from_fn(|i| if i == 0 { steps[c][0] } else { steps[c][i] * m })
-            });
-            &scaled
-        }
-        _ => steps,
-    };
-    // LAB: lambda times m^k for an AQ multiplier m (k = 2 weighs the
-    // distortion in the unscaled table's steps, as flat weights do).
-    #[cfg(feature = "lab")]
-    let adjusted;
-    #[cfg(feature = "lab")]
-    let set = {
-        let k = lab.aq_exp;
-        let m = sc.aq.get(b).map_or(1.0, |&a| a as f32 * (1.0 / 64.0));
-        if k != 0.0 && m != 1.0 {
-            let log2m = crate::lossy::transfer::ln(m as f64) / core::f64::consts::LN_2;
-            adjusted = BaseTrellis {
-                lambda_log_scale1: set.lambda_log_scale1 + (k as f64 * log2m) as f32,
-                ..*set
-            };
-            &adjusted
-        } else {
-            set
-        }
-    };
+    if sc.bypass.get(b) == Some(&1) {
+        return;
+    }
     let prices = match rates {
         Rates::RunLevel(p) => p,
         Rates::Huf(hp) => {
@@ -1087,14 +1046,6 @@ pub(crate) fn check_sources(
     cfg: &LossyConfig,
 ) {
     let bw = sc.bw;
-    let aq: Vec<f32> = if sc.aq.is_empty() {
-        Vec::new()
-    } else {
-        sc.aq[r * bw..][..bw]
-            .iter()
-            .map(|&a| a.max(1) as f32 * (1.0 / 64.0))
-            .collect()
-    };
     let mut q = vec![0i32; bw * NCH * 64];
     let mut nz = vec![0u64; bw * NCH];
     for (ch, st) in steps.iter().enumerate() {
@@ -1104,14 +1055,13 @@ pub(crate) fn check_sources(
             bw,
             ch,
             &inv,
-            &aq,
             cfg.round.clamp(0.0, 0.5),
             &mut q,
             &mut nz,
         );
     }
     for x in 0..bw {
-        if sc.aq.get(r * bw + x) == Some(&0) {
+        if sc.bypass.get(r * bw + x) == Some(&1) {
             continue;
         }
         for ch in 0..NCH {

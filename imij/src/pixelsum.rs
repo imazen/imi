@@ -537,7 +537,6 @@ pub fn add_planar_pixel_checksum_with(
     file.try_reserve_exact(chunk.len())
         .map_err(|_| Error::TooLarge)?;
     file.splice(at..at, chunk);
-    let file = crate::container::locate(file)?;
     if csum {
         crate::checksum::refinish(file)
     } else {
@@ -551,7 +550,6 @@ pub fn add_pixel_checksum_with(mut file: Vec<u8>, algo: HashAlgorithm) -> Result
     let session = crate::decode_resources::DecodeSession::new(
         crate::decode_resources::DecodePolicy::default().with_output_limits(crate::Limits::NONE),
     );
-    let v4 = true;
     let f = crate::v4::file::parse_file(&file, &session)?;
     if f.header.planar.is_some() {
         return add_planar_pixel_checksum_with(file, algo);
@@ -573,8 +571,7 @@ pub fn add_pixel_checksum_with(mut file: Vec<u8>, algo: HashAlgorithm) -> Result
         }
         let n = match len {
             Some(n) => usize::try_from(n).map_err(|_| Error::TooLarge)?,
-            None if v4 => f.data.len(),
-            None => unreachable!(),
+            None => f.data.len(),
         };
         r.bytes(n)?;
     }
@@ -673,7 +670,6 @@ pub fn add_pixel_checksum_with(mut file: Vec<u8>, algo: HashAlgorithm) -> Result
     file.try_reserve_exact(chunk.len())
         .map_err(|_| Error::TooLarge)?;
     file.splice(at..at, chunk);
-    let file = crate::container::locate(file)?;
     if csum {
         crate::checksum::refinish(file)
     } else {

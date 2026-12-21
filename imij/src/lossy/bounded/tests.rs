@@ -220,8 +220,6 @@ mod session_terminal_tests {
         let mut port = Port {
             mail: mail.clone(),
             spare: Vec::new(),
-            #[cfg(feature = "lab")]
-            output_limit: None,
         };
         let mut drive = Drive {
             x: &mut port,
@@ -419,56 +417,26 @@ mod one_pass_retained_plan_tests {
                 plan_working_bytes(&deferred.plan).unwrap(),
                 plan_working_bytes(&plan(&info, &cfg).unwrap()).unwrap()
             );
-            for budgeted in [false, true] {
-                let metadata = Metadata {
-                    xmp: Some(b"retained one-pass".to_vec()),
-                    ..Metadata::default()
-                };
-                let pointer = metadata.xmp.as_ref().unwrap().as_ptr();
-                let prepared = if budgeted {
-                    SessionPlan::budgeted(
-                        info.clone(),
-                        metadata,
-                        cfg.clone(),
-                        64 << 20,
-                        64 << 20,
-                        one_pass::rate::Limits {
-                            frame_bytes: 64 << 20,
-                            band_record_bytes: 64 << 20,
-                        },
-                    )
-                } else {
-                    SessionPlan::one_pass(info.clone(), metadata, cfg.clone(), 64 << 20, 64 << 20)
-                }
-                .unwrap();
-                assert_eq!(prepared.passes(), (1, 1, 64));
-                assert!(prepared.preparation.plan.lut16.is_empty());
-                assert!(prepared.preparation.plan.input.is_none());
-                assert_eq!(prepared.metadata().xmp.as_ref().unwrap().as_ptr(), pointer);
-                let mut session = prepared.start().unwrap();
-                assert_eq!(session.passes(), (1, 1, 64));
-                assert!(matches!(
-                    session.step().unwrap(),
-                    Step::Rows { pass: 2, y0: 0, .. }
-                ));
-            }
+            let metadata = Metadata {
+                xmp: Some(b"retained one-pass".to_vec()),
+                ..Metadata::default()
+            };
+            let pointer = metadata.xmp.as_ref().unwrap().as_ptr();
+            let prepared =
+                SessionPlan::one_pass(info.clone(), metadata, cfg.clone(), 64 << 20, 64 << 20)
+                    .unwrap();
+            assert_eq!(prepared.passes(), (1, 1, 64));
+            assert!(prepared.preparation.plan.lut16.is_empty());
+            assert!(prepared.preparation.plan.input.is_none());
+            assert_eq!(prepared.metadata().xmp.as_ref().unwrap().as_ptr(), pointer);
+            let mut session = prepared.start().unwrap();
+            assert_eq!(session.passes(), (1, 1, 64));
+            assert!(matches!(
+                session.step().unwrap(),
+                Step::Rows { pass: 2, y0: 0, .. }
+            ));
             assert!(
-                SessionPlan::one_pass(info.clone(), Metadata::default(), cfg.clone(), 64 << 20, 1)
-                    .is_err()
-            );
-            assert!(
-                SessionPlan::budgeted(
-                    info,
-                    Metadata::default(),
-                    cfg.clone(),
-                    64 << 20,
-                    1,
-                    one_pass::rate::Limits {
-                        frame_bytes: 64 << 20,
-                        band_record_bytes: 64 << 20
-                    }
-                )
-                .is_err()
+                SessionPlan::one_pass(info, Metadata::default(), cfg.clone(), 64 << 20, 1).is_err()
             );
         }
     }

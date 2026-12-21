@@ -273,14 +273,6 @@ fn lossy_bytes(info: &ImageInfo, cfg: &LossyConfig, threads: usize) -> u128 {
     let dc_buffers = 2 * gbw * dc_rows * (2 * 16 + 16 + 16);
     // Gray/RGBA reconstruction stages RGB and alpha, even for narrow output.
     let staged = 2 * s.group * s.rows * (3 * bps + if alpha { bps } else { 0 });
-    // New transform kernels use bounded stack arrays, including rectangular
-    // inverse and resampling temporaries. Reserve explicitly in the aggregate
-    // plan; compact state/map readers add no heap buffer.
-    let subblock_stack = if cfg.channel_layouts != [crate::LossyChannelLayout::default(); 3] {
-        16 * KIB
-    } else {
-        0
-    };
     // Exact blocks (when the encoder may use them): the nested block-list
     // image's tables and row state, plus decoded nested stripes: the one each
     // worker is reading and the next one, shared by the workers.
@@ -304,14 +296,7 @@ fn lossy_bytes(info: &ImageInfo, cfg: &LossyConfig, threads: usize) -> u128 {
         }
         None => (0, 0),
     };
-    let local_tables = if cfg.local_ans_contexts {
-        crate::lossy::decoder_table_bytes()
-    } else {
-        0
-    };
     let worker = coefficients
-        + local_tables
-        + subblock_stack
         + dc_buffers
         + staged
         + dc_state

@@ -145,6 +145,7 @@ mod color_origin;
 mod container;
 pub mod decode_resources;
 mod decoder_memory;
+#[cfg(feature = "encode")]
 mod effort;
 #[cfg(feature = "encode")]
 mod encode;
@@ -160,6 +161,7 @@ pub use resource_hint::{MetadataLimits, ResourceHint, ResourceProfileTier, Secur
 mod frames;
 mod lossy;
 pub mod mapping;
+#[cfg(feature = "encode")]
 mod mathx;
 mod metadata;
 mod metadata_pack;
@@ -296,9 +298,6 @@ pub use frames::{
 };
 #[cfg(feature = "lab")]
 #[doc(hidden)]
-pub use lossy::LossyAqField;
-#[cfg(feature = "lab")]
-#[doc(hidden)]
 pub use lossy::LossyLabSwitches;
 #[cfg(feature = "lab")]
 #[doc(hidden)]
@@ -312,10 +311,7 @@ pub use lossy::chroma_lab;
 #[cfg(feature = "lab")]
 #[doc(hidden)]
 pub use lossy::lab_base_tables;
-pub use lossy::{
-    ButteraugliNorm, ChannelSampling, LossyChannelLayout, LossyColor, LossyEntropy, LossyQuality,
-    LossyTransform, QYbrParams,
-};
+pub use lossy::{ButteraugliNorm, LossyColor, LossyEntropy, LossyQuality, QYbrParams};
 pub use metadata::compress_metadata;
 pub use parse::header::{
     Coding, DecodeSpeed, Feature, Features, Header, Profile, ProfileVersion, supported_features,

@@ -113,27 +113,6 @@ fn main() {
                 )
                 .unwrap();
             write_and_check(&dir, "enc-alpha.imi", &enc);
-            // AQ on: DC image carries the per-block multiplier codes.
-            let info = imij::ImageInfo::new(256, 128, imij::Channels::Rgb, imij::SampleType::U8);
-            let px: Vec<u8> = (0..256u32 * 128)
-                .flat_map(|i| {
-                    let x = i % 256;
-                    let y = i / 256;
-                    let t = if (x / 16 + y / 16) % 2 == 0 { 255 } else { 0 };
-                    [t, (t / 2 + x as u8 / 4), t]
-                })
-                .collect();
-            let mut cfg = imij::ImiEncoderConfig::lossy(85.0);
-            cfg = cfg.tune_lossy(|t| {
-                t.set_aq_gamma(0.5);
-            });
-            let enc = cfg
-                .encode_samples(
-                    imij::ImageRef::new(&px, info.row_bytes(), &info),
-                    &imij::Metadata::default(),
-                )
-                .unwrap();
-            write_and_check(&dir, "enc-aq.imi", &enc);
             // Animation: frame 2 keeps most blocks of frame 1 → inter
             // coding emits the skip/reference map (nested flags bit2).
             // Frames are `fRAM` chunks, so `fields` won't see the inner
@@ -180,8 +159,7 @@ fn main() {
                 )
                 .unwrap();
             write_and_check(&dir, "enc-groups.imi", &enc);
-            // Non-default channel layout: chroma subsampled → the 0x82
-            // envelope carries the layouts field (version2).
+            // Small transforms + adaptive partitions.
             let info = imij::ImageInfo::new(128, 128, imij::Channels::Rgb, imij::SampleType::U8);
             let px: Vec<u8> = (0..128u32 * 128)
                 .flat_map(|i| {
@@ -194,23 +172,17 @@ fn main() {
                     ]
                 })
                 .collect();
-            let full = imij::LossyChannelLayout::new(
-                imij::LossyTransform::Dct8,
-                imij::ChannelSampling::Full,
-            );
-            let sub = imij::LossyChannelLayout::new(
-                imij::LossyTransform::Dct8,
-                imij::ChannelSampling::HalfBoth,
-            );
-            let cfg = imij::ImiEncoderConfig::lossy(85.0)
-                .tune_lossy(|t| t.set_channel_layouts([full, sub, sub]));
+            let cfg = imij::ImiEncoderConfig::lossy(85.0).tune_lossy(|t| {
+                t.set_small_transforms(true);
+                t.set_adaptive_partitions(true);
+            });
             let enc = cfg
                 .encode_samples(
                     imij::ImageRef::new(&px, info.row_bytes(), &info),
                     &imij::Metadata::default(),
                 )
                 .unwrap();
-            write_and_check(&dir, "enc-layout.imi", &enc);
+            write_and_check(&dir, "enc-small.imi", &enc);
             // Overhead floor: smallest possible lossy files (one block or
             // part of one) for the complete-file envelope accounting.
             for (n, dim) in [("enc-1x1.imi", 1u32), ("enc-8x8.imi", 8u32)] {

@@ -396,7 +396,6 @@ fn score_merged_ringing_and_rate(
     enc: &Enc,
     s: Shape,
     (py0, px0): (usize, usize),
-    aq: f32,
     w: &[f64; NCH],
     wt: &[[[f32; 2]; 2]; NCH],
     coder: &Coder,
@@ -407,7 +406,7 @@ fn score_merged_ringing_and_rate(
 ) {
     for (ch, px_err) in spec_err.iter_mut().enumerate() {
         kernel::inverse_full(s, px_err);
-        let first = enc.steps8[ch][1] * aq;
+        let first = enc.steps8[ch][1];
         for py in 0..s.ph() {
             for px in 0..s.pw() {
                 let mut acc = [0.0f32; 8];
@@ -524,7 +523,7 @@ pub(super) fn prune_units(sc: &mut StripeCoefs, group_bw: usize, written: &[Writ
         for r in 0..nby {
             for x in gs..ge {
                 let b = r * bw + x;
-                if sc.modes.get(b).is_some_and(|&m| m != 0) || sc.aq.get(b) == Some(&0) {
+                if sc.modes.get(b).is_some_and(|&m| m != 0) || sc.bypass.get(b) == Some(&1) {
                     continue;
                 }
                 for ch in 0..NCH {
@@ -576,16 +575,13 @@ pub(super) fn write_split(sc: &mut StripeCoefs, b: usize, so: &Solo) {
     }
 }
 
-/// Writes a chosen merged block into its parents' units (AQ codes unified).
+/// Writes a chosen merged block into its parents' units.
 fn write_merged(sc: &mut StripeCoefs, s: Shape, r: usize, bx: usize, c: &MCand) {
     debug_assert!(c.shape == s);
     for py in 0..s.ph() {
         for px in 0..s.pw() {
             let b = (r + py) * sc.bw + bx + px;
             sc.modes[b] = s.role();
-            if !sc.aq.is_empty() {
-                sc.aq[b] = c.aq;
-            }
             let p = py * s.pw() + px;
             for ch in 0..NCH {
                 let unit = &mut sc.q[(b * NCH + ch) * 64..][..64];

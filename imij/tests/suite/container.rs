@@ -465,24 +465,16 @@ fn remux_reads_every_lossy_head_record() {
         cfg.encode_samples(imij::ImageRef::new(&px, info.row_bytes(), &info), &meta)
             .unwrap()
     };
-    let aq = imij::ImiEncoderConfig::lossy(60.0).tune_lossy(|t| {
-        t.set_aq_gamma(0.5);
-    });
     let exact = imij::ImiEncoderConfig::lossy(80.0)
         .with_decode_speed(DecodeSpeed::Compact)
         .tune_lossy(|t| {
             t.set_exact_blocks(Some(3.0));
         });
-    let layouts = {
-        use imij::{ChannelSampling as S, LossyChannelLayout as L, LossyTransform as T};
-        imij::ImiEncoderConfig::lossy(60.0).tune_lossy(|t| {
-            t.set_channel_layouts([
-                L::new(T::Adaptive4, S::Full),
-                L::new(T::Dct8, S::HalfBoth),
-                L::new(T::Dct8, S::HalfBoth),
-            ])
-        })
-    };
+    let small = imij::ImiEncoderConfig::lossy(60.0)
+        .with_decode_speed(DecodeSpeed::Compact)
+        .tune_lossy(|t| {
+            t.set_small_transforms(true);
+        });
     let dc32 = imij::ImiEncoderConfig::lossy(116.0)
         .with_effort(0.0)
         .tune_lossy(|t| t.set_color(imij::LossyColor::QYbr));
@@ -497,9 +489,8 @@ fn remux_reads_every_lossy_head_record() {
         r
     };
     for (name, cfg) in [
-        ("aq", aq),
         ("exact", exact),
-        ("layouts", layouts),
+        ("small", small),
         ("dc32", dc32),
         ("qybr_custom", qybr_custom),
     ] {

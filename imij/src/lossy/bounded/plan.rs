@@ -6,8 +6,7 @@ use super::*;
 pub(super) struct Plan {
     #[cfg(feature = "rayon")]
     pub(super) threads: usize,
-    pub(super) local_ans_contexts: bool,
-    pub(super) coding_defaults: bool,
+    pub(super) model_references: bool,
     pub(super) g: Geom,
     pub(super) sb: u32,
     pub(super) nci: usize,
@@ -56,22 +55,6 @@ pub(super) struct Plan {
     /// Superblock merges (Compact): parents chosen stripe by stripe under
     /// prices a statistics pass measures over the whole image.
     pub(super) merges: Option<superblock::select::Opts>,
-    /// Channel layouts (row-local transforms and sampling per plane), their
-    /// quantizer steps (8x8 and split), and the planes whose transform is
-    /// chosen per parent.
-    pub(super) layouts: [LossyChannelLayout; 3],
-    pub(super) layout_steps: [[[f32; 64]; 2]; 3],
-    pub(super) adaptive_mask: u8,
-    /// Per-block activity AQ parameters (`aq_gamma == 0.0` disables AQ).
-    pub(super) aq_gamma: f32,
-    pub(super) aq_r0: f32,
-}
-
-impl Plan {
-    #[inline]
-    pub(super) fn aq_on(&self) -> bool {
-        self.aq_gamma != 0.0
-    }
 }
 
 // A validated plan without sample conversion tables. Only materialize() makes
@@ -124,15 +107,6 @@ pub(super) fn prepare_plan(
     info: &ImageInfo,
     cfg: &LossyConfig,
 ) -> Result<NativePreparation, Error> {
-    local_ans::validate(cfg)?;
-    if cfg.dc_coverage.is_some() {
-        return Err(Error::Unsupported(
-            "bounded nonuniform DC writer is not integrated",
-        ));
-    }
-    if cfg.coding_defaults && cfg.channel_layouts != [LossyChannelLayout::default(); 3] {
-        return Err(Error::Unsupported("scoped defaults with channel layouts"));
-    }
     #[cfg(feature = "lab")]
     crate::seeds::validate_id(cfg.seed_bank)?;
     let unsupported = Error::Unsupported;
@@ -171,36 +145,18 @@ pub(super) fn prepare_plan(
     } else {
         cfg
     };
-    if !cfg.aq_gamma.is_finite()
-        || !(0.0..=2.0).contains(&cfg.aq_gamma)
-        || !cfg.aq_r0.is_finite()
-        || (cfg.aq_gamma != 0.0 && cfg.aq_r0 <= 0.0)
-    {
-        return Err(Error::InvalidInput("invalid lossy AQ parameter"));
-    }
-    #[cfg(feature = "lab")]
-    if cfg.aq_map.is_some() || cfg.aq_field.is_some() {
-        return Err(unsupported(
-            "bounded lossy encoding excludes lab AQ maps/fields",
-        ));
-    }
-    let layouts = cfg.channel_layouts;
-    let full_layouts = layouts == [LossyChannelLayout::default(); 3];
     // As `encode_lossy_frame`.
     if cfg.small_transforms
-        && (cfg.decode_speed != Some(crate::DecodeSpeed::Compact)
-            || !full_layouts
-            || cfg.effort >= 9.0)
+        && (cfg.decode_speed != Some(crate::DecodeSpeed::Compact) || cfg.effort >= 9.0)
     {
         return Err(Error::Unsupported(
-            "small transforms require Compact stills with default layouts, effort below 9 and no trellis",
+            "small transforms require Compact stills with effort below 9 and no trellis",
         ));
     }
     #[cfg(feature = "lab")]
     if cfg.rdoq_lambda != 0.0
         || cfg.lf_pred != 0
         || cfg.trellis.is_some()
-        || cfg.lab.explicit_matrix.is_some()
         || lab_dc_step(cfg) != [0, 0]
     {
         return Err(unsupported(
@@ -247,26 +203,15 @@ pub(super) fn prepare_plan(
     // Centralized lossy effort policy: superblocks and 4x4 adaptive partitions
     // stay eligible alongside the AC trellis for `DecodeSpeed::Compact` and
     // `adaptive_partitions`, matching `encode_lossy_frame`.
-    // Channel layouts turn the trellis, merges, small transforms and exact
-    // blocks off, as there.
     let effort_plan = effort.lossy_plan(adaptive_mode(cfg));
-    let effort_trellis = trellis::for_effort_plan(effort_plan)
-        .filter(|t| quantizer_scale >= t.min_quality)
-        .filter(|_| full_layouts);
-    let sb_eligible = (effort_trellis.is_none() || adaptive_enabled(cfg))
-        && full_layouts
-        && (cfg.decode_speed.is_some()
-            || matches!(cfg.entropy, LossyEntropy::RunLevel | LossyEntropy::SplitHuf));
+    let effort_trellis =
+        trellis::for_effort_plan(effort_plan).filter(|t| quantizer_scale >= t.min_quality);
+    let entropy_allows = cfg.decode_speed.is_some()
+        || matches!(cfg.entropy, LossyEntropy::RunLevel | LossyEntropy::SplitHuf);
+    let sb_eligible = (effort_trellis.is_none() || adaptive_enabled(cfg)) && entropy_allows;
     // Small transforms: chosen by the same selector, as in `encode_lossy_frame`.
     let sb_on = superblocks_on(cfg, info, sb_eligible);
-    let small = small_on(
-        cfg,
-        info,
-        effort,
-        full_layouts
-            && (cfg.decode_speed.is_some()
-                || matches!(cfg.entropy, LossyEntropy::RunLevel | LossyEntropy::SplitHuf)),
-    );
+    let small = small_on(cfg, info, effort, entropy_allows);
     let trellis = effort_trellis.filter(|_| color.supports_trellis());
     let merges = (sb_on || small)
         .then(|| partition::build_selector_opts(cfg, effort_plan, sb_on, small, trellis.is_some()));
@@ -278,12 +223,7 @@ pub(super) fn prepare_plan(
         ));
     }
     let matrix = match cfg.matrix {
-        m @ 0..=MATRIX_LAST_PRESET => m,
-        MATRIX_EXPLICIT => {
-            return Err(unsupported(
-                "bounded lossy encoding does not write explicit tables",
-            ));
-        }
+        m @ 0..=envelope::MAX_MATRIX => m,
         _ => {
             let preferred = color.preferred_encoder_matrix();
             if QParams::from_quality(quantizer_scale, color, preferred).valid() {
@@ -307,14 +247,11 @@ pub(super) fn prepare_plan(
     let g = Geom::new(info.width, info.height, sb);
     let ci = color_index(info.channels);
     let dc_fix = dc_nearest(cfg);
-    // Deringing and white/black DC blocks need full 8x8 luma.
-    let full8_luma = layouts[0] == LossyChannelLayout::default();
-    let dering_on = dering::enabled(cfg) && full8_luma;
+    let dering_on = dering::enabled(cfg);
     let dc_rows = dc_stripe_rows(cfg, sb, info.width, info.height);
     let gcols = lossy_group_cols(cfg, g.w);
     let plan = Plan {
-        local_ans_contexts: cfg.local_ans_contexts || cfg.model_references,
-        coding_defaults: cfg.coding_defaults,
+        model_references: cfg.model_references,
         #[cfg(feature = "rayon")]
         threads: cfg.threads.max(1),
         sb,
@@ -335,12 +272,9 @@ pub(super) fn prepare_plan(
         dc_fix,
         dering_on,
         dering_cap: 2.0 * steps[0][0],
-        white_code: (matches!(kind, InputKind::U8 | InputKind::U16)
-            && full8_luma
-            && (dering_on || dc_fix))
-            .then(|| {
-                core::array::from_fn(|c| crate::mask_of(info.channel_bits(ci[c]).unwrap() as u32))
-            }),
+        white_code: (matches!(kind, InputKind::U8 | InputKind::U16) && (dering_on || dc_fix)).then(
+            || core::array::from_fn(|c| crate::mask_of(info.channel_bits(ci[c]).unwrap() as u32)),
+        ),
         u8_lin: if color == LossyColor::Xyb && kind == InputKind::U8 {
             if let Some(t) = xfer16 {
                 core::array::from_fn(|i| t.decode(i as f64 / 255.0) as f32)
@@ -367,21 +301,7 @@ pub(super) fn prepare_plan(
         lut16: Vec::new(),
         input: None,
         info: info.clone(),
-        exact: exact::policy(cfg, info, full_layouts && cfg.aq_gamma == 0.0),
-        layouts,
-        layout_steps: core::array::from_fn(|c| {
-            [false, true].map(|split| {
-                let l = layouts[c].layout(split);
-                if l == subblock::Layout::FULL8 {
-                    steps[c]
-                } else {
-                    l.steps(&steps[c])
-                }
-            })
-        }),
-        adaptive_mask: layout::adaptive_mask(&layouts),
-        aq_gamma: cfg.aq_gamma,
-        aq_r0: cfg.aq_r0,
+        exact: exact::policy(cfg, info, true),
         merges,
         alpha: if info.channels.has_alpha() {
             let bits = info.channel_bits(info.channels.count() - 1).unwrap();
@@ -608,23 +528,9 @@ impl Plan {
     /// Lossy stripe `s` quantized from `band` (rows `y0..` of the source,
     /// `rb` bytes each), as the whole-image encoder's pass 1 does.
     pub(super) fn stripe(&self, band: &[u8], y0: usize, s: usize) -> StripeCoefs {
-        self.stripe_with_aq(band, y0, s, None)
-    }
-
-    pub(super) fn stripe_with_aq(
-        &self,
-        band: &[u8],
-        y0: usize,
-        s: usize,
-        aq_code: Option<u8>,
-    ) -> StripeCoefs {
         #[cfg(feature = "rayon")]
-        if self.threads > 1
-            && !self.aq_on()
-            && self.g.bw > 32
-            && self.layouts == [LossyChannelLayout::default(); 3]
-        {
-            return self.parallel_stripe(band, y0, s, self.threads, aq_code);
+        if self.threads > 1 && self.g.bw > 32 {
+            return self.parallel_stripe(band, y0, s, self.threads);
         }
         let g = &self.g;
         let pw = self.pw;
@@ -635,96 +541,22 @@ impl Plan {
         let mut planes = vec![0.0f32; NCH * 8 * pw];
         let mut extremes: Vec<(u64, bool)> = Vec::with_capacity(g.bw);
         let mut coefs = vec![0.0f32; g.bw * 64];
-        // Per parent, the planes coded split (adaptive layouts only).
-        let mut modes = vec![
-            0u8;
-            if self.adaptive_mask != 0 {
-                nby * g.bw
-            } else {
-                0
-            }
-        ];
-        let activity_on = aq_code.is_none() && self.aq_on();
-        let mut aq_codes = if let Some(a) = aq_code {
-            vec![a; nby * g.bw]
-        } else if activity_on {
-            vec![64u8; nby * g.bw]
-        } else {
-            Vec::new()
-        };
-        let mut aq: Vec<f32> = if let Some(a) = aq_code {
-            vec![a as f32 / 64.0; g.bw]
-        } else if activity_on {
-            vec![1.0f32; g.bw]
-        } else {
-            Vec::new()
-        };
         for r in 0..nby {
             self.fill_block_row(band, y0, by0 + r, &mut planes, &mut extremes);
             let qr = &mut q[r * g.bw * NCH * 64..][..g.bw * NCH * 64];
             let nr = &mut nz[r * g.bw * NCH..][..g.bw * NCH];
             for ch in 0..NCH {
-                let layout = self.layouts[ch];
-                if layout.layout(false) == subblock::Layout::FULL8 || (activity_on && ch == 0) {
-                    enc_simd::fdct_row(
-                        &planes[ch * 8 * pw..][..8 * pw],
-                        pw,
-                        g.bw,
-                        &self.cm,
-                        &mut coefs,
-                    );
-                }
-                if activity_on && ch == 0 {
-                    let r0 = self.aq_r0 * self.steps[0][1];
-                    for bx in 0..g.bw {
-                        let c = &coefs[bx * 64..][..64];
-                        let act = c[1..].iter().map(|v| v.abs()).sum::<f32>() / 63.0;
-                        let m = transfer::pow((act / r0).max(1e-6) as f64, self.aq_gamma as f64)
-                            .clamp(0.5, 2.0);
-                        let a = (m * 64.0 + 0.5) as u8;
-                        aq_codes[r * g.bw + bx] = a;
-                        aq[bx] = a as f32 * (1.0 / 64.0);
-                    }
-                }
-                if layout == LossyChannelLayout::default() {
-                    enc_simd::quant_row(
-                        &coefs,
-                        g.bw,
-                        ch,
-                        &self.inv_steps[ch],
-                        &aq,
-                        self.round,
-                        qr,
-                        nr,
-                    );
-                    if self.dc_fix {
-                        let ext = (ch == 0 && self.white_code.is_some()).then_some(&extremes[..]);
-                        dc_row(&coefs, g.bw, ch, self.inv_steps[ch][0], ext, qr, nr);
-                    }
-                } else {
-                    // As `encode_lossy_frame`: the row's transforms (and per
-                    // parent choices) from the plane rows.
-                    let mr = if modes.is_empty() {
-                        &mut [][..]
-                    } else {
-                        &mut modes[r * g.bw..(r + 1) * g.bw]
-                    };
-                    layout::encode_row(
-                        &planes[ch * 8 * pw..][..8 * pw],
-                        pw,
-                        g.bw,
-                        ch,
-                        layout,
-                        &self.layout_steps[ch],
-                        self.steps[ch][1],
-                        &coefs,
-                        &aq,
-                        self.round,
-                        if self.dc_fix { 0.5 } else { self.round },
-                        qr,
-                        nr,
-                        mr,
-                    );
+                enc_simd::fdct_row(
+                    &planes[ch * 8 * pw..][..8 * pw],
+                    pw,
+                    g.bw,
+                    &self.cm,
+                    &mut coefs,
+                );
+                enc_simd::quant_row(&coefs, g.bw, ch, &self.inv_steps[ch], self.round, qr, nr);
+                if self.dc_fix {
+                    let ext = (ch == 0 && self.white_code.is_some()).then_some(&extremes[..]);
+                    dc_row(&coefs, g.bw, ch, self.inv_steps[ch][0], ext, qr, nr);
                 }
             }
         }
@@ -734,8 +566,8 @@ impl Plan {
             bw: g.bw,
             q,
             nz,
-            aq: aq_codes,
-            modes,
+            bypass: Vec::new(),
+            modes: Vec::new(),
             splits: Vec::new(),
         }
     }
@@ -750,7 +582,6 @@ impl Plan {
         y0: usize,
         stripe: usize,
         threads: usize,
-        aq_code: Option<u8>,
     ) -> StripeCoefs {
         struct Work<'a> {
             bx: usize,
@@ -795,7 +626,6 @@ impl Plan {
             let mut planes = vec![0.0f32; NCH * 8 * pw];
             let mut extremes = Vec::with_capacity(blocks);
             let mut coefs = vec![0.0f32; blocks * 64];
-            let aq: Vec<f32> = aq_code.map_or_else(Vec::new, |a| vec![a as f32 / 64.0; blocks]);
             for (by, q, nz) in rows {
                 self.fill_block_row_columns(
                     band,
@@ -813,16 +643,7 @@ impl Plan {
                         &self.cm,
                         &mut coefs,
                     );
-                    enc_simd::quant_row(
-                        &coefs,
-                        blocks,
-                        ch,
-                        &self.inv_steps[ch],
-                        &aq,
-                        self.round,
-                        q,
-                        nz,
-                    );
+                    enc_simd::quant_row(&coefs, blocks, ch, &self.inv_steps[ch], self.round, q, nz);
                     if self.dc_fix {
                         let ext = (ch == 0 && self.white_code.is_some()).then_some(&extremes[..]);
                         dc_row(&coefs, blocks, ch, self.inv_steps[ch][0], ext, q, nz);
@@ -847,7 +668,7 @@ impl Plan {
             bw,
             q,
             nz,
-            aq: aq_code.map_or_else(Vec::new, |a| vec![a; nby * bw]),
+            bypass: Vec::new(),
             modes: Vec::new(),
             splits: Vec::new(),
         }
@@ -878,11 +699,6 @@ impl Plan {
         let rows = |by: usize, planes: &mut [f32], extremes: &mut Vec<(u64, bool)>| {
             self.fill_block_row(band, y0, by, planes, extremes)
         };
-        // Exact masks use 0 = lossy, 1 = exact; trellis block codes use 64 =
-        // ordinary quantization, 0 = keep (as `finish_lossy_frame`).
-        if self.exact.is_some() {
-            exact_aq_to_selector(units);
-        }
         let last = passes.len().saturating_sub(1);
         for (k, pass) in passes.iter().enumerate() {
             let lmap = if k == 0 || closed_lambda.is_empty() {
@@ -928,43 +744,11 @@ impl Plan {
             )?;
             stream.push_stripe(st)?;
         }
-        if self.exact.is_some() {
-            exact_aq_to_wire(units);
-        }
         Ok(())
     }
 
-    /// Superblock merges of `stripes` leaving `sc.aq` in internal selector /
-    /// trellis form (`64 = ordinary, 0 = exact/keep`).
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn merge_internal(
-        &self,
-        sel: &superblock::select::Selector,
-        mut stripes: Vec<StripeCoefs>,
-        band: &[u8],
-        y0: usize,
-        open_lambda: &[f32],
-        lambda_by0: usize,
-        threads: usize,
-        stop: &dyn how_far::Stop,
-    ) -> Result<Vec<StripeCoefs>, Error> {
-        let rows = |by: usize, planes: &mut [f32], extremes: &mut Vec<(u64, bool)>| {
-            self.fill_block_row(band, y0, by, planes, extremes)
-        };
-        if self.exact.is_some() {
-            exact_aq_to_selector(&mut stripes);
-        }
-        crate::par::par_map(stripes, threads, |_, sc| {
-            sel.stripe_with_lambda(sc, &rows, open_lambda, lambda_by0, stop)
-        })
-        .into_iter()
-        .collect()
-    }
-
-    /// Superblock merges of `stripes` (from `band`, rows `y0..`) under
-    /// `sel`'s prices, as `encode_lossy_frame` applies them after marking
-    /// exact blocks: exact parents take block code 0 (never merged) for the
-    /// choice and get their codes back after it.
+    /// Superblock merges of `stripes` (from `band`, rows `y0..`) under `sel`'s
+    /// prices, as `encode_lossy_frame` applies them after marking exact blocks.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn merge(
         &self,
@@ -977,20 +761,14 @@ impl Plan {
         threads: usize,
         stop: &dyn how_far::Stop,
     ) -> Result<Vec<StripeCoefs>, Error> {
-        let mut stripes = self.merge_internal(
-            sel,
-            stripes,
-            band,
-            y0,
-            open_lambda,
-            lambda_by0,
-            threads,
-            stop,
-        )?;
-        if self.exact.is_some() {
-            exact_aq_to_wire(&mut stripes);
-        }
-        Ok(stripes)
+        let rows = |by: usize, planes: &mut [f32], extremes: &mut Vec<(u64, bool)>| {
+            self.fill_block_row(band, y0, by, planes, extremes)
+        };
+        crate::par::par_map(stripes, threads, |_, sc| {
+            sel.stripe_with_lambda(sc, &rows, open_lambda, lambda_by0, stop)
+        })
+        .into_iter()
+        .collect()
     }
 
     /// The full-width stripes of band `[by0, by1)` from `band` (rows `y0..`).
@@ -1117,12 +895,11 @@ pub(super) fn plan_working_bytes(p: &Plan) -> Result<u64, Error> {
         0
     };
     let trellis = if p.trellis.is_some() { coefs } else { 0 };
-    let local = if p.local_ans_contexts {
+    let local = if p.model_references {
         8 * coefs + (8 << 20)
     } else {
         0
     };
-    let defaults = if p.coding_defaults { blocks * 32 } else { 0 };
     let open_lambda = if p.needs_open_lambda() {
         let n_bands = p.g.bh.div_ceil(p.work.max(1)) as u128;
         // Boundary first-row cache + 3-row stream buffers + band cursor (`min_q`,
@@ -1162,7 +939,6 @@ pub(super) fn plan_working_bytes(p: &Plan) -> Result<u64, Error> {
             + select
             + trellis
             + local
-            + defaults
             + open_lambda
             + closed_lambda
             + (8 << 20),

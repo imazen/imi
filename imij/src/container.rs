@@ -13,10 +13,12 @@
 
 use alloc::vec::Vec;
 
+#[cfg(any(feature = "encode", feature = "std"))]
+use crate::parse::header::read_header_sized;
 use crate::parse::header::{
-    Coding, DecodeSpeed, EXT_LOCATOR, F_ALL, F_ALPHA, F_BITS, F_CHANNELS, F_CICP, F_CODING,
-    F_FEATURES, F_ORIENT, F_SAMPLE, F_SPEED, Features, HEADER_VERSION, Header, ParsedHeader,
-    SIGNATURE, implied_features, read_header, read_header_sized,
+    Coding, DecodeSpeed, F_ALL, F_ALPHA, F_BITS, F_CHANNELS, F_CICP, F_CODING, F_FEATURES,
+    F_ORIENT, F_SAMPLE, F_SPEED, Features, HEADER_VERSION, Header, ParsedHeader, SIGNATURE,
+    implied_features, read_header,
 };
 use crate::{ByteReader, Channels, Cicp, Error, ImageInfo, SampleType, put_varint};
 
@@ -257,11 +259,8 @@ pub(crate) fn write_head_v4_features(
     use crate::parse::header::Feature;
     let features = features
         .without(Feature::UnitOrdinals)
-        .without(Feature::LocalAnsContexts)
         .without(Feature::SeedBankIds)
-        .without(Feature::CodingDefaults)
-        .without(Feature::ModelReferences)
-        .without(Feature::DcCoverage);
+        .without(Feature::ModelReferences);
     write_head_form(
         out, info, meta, coding, color, speed, features, false, 4, false,
     )
@@ -525,14 +524,17 @@ pub(crate) fn write_planar_head(
     planar: &crate::PlanarInfo,
     meta: &crate::Metadata,
     outer_coding: Coding,
+    outer_lossy_color: Option<crate::LossyColor>,
     speed: DecodeSpeed,
     features: Features,
 ) -> Result<(), Error> {
     use crate::parse::header::Feature;
-    planar.validate(outer_coding).map_err(|e| match e {
-        Error::Corrupt(m) => Error::InvalidInput(m),
-        other => other,
-    })?;
+    planar
+        .validate(outer_coding, outer_lossy_color)
+        .map_err(|e| match e {
+            Error::Corrupt(m) => Error::InvalidInput(m),
+            other => other,
+        })?;
     let alpha_mode = match planar.alpha_mode() {
         crate::AlphaMode::Straight => 0u8,
         crate::AlphaMode::Premultiplied => 1,
@@ -547,11 +549,8 @@ pub(crate) fn write_planar_head(
     }
     let mut features = features
         .without(Feature::UnitOrdinals)
-        .without(Feature::LocalAnsContexts)
         .without(Feature::SeedBankIds)
-        .without(Feature::CodingDefaults)
         .without(Feature::ModelReferences)
-        .without(Feature::DcCoverage)
         .union(planar.required_sample_features(outer_coding));
     if alpha_mode >= 2 {
         features = features.with(Feature::AlphaInterpretation);
@@ -559,9 +558,10 @@ pub(crate) fn write_planar_head(
     if outer_coding == Coding::Lossy {
         features = features.without(Feature::Lossy);
     }
-    let coding_byte = match outer_coding {
-        Coding::Lossless => 0u8,
-        Coding::Lossy => 1u8,
+    let coding_byte = match (outer_coding, outer_lossy_color) {
+        (Coding::Lossless, _) => 0u8,
+        (Coding::Lossy, Some(crate::LossyColor::QYbr)) => 2u8,
+        (Coding::Lossy, _) => 1u8,
     };
     let orient = match meta.orientation {
         0 => 1,
@@ -583,7 +583,7 @@ pub(crate) fn write_planar_head(
         None
     };
     let mut planar_record = Vec::with_capacity(32);
-    planar.encode_header_record(outer_coding, &mut planar_record)?;
+    planar.encode_header_record(outer_coding, outer_lossy_color, &mut planar_record)?;
 
     let mut present = 0u64;
     present |= u64::from(coding_byte != 0) * F_CODING;
@@ -1457,23 +1457,13 @@ pub(crate) fn insert_before_data(
         put_chunk(&mut out, t, d);
     }
     out.extend_from_slice(&file[at..]);
-    // The chunks before DATA changed: refresh the DATA locator.
-    locate(out)
-}
-
-/// Writes, refreshes or removes the DATA locator of a complete file: a file
-/// whose DATA head has a unit table hint gets one, any other file loses a
-/// stale one. Writers call it last, after every chunk before DATA is in
-/// place.
-pub(crate) fn locate(file: Vec<u8>) -> Result<Vec<u8>, Error> {
-    let mut r = ByteReader::new(&file);
-    read_header_sized(&mut r)?;
-    with_extension(file, EXT_LOCATOR, None)
+    Ok(out)
 }
 
 /// `file` with header extension `id` set to `rec` (or removed for `None`),
 /// the records kept in strictly increasing id order (SPEC 1.0). Returns
 /// `file` itself when nothing changes.
+#[cfg(any(feature = "encode", feature = "std"))]
 pub(crate) fn with_extension(file: Vec<u8>, id: u64, rec: Option<&[u8]>) -> Result<Vec<u8>, Error> {
     let mut r = ByteReader::new(&file);
     let hp = read_header_sized(&mut r)?;

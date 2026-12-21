@@ -217,7 +217,7 @@ fn u16_color_and_transfer_error_are_measured_separately() {
         let lut: Vec<f32> = (0..65536)
             .map(|c| transfer.decode(c as f64 / 65535.0) as f32)
             .collect();
-        let table = transfer.table();
+        let table = transfer.uses_table().then(|| transfer.table());
         let maximum = transfer.linear_max_f32();
         let scale = LossyColor::Xyb.default_scales();
         let inv = scale.map(|v| 1.0 / v);
@@ -232,22 +232,35 @@ fn u16_color_and_transfer_error_are_measured_separately() {
             });
             forward(&mut planes, LossyColor::Xyb, 65535.0, scale);
             for (i, &rgb) in source.iter().enumerate() {
-                transfer_error.add(
-                    rgb,
-                    rgb.map(|v| transfer::encode16(&table, maximum, lut[v as usize])),
-                );
-                let linear = color::inverse_xyb_linear(inv, core::array::from_fn(|c| planes[c][i]));
-                assert!(linear.iter().all(|v| v.is_finite()));
-                color_error.add(rgb, linear.map(|v| transfer::encode16(&table, maximum, v)));
+                if let Some(table) = table.as_deref() {
+                    transfer_error.add(
+                        rgb,
+                        rgb.map(|v| transfer::encode16(table, maximum, lut[v as usize])),
+                    );
+                    let linear =
+                        color::inverse_xyb_linear(inv, core::array::from_fn(|c| planes[c][i]));
+                    assert!(linear.iter().all(|v| v.is_finite()));
+                    color_error.add(rgb, linear.map(|v| transfer::encode16(table, maximum, v)));
+                } else {
+                    let srgb =
+                        xyb_power::srgb_power_d6_px(inv, core::array::from_fn(|c| planes[c][i]));
+                    assert!(srgb.iter().all(|v| v.is_finite()));
+                    color_error.add(
+                        rgb,
+                        srgb.map(|v| color::rne_pos(v.clamp(0.0, 65535.0)) as u16),
+                    );
+                }
             }
         }
-        transfer_error.report(&format!("U16 {transfer:?} transfer-only sampled"));
+        if table.is_some() {
+            transfer_error.report(&format!("U16 {transfer:?} transfer-only sampled"));
+            assert!(
+                transfer_error.maximum <= 2,
+                "{transfer:?} {transfer_error:?}"
+            );
+        }
         color_error.report(&format!("U16 {transfer:?} XYB+transfer sampled"));
         assert_eq!(color_error.pixels, cases.len() as u64);
-        assert!(
-            transfer_error.maximum <= 2,
-            "{transfer:?} {transfer_error:?}"
-        );
     }
 }
 
@@ -264,7 +277,7 @@ fn separate_color_dct_arithmetic_and_quantization() {
         let lut: Vec<f32> = (0..65536)
             .map(|c| transfer.decode(c as f64 / 65535.0) as f32)
             .collect();
-        let table = transfer.table();
+        let table = transfer.uses_table().then(|| transfer.table());
         for color in [LossyColor::QYbr, LossyColor::Xyb] {
             let xyb = color == LossyColor::Xyb;
             let scale = envelope::defaults(color, InputKind::U16);
@@ -299,7 +312,6 @@ fn separate_color_dct_arithmetic_and_quantization() {
                         1,
                         c,
                         &steps[c].map(|v| 1.0 / v),
-                        &[],
                         0.4,
                         &mut q,
                         &mut nz,
@@ -317,8 +329,14 @@ fn separate_color_dct_arithmetic_and_quantization() {
                     for i in 0..64 {
                         let coded = core::array::from_fn(|c| p[c][i]);
                         let output = if xyb {
-                            color::inverse_xyb_linear(inverse, coded)
-                                .map(|v| transfer::encode16(&table, transfer.linear_max_f32(), v))
+                            if let Some(table) = table.as_deref() {
+                                color::inverse_xyb_linear(inverse, coded).map(|v| {
+                                    transfer::encode16(table, transfer.linear_max_f32(), v)
+                                })
+                            } else {
+                                xyb_power::srgb_power_d6_px(inverse, coded)
+                                    .map(|v| color::rne_pos(v.clamp(0.0, 65535.0)) as u16)
+                            }
                         } else {
                             qybr::inverse_px(qybr::QYbrParams::SRGB, 65535.0, inverse, coded)
                                 .map(|v| color::rne_pos(v.clamp(0.0, 65535.0)) as u16)

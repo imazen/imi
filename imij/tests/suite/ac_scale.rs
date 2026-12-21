@@ -107,52 +107,6 @@ fn ac_control_matches_bounded_and_region_routes() {
 }
 
 #[cfg(feature = "lab")]
-#[test]
-fn header_ac_scale_reproduces_constant_aq_pixels_without_fourth_channel() {
-    let (info, px, stride) = fixture(67, 43);
-    let image = ImageRef::new(&px, stride, &info);
-    for color in [LossyColor::Xyb, LossyColor::QYbr] {
-        for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
-            for q in [5., 10., 40., 90., 100.] {
-                let base = config(q, color, entropy);
-                let cfg = base.clone().tune_lossy(|t| t.set_ac_scale(0.5));
-                let map = vec![
-                    32;
-                    info.width().div_ceil(8) as usize
-                        * info.height().div_ceil(8) as usize
-                ];
-                let old = base
-                    .clone()
-                    .tune_lossy(|t| t.lab_mut().aq_map = Some(map.into()))
-                    .encode_samples(image, &Metadata::default())
-                    .unwrap();
-                let new = cfg.encode_samples(image, &Metadata::default()).unwrap();
-                assert_eq!(
-                    imij::decode(&new).unwrap().1,
-                    imij::decode(&old).unwrap().1,
-                    "q{q} {color:?} {entropy:?}"
-                );
-                assert_eq!(
-                    imij::lab::lossy_dc_image(&new)
-                        .unwrap()
-                        .0
-                        .channels()
-                        .count(),
-                    3
-                );
-                assert_eq!(
-                    imij::lab::lossy_dc_image(&old)
-                        .unwrap()
-                        .0
-                        .channels()
-                        .count(),
-                    4
-                );
-            }
-        }
-    }
-}
-
 #[cfg(feature = "lab")]
 #[test]
 fn dc_compensation_refuses_fractional_or_overflowing_wire_codes() {
@@ -384,7 +338,6 @@ fn ac_scale_one_pass_native_depths_keep_dc_alpha_and_pre_next_source_rows() {
                             .tune_lossy(|t| {
                                 t.set_color(color);
                                 t.set_entropy(entropy);
-                                t.set_aq_gamma(0.0);
                                 t.set_stripe_block_rows(stripe_rows);
                                 t.set_small_transforms(false);
                                 t.set_adaptive_partitions(false);
@@ -443,7 +396,6 @@ fn invalid_ac_scale_refuses_before_any_one_pass_source_request() {
             .with_effort(0.0)
             .tune_lossy(|t| {
                 t.set_ac_scale(scale);
-                t.set_aq_gamma(0.0);
             });
         assert!(matches!(
             BoundedLossySession::one_pass(

@@ -293,34 +293,20 @@ fn single_source_traversal_is_planned_for_plain_and_budgeted_streaming() {
                                 t.set_entropy(entropy);
                             });
                         let src = graphic(&info);
-                        for budgeted in [false, true] {
-                            let session = if budgeted {
-                                BoundedLossySession::one_pass_budgeted(
-                                    info.clone(),
-                                    &Metadata::default(),
-                                    &cfg,
-                                    64 << 20,
-                                    64 << 20,
-                                    64 << 20,
-                                    64 << 20,
-                                )
-                            } else {
-                                BoundedLossySession::one_pass(
-                                    info.clone(),
-                                    &Metadata::default(),
-                                    &cfg,
-                                    64 << 20,
-                                    64 << 20,
-                                )
-                            }
-                            .unwrap();
-                            let r = drive(&info, &src, session);
-                            assert_eq!((r.planned.min, r.planned.max), (1, 1));
-                            assert_eq!(r.planned.band_rows, (stripe * 8).min(info.height()));
-                            assert_eq!(r.passes, [2], "native pass label is not pass count");
-                            assert!(r.last_analysis_rows.is_none());
-                            assert_eq!(check("single-pass", &r, info.height()), 1);
-                        }
+                        let session = BoundedLossySession::one_pass(
+                            info.clone(),
+                            &Metadata::default(),
+                            &cfg,
+                            64 << 20,
+                            64 << 20,
+                        )
+                        .unwrap();
+                        let r = drive(&info, &src, session);
+                        assert_eq!((r.planned.min, r.planned.max), (1, 1));
+                        assert_eq!(r.planned.band_rows, (stripe * 8).min(info.height()));
+                        assert_eq!(r.passes, [2], "native pass label is not pass count");
+                        assert!(r.last_analysis_rows.is_none());
+                        assert_eq!(check("single-pass", &r, info.height()), 1);
                     }
                 }
             }

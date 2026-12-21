@@ -10,8 +10,8 @@
 include!("common_core.rs");
 
 use imij::{
-    ChannelSampling, Channels, ImageInfo, LossyChannelLayout, LossyColor, LossyEntropy,
-    LossyTransform, Metadata, SampleType, StreamDecoder, decode_with_limits,
+    Channels, ImageInfo, LossyColor, LossyEntropy, Metadata, SampleType, StreamDecoder,
+    decode_with_limits,
 };
 
 const SAMPLES: [SampleType; 5] = [
@@ -70,30 +70,6 @@ fn pixels(w: u32, h: u32, bpp: usize, data: &[u8], seed: u8) -> Vec<u8> {
     v
 }
 
-/// The layout set for one input, from two flag bits.
-fn layouts(sel: usize) -> [LossyChannelLayout; 3] {
-    use ChannelSampling::{Full, HalfBoth, HalfHorizontal, HalfVertical};
-    use LossyTransform::{Adaptive4, Dct2, Dct4, Dct8};
-    match sel % 4 {
-        0 => [LossyChannelLayout::default(); 3],
-        1 => [
-            LossyChannelLayout::new(Dct8, Full),
-            LossyChannelLayout::new(Dct4, Full),
-            LossyChannelLayout::new(Dct2, Full),
-        ],
-        2 => [
-            LossyChannelLayout::new(Dct8, Full),
-            LossyChannelLayout::new(Dct8, HalfHorizontal),
-            LossyChannelLayout::new(Dct8, HalfVertical),
-        ],
-        _ => [
-            LossyChannelLayout::new(Adaptive4, Full),
-            LossyChannelLayout::new(Adaptive4, HalfBoth),
-            LossyChannelLayout::new(Dct4, HalfBoth),
-        ],
-    }
-}
-
 pub fn run(input: &[u8]) {
     let Some(case) = Case::decode(input) else {
         return;
@@ -137,7 +113,8 @@ pub fn run(input: &[u8]) {
         });
     });
     cfg = cfg.tune_lossy(|t| {
-        t.set_channel_layouts(layouts((case.flags >> 12) as usize & 3));
+        t.set_small_transforms(case.flags & (1 << 12) != 0);
+        t.set_adaptive_partitions(case.flags & (1 << 13) != 0);
     });
     cfg = cfg.tune_lossy(|t| {
         t.set_compact_streams(case.flags & (1 << 2) != 0);

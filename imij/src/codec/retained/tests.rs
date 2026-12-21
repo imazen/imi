@@ -620,7 +620,6 @@ mod streaming {
             .with_effort(0.0)
             .with_prefer_streaming(true)
             .tune_lossy(|t| {
-                t.aq_gamma = 0.0;
                 t.stripe_block_rows = 1;
                 t.entropy = entropy;
             })

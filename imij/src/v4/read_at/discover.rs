@@ -44,7 +44,7 @@ pub(super) fn directory<R: ReadAt, C: Fn() -> bool + Sync>(
                 let role = u8::try_from(input.varint()?)
                     .map_err(|_| Error::Corrupt("V4 discovered model role"))?;
                 let id = input.varint()?;
-                (EntryKind::model_lifetime(input.varint()?)?, role, id)
+                (EntryKind::Model, role, id)
             }
             65 => (EntryKind::TileBegin, 0, input.varint()?),
             67 => {

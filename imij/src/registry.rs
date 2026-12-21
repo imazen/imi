@@ -47,12 +47,9 @@ feature_ids! {
     FEATURE_NEAR_LOSSLESS = 4, "near_lossless";
     FEATURE_FLOAT_SHIFT = 5, "float_shift";
     FEATURE_MIXED_PAGES = 6, "mixed_pages";
-    FEATURE_DEQUANT_PRESETS = 7, "dequant_presets";
-    FEATURE_EXPLICIT_TABLES = 8, "explicit_tables";
     FEATURE_OFFSET_MAP = 11, "offset_map";
     FEATURE_SUPERBLOCKS = 12, "superblocks";
     FEATURE_BILEVEL = 13, "bilevel";
-    FEATURE_CHANNEL_LAYOUTS = 14, "channel_layouts";
     FEATURE_SAMPLES_32 = 15, "samples_32";
     FEATURE_LOSSY = 16, "lossy";
     FEATURE_SMALL_TRANSFORMS = 17, "small_transforms";
@@ -64,11 +61,8 @@ feature_ids! {
     FEATURE_TEMPLATE_PALETTES = 24, "template_palettes";
     FEATURE_VALUE_TABLES = 25, "value_tables";
     FEATURE_UNIT_ORDINALS = 26, "unit_ordinals";
-    FEATURE_LOCAL_ANS = 27, "local_ans_contexts";
     FEATURE_SEED_BANK_IDS = 28, "seed_bank_ids";
-    FEATURE_CODING_DEFAULTS = 29, "coding_defaults";
     FEATURE_MODEL_REFERENCES = 30, "model_references";
-    FEATURE_DC_COVERAGE = 31, "dc_coverage";
     FEATURE_ADAPTIVE_COLOR = 32, "adaptive_color";
     FEATURE_ADAPTIVE_MODELS = 33, "adaptive_models";
     FEATURE_ZSTD_GROUPS = 34, "zstd_groups";
@@ -80,7 +74,6 @@ feature_ids! {
 
 record_ids! {
     HEADER_CHECKSUM = 2, "header", "file checksum announcement", "ignorable", "none";
-    HEADER_LOCATOR = 4, "header", "DATA locator", "ignorable", "none";
     HEADER_FLOAT_GUARANTEES = 6, "header", "V4 float sample guarantees", "ignorable", "none";
     HEADER_RESOURCE_HINT = 8, "header", "metadata resource hint", "ignorable", "none";
     HEADER_PARAMETRIC_CICP = 31, "header", "parametric CICP color extension", "critical", "parametric_cicp";
@@ -88,21 +81,15 @@ record_ids! {
     HEAD_UNIT_TABLE = 10, "lossless and lossy heads", "unit table hint", "ignorable", "none";
     HEAD_UNIT_RESERVE = 12, "lossless and lossy heads", "unit table reservation", "ignorable", "none";
     HEAD_EXACT = 5, "lossy head", "exact blocks declaration", "critical", "exact_blocks";
-    HEAD_AQ = 7, "lossy head", "AQ block codes", "critical", "lossy";
     HEAD_KEEP = 9, "lossy head", "keep blocks", "critical", "lossy";
     HEAD_DC32 = 11, "lossy head", "i32 DC image", "critical", "samples_32";
-    HEAD_EXPLICIT = 13, "lossy head", "explicit quantization tables", "critical", "explicit_tables";
     HEAD_NEAR = 19, "lossless head", "near-lossless bounds", "critical", "near_lossless";
     HEAD_SUPERBLOCKS = 21, "lossy head", "superblocks declaration", "critical", "superblocks";
     HEAD_SMALL_TRANSFORMS = 23, "lossy head", "joint superblock and small-transform map", "critical", "small_transforms";
     HEAD_BILEVEL = 25, "lossless head", "bilevel probability table", "critical", "bilevel";
     HEAD_TEMPLATE = 35, "lossless head", "template palette tables", "critical", "template_palettes";
     HEAD_UNIT_ORDINALS = 37, "lossless and lossy heads", "unit record ordinals", "critical", "unit_ordinals";
-    HEAD_LOCAL_ANS = 39, "lossy head", "independent AC unit ANS models", "critical", "local_ans_contexts";
-    HEAD_CODING_DEFAULTS = 41, "lossy head", "scoped coding defaults", "critical", "coding_defaults";
     HEAD_MODEL_REFERENCES = 43, "lossy head", "typed independent DC and AC model references", "critical", "model_references";
-    HEAD_DC_COVERAGE = 45, "lossy head", "consecutive DC coverage", "critical", "dc_coverage";
-    HEAD_LAYOUTS = 27, "lossy head", "channel layouts", "critical", "channel_layouts";
     FRAME_REFERENCE = 111, "frame records", "earlier image ordinal and decoded raster hash", "critical", "sequence_items";
     UNIT_DC = 51, "unit records", "DC image stripe", "critical", "lossy";
     UNIT_ALPHA = 53, "unit records", "alpha image stripe", "critical", "lossy";
@@ -124,42 +111,6 @@ record_ids! {
     DIRECTORY_RECORD_PAGES = 99, "plane directory", "paged record authority", "critical", "none";
     DIRECTORY_IMAGES = 101, "plane directory", "native image views", "critical", "none";
     DIRECTORY_PLANE_PARAMETRIC_CICP = 103, "plane directory", "per-plane parametric CICP", "critical", "parametric_cicp";
-}
-
-/// The header version whose record ids the tables above translate.
-pub(crate) const LEGACY_HEADER_VERSION: u8 = 2;
-
-/// A unit main or side record id read under header `version`, as assigned here.
-pub(crate) const fn unit_id(version: u8, id: u64) -> u64 {
-    {
-        let _ = version;
-        id
-    }
-}
-
-/// A plane directory entry id read under header `version`, as assigned here.
-pub(crate) const fn directory_id(version: u8, id: u64) -> u64 {
-    {
-        let _ = version;
-        id
-    }
-}
-
-/// The wire id to emit when extending an image with a validated header
-/// version. The directory must use the retained primary image's numbering.
-pub(crate) const fn directory_wire_id(version: u8, id: u64) -> Option<u64> {
-    {
-        let _ = version;
-        Some(id)
-    }
-}
-
-/// A frame record id read under header `version`, as assigned here.
-pub(crate) const fn frame_id(version: u8, id: u64) -> u64 {
-    {
-        let _ = version;
-        id
-    }
 }
 
 /// The side record (even, ignorable) that may precede unit main record

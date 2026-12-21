@@ -62,28 +62,22 @@ pub use sink::{Captured, GroupRec, SeedRec, TableRec, capture};
 pub(crate) use sink::{record_group, record_seed, record_table, with_role};
 
 /// Without the lab sink: no recording.
-#[cfg(not(all(feature = "lab", feature = "std")))]
+#[cfg(all(feature = "encode", not(all(feature = "lab", feature = "std"))))]
 mod nosink {
-    use super::Kind;
-    #[cfg(feature = "encode")]
-    use super::Role;
+    use super::{Kind, Role};
     #[inline(always)]
-    #[cfg(feature = "encode")]
     pub(crate) fn with_role<R>(_: Role, f: impl FnOnce() -> R) -> R {
         f()
     }
     #[inline(always)]
     pub(crate) fn record_table(_: Kind, _: [u8; 3], _: &[u64], _: impl FnOnce() -> (u64, f64)) {}
     #[inline(always)]
-    #[cfg(feature = "encode")]
     pub(crate) fn record_group(_: u8, _: impl FnOnce() -> (u64, u64, u32)) {}
     #[inline(always)]
     pub(crate) fn record_seed(_: Kind, _: [u8; 3], _: u8, _: f64) {}
 }
 #[cfg(all(feature = "encode", not(all(feature = "lab", feature = "std"))))]
-pub(crate) use nosink::{record_group, with_role};
-#[cfg(not(all(feature = "lab", feature = "std")))]
-pub(crate) use nosink::{record_seed, record_table};
+pub(crate) use nosink::{record_group, record_seed, record_table, with_role};
 
 #[cfg(all(feature = "lab", feature = "std"))]
 mod sink {
@@ -247,6 +241,7 @@ mod sink {
 
 /// Ideal bits of `counts` coded with rANS frequencies `freq` (sum `M`);
 /// `None` when a counted symbol has no frequency.
+#[cfg(feature = "encode")]
 pub(crate) fn rans_data_bits(counts: &[u64], freq: &[u32]) -> Option<f64> {
     let mut bits = 0.0;
     for (i, &c) in counts.iter().enumerate() {
@@ -275,6 +270,7 @@ pub(crate) fn rans_data_bits(counts: &[u64], freq: &[u32]) -> Option<f64> {
 // the same contents.
 
 use alloc::vec::Vec;
+#[cfg(feature = "encode")]
 use core::ops::Range;
 
 use crate::Error;
@@ -282,6 +278,7 @@ use crate::bits::BitReader;
 #[cfg(feature = "encode")]
 use crate::bits::BitWriter;
 
+#[cfg(feature = "encode")]
 mod costs;
 
 /// Seed-byte scope bits.
@@ -326,6 +323,7 @@ impl Selection {
 /// Smallest saving (bits, after selector bits) for which a table blob turns
 /// selectors on. Final complete-file comparison charges actual bank/scope
 /// varints and feature/presence framing.
+#[cfg(feature = "encode")]
 pub(crate) const MIN_GAIN_BITS: f64 = 8.0;
 
 /// Bank blob layout (every integer little-endian; the blob is 4-byte
@@ -394,12 +392,31 @@ impl Bank {
 
     /// The seeds of `kind` / `tc`, if the bank has any.
     pub(crate) fn kind(&self, kind: Kind, tc: [u8; 3]) -> Option<KindSeeds> {
-        self.find(kind, tc).map(|(s, _)| s)
+        for &[key, n, at] in self.directory() {
+            let (k, t) = (key[0], [key[1], key[2], key[3]]);
+            if k != kind as u8 || t != tc {
+                continue;
+            }
+            let n = u32::from_le_bytes(n) as usize;
+            let at = u32::from_le_bytes(at) as usize;
+            if !(1..=256).contains(&n) || !at.is_multiple_of(4) {
+                return None;
+            }
+            let section = self.words.get(at / 4..)?;
+            return Some(KindSeeds {
+                #[cfg(feature = "encode")]
+                kind,
+                offs: section.get(..n + 1)?,
+                data: section.get(n + 1..)?.as_flattened(),
+            });
+        }
+        None
     }
 
     /// The seeds of `kind` / `tc` and where their encoder costs are in the
     /// bank's cost table. A directory entry outside 1..=256 seeds, or a
     /// section outside the blob, has no seeds.
+    #[cfg(feature = "encode")]
     fn find(&self, kind: Kind, tc: [u8; 3]) -> Option<(KindSeeds, Range<usize>)> {
         let mut cost_at = 0usize;
         for &[key, n, at] in self.directory() {
@@ -430,6 +447,7 @@ impl Bank {
 /// A bank's seeds of one kind (and, for lossless tables, one token scheme).
 #[derive(Clone, Copy)]
 pub(crate) struct KindSeeds {
+    #[cfg(feature = "encode")]
     pub kind: Kind,
     /// n + 1 increasing byte offsets into `data`.
     offs: &'static [[u8; 4]],
@@ -478,14 +496,15 @@ impl KindSeeds {
 
 /// Bank 1 (trained 2026-10-07; benchmarks/entropy_seeds_2026-10-07).
 const BANK1_BYTES: &[u8] = include_bytes!("seeds/bank1.bin");
+#[cfg(feature = "encode")]
 const BANK1_COSTS_LEN: usize = costs::len(BANK1_BYTES);
 
-#[cfg(not(feature = "std"))]
+#[cfg(all(feature = "encode", not(feature = "std")))]
 // Decodes every seed at compile time when `std::sync::OnceLock` is unavailable.
 #[allow(long_running_const_eval)]
 static BANK1_COSTS: [u8; BANK1_COSTS_LEN] = costs::table(BANK1_BYTES);
 
-#[cfg(feature = "std")]
+#[cfg(all(feature = "encode", feature = "std"))]
 fn bank1_costs() -> &'static [u8] {
     static BANK1_COSTS: std::sync::OnceLock<alloc::boxed::Box<[u8]>> = std::sync::OnceLock::new();
     BANK1_COSTS.get_or_init(|| {
@@ -495,7 +514,7 @@ fn bank1_costs() -> &'static [u8] {
     })
 }
 
-#[cfg(not(feature = "std"))]
+#[cfg(all(feature = "encode", not(feature = "std")))]
 fn bank1_costs() -> &'static [u8] {
     &BANK1_COSTS
 }
@@ -509,6 +528,7 @@ static BANK1: Bank = Bank {
 /// Encoder costs of every seed of bank `id`, kinds in directory order
 /// (`costs.rs`). Only the encoder reaches this, so decoders do not link the
 /// table.
+#[cfg(feature = "encode")]
 fn bank_costs(id: u64) -> &'static [u8] {
     match id {
         1 => bank1_costs(),
@@ -765,16 +785,16 @@ pub(crate) fn write_selector(w: &mut BitWriter, seeds: Option<KindSeeds>, seed: 
 
 /// A seed as the table it stands for: weights, precision and frequencies
 /// (rANS) or code lengths (Huffman).
+#[cfg(feature = "encode")]
 pub(crate) struct Expanded {
     pub weights: Vec<u32>,
     pub prec: u32,
     pub freq: Vec<u32>,
-    // Retained in the shared parsed representation for wire re-emission.
-    #[cfg_attr(not(feature = "encode"), allow(dead_code))]
     pub lens: Vec<u8>,
 }
 
 /// The seeds of a kind with their encoder costs (a view into static data).
+#[cfg(feature = "encode")]
 pub(crate) struct KindSet {
     pub seeds: KindSeeds,
     alpha: usize,
@@ -784,6 +804,7 @@ pub(crate) struct KindSet {
     width: usize,
 }
 
+#[cfg(feature = "encode")]
 impl KindSet {
     /// The cheapest seed for `counts`: (index, estimated data bits).
     pub(crate) fn best(&self, counts: &[u64]) -> Option<(usize, f64)> {
@@ -848,6 +869,7 @@ impl KindSet {
 
 /// The seeds of `kind` / `tc` in `bank` with their costs, for tables of
 /// `alpha` symbols.
+#[cfg(feature = "encode")]
 pub(crate) fn kind_set(bank: &Bank, kind: Kind, tc: [u8; 3], alpha: usize) -> Option<KindSet> {
     let (seeds, at) = bank.find(kind, tc)?;
     let cost = bank_costs(bank.id).get(at)?;

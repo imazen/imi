@@ -324,23 +324,13 @@ fn small_transform_pixels_do_not_depend_on_effort() {
     }
 }
 
-/// AQ, exact blocks (Compact) and the effort-10 trellis with 4x4 planes.
+/// Exact blocks (Compact) and the effort-10 trellis with 4x4 planes.
 #[cfg(feature = "lab")]
 #[test]
-fn small_transforms_with_aq_exact_blocks_and_the_trellis() {
+fn small_transforms_with_exact_blocks_and_the_trellis() {
     let info = ImageInfo::new(192, 160, Channels::Rgb, SampleType::U8);
     let px = image(&info);
     for (what, base) in [
-        ("aq", {
-            let mut c = imij::ImiEncoderConfig::lossy(40.0);
-            c = c.tune_lossy(|t| {
-                t.set_aq_gamma(0.5);
-            });
-            c = c.tune_lossy(|t| {
-                t.set_aq_r0(1.0);
-            });
-            c
-        }),
         (
             "compact",
             imij::ImiEncoderConfig::lossy(40.0).with_decode_speed(DecodeSpeed::Compact),
@@ -560,7 +550,7 @@ fn production_intra_frames_and_pages_opt_in() {
             )
             .err(),
         Some(Error::Unsupported(
-            "small transforms require Compact stills with default layouts, effort below 9 and no trellis"
+            "small transforms require Compact stills with effort below 9 and no trellis"
         ))
     );
 }
@@ -587,18 +577,6 @@ fn production_opt_in_rejects_unsupported_configuration() {
             cfg = cfg.with_effort(10.0);
             cfg
         },
-        {
-            let mut cfg = compact.clone();
-            cfg = cfg.tune_lossy(|t| {
-                let mut layouts = t.channel_layouts();
-                layouts[0] = imij::LossyChannelLayout::new(
-                    imij::LossyTransform::Dct4,
-                    imij::ChannelSampling::Full,
-                );
-                t.set_channel_layouts(layouts);
-            });
-            cfg
-        },
     ] {
         assert_eq!(
             cfg.encode_samples(
@@ -607,7 +585,7 @@ fn production_opt_in_rejects_unsupported_configuration() {
             )
             .err(),
             Some(Into::into(Error::Unsupported(
-                "small transforms require Compact stills with default layouts, effort below 9 and no trellis"
+                "small transforms require Compact stills with effort below 9 and no trellis"
             )))
         );
     }

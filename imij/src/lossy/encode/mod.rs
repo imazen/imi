@@ -12,11 +12,11 @@ use alloc::vec::Vec;
 use how_far::{Complete, PhaseSpec, ProgressExt, Pulse, Stages, Total};
 
 use super::{
-    Geom, InputKind, LossyChannelLayout, LossyColor, LossyConfig, QParams, RowPlanes, StripeCoefs,
-    aq_map, aq_on_cfg, exact, layout, local_ans, lossy_group_cols, partition, trellis,
+    Geom, LossyColor, LossyConfig, QParams, RowPlanes, StripeCoefs, exact, lossy_group_cols,
+    partition, trellis,
 };
 #[cfg(feature = "lab")]
-use super::{MATRIX_EXPLICIT, MATRIX_LAST_PRESET, envelope, lab_dc_step, xyb_power};
+use super::{InputKind, envelope, lab_dc_step, xyb_power};
 #[cfg(feature = "lab")]
 use super::{NCH, coef};
 #[cfg(feature = "lab")]
@@ -129,14 +129,9 @@ fn encode_lossy_frame_target(
     pulse.check().map_err(|_| Error::Cancelled)?;
     let (cfg, setup, previous) = setup::prepare_frame(pixels, stride, info, cfg, previous, pulse)?;
     let cfg: &LossyConfig = &cfg;
-    let (trellis_aq, field_codes) = {
+    let trellis_aq = {
         let filler = setup::RowFiller::new(pixels, stride, &setup);
         setup::prepare_lab_aq(cfg, &setup, &filler)?
-    };
-    let map = if field_codes.is_empty() {
-        aq_map(cfg)
-    } else {
-        Some(&field_codes[..])
     };
     Stages::new(
         pulse,
@@ -149,9 +144,7 @@ fn encode_lossy_frame_target(
     .complete_with(|stages| {
         let stripes = stages.run(|pulse| {
             let filler = setup::RowFiller::new(pixels, stride, &setup);
-            pass1::quantize_pass1_stripes(
-                pixels, stride, previous, cfg, &setup, map, &filler, pulse,
-            )
+            pass1::quantize_pass1_stripes(pixels, stride, previous, cfg, &setup, &filler, pulse)
         })?;
         let (stripes, exact, sb_on, open_lambda_map) = stages.run(|pulse| {
             pulse.check().map_err(|_| Error::Cancelled)?;
@@ -175,9 +168,7 @@ fn encode_lossy_frame_target(
                 trellis_xyb,
                 &setup.steps,
                 setup.round,
-                setup.layouts,
                 setup.skip_on,
-                exact.is_some(),
                 setup.trellis,
                 &trellis_aq,
                 &fill_row,
@@ -201,11 +192,9 @@ fn encode_lossy_frame_target(
                 &setup.g,
                 setup.sb,
                 setup.color,
-                setup.kind,
                 setup.scale,
                 setup.qp,
                 setup.steps,
-                setup.layouts,
                 setup.skip_on,
                 exact,
                 sb_on,
@@ -239,11 +228,9 @@ fn finish_lossy_frame_target(
     g: &Geom,
     sb: u32,
     color: LossyColor,
-    kind: InputKind,
     scale: [f32; 3],
     qp: QParams,
     steps: [[f32; 64]; 3],
-    layouts: [LossyChannelLayout; 3],
     skip_on: bool,
     exact: Option<exact::Encoded>,
     sb_on: bool,
@@ -256,14 +243,11 @@ fn finish_lossy_frame_target(
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
     pulse.check().map_err(|_| Error::Cancelled)?;
-    local_ans::validate(cfg)?;
     #[cfg(feature = "lab")]
     crate::seeds::validate_id(cfg.seed_bank)?;
     let stop = pulse.live();
     let nested = how_far::WithStop::borrowed(&how_far::NoPulse, &stop);
     let xyb = color.supports_trellis();
-    let adaptive_mask = layout::adaptive_mask(&layouts);
-    let aq_on = aq_on_cfg(cfg);
     // Column groups: the DC image's groups cover the same blocks.
     let gcols = lossy_group_cols(cfg, g.w);
     let ng = if gcols == 0 { 1 } else { g.w.div_ceil(gcols) };
@@ -300,12 +284,7 @@ fn finish_lossy_frame_target(
         open_lambda_map
     };
 
-    let dc_rdo_active = plan.dc_rdo
-        && xyb
-        && layouts == [LossyChannelLayout::default(); 3]
-        && cfg.dc_coverage.is_none()
-        && resolved.trellis.is_some()
-        && rows.is_some();
+    let dc_rdo_active = plan.dc_rdo && xyb && resolved.trellis.is_some() && rows.is_some();
     // Preserve pass-1 / merged DC values so closed-loop trellis feedback sees
     // the exact same pre-DC-RDO coefficients as bounded streaming (and so the
     // lab `set_trellis_huf_rate(false)` small-tier fallback can re-encode DC).
@@ -339,8 +318,6 @@ fn finish_lossy_frame_target(
             gcols / 8,
             &steps,
             open_lambda_map,
-            exact.is_some(),
-            skip_on,
             super::adaptive_rdo::DcRdoConfig::PRODUCTION,
             cfg.threads,
             pulse,
@@ -355,7 +332,6 @@ fn finish_lossy_frame_target(
         g,
         sb,
         gcols,
-        ng,
         skip_on,
         exact.is_some(),
         &nested,
@@ -414,11 +390,9 @@ fn finish_lossy_frame_target(
                 g,
                 sb,
                 color,
-                kind,
                 scale,
                 qp,
                 steps,
-                layouts,
                 skip_on,
                 exact.clone(),
                 sb_on,
@@ -446,7 +420,6 @@ fn finish_lossy_frame_target(
         ng,
         color,
         &steps,
-        exact.is_some(),
         &resolved,
         trellis_aq,
         open_lambda_map,
@@ -478,7 +451,6 @@ fn finish_lossy_frame_target(
             g,
             sb,
             gcols,
-            ng,
             skip_on,
             exact.is_some(),
             &nested,
@@ -496,32 +468,13 @@ fn finish_lossy_frame_target(
         }
     }
 
-    let pmaps = assemble::build_partition_maps(
-        &stripes,
-        cfg,
-        layouts,
-        sb_on,
-        exact.is_some(),
-        skip_on,
-        target.is_v3(),
-    )?;
+    let pmaps = assemble::build_partition_maps(&stripes, sb_on);
     // When small-image tier selection ran a separate split-Huffman trellis on
     // `pass1`, build its own partition maps from `pass1`'s AC support mask so
     // joint 4x4 split flags stay synchronized with the decoded AC coefficients.
     let alt_pmaps = pass1
         .as_deref()
-        .map(|p| {
-            assemble::build_partition_maps(
-                p,
-                cfg,
-                layouts,
-                sb_on,
-                exact.is_some(),
-                skip_on,
-                target.is_v3(),
-            )
-        })
-        .transpose()?;
+        .map(|p| assemble::build_partition_maps(p, sb_on));
     let ctx = assemble::AssemblyCtx {
         info,
         meta,
@@ -530,16 +483,11 @@ fn finish_lossy_frame_target(
         gcols,
         ng,
         color,
-        kind,
         scale,
         qp,
-        layouts,
-        adaptive_mask,
-        aq_on,
         skip_on,
         fits16: dc.fits16,
         dc_rows: dc.dc_rows,
-        coverage: dc.coverage.as_ref(),
         exact: exact.as_ref(),
         stripes: &stripes,
         pmaps: &pmaps,
@@ -624,9 +572,7 @@ pub(crate) fn encode_lossy_coefs_color(
     let effort = crate::effort::Effort::new(cfg.effort)?;
     // The coefficient path has no pixels: every stage that recomputes or
     // edits coefficients must be off, or the file would not hold `q`.
-    if aq_on_cfg(cfg)
-        || cfg.channel_layouts != [LossyChannelLayout::default(); 3]
-        || cfg.exact_blocks.is_some_and(|k| k > 0.0)
+    if cfg.exact_blocks.is_some_and(|k| k > 0.0)
         || cfg.decoder_memory_limit.is_some()
         || cfg.lf_pred != 0
         || cfg.rdoq_lambda != 0.0
@@ -634,7 +580,7 @@ pub(crate) fn encode_lossy_coefs_color(
         || cfg.lab.superblocks == Some(true)
     {
         return Err(Error::Unsupported(
-            "coefficient input needs AQ, subblock layouts, trellis, RDOQ, LF prediction, exact blocks, superblocks and decoder-memory plans off",
+            "coefficient input needs trellis, RDOQ, LF prediction, exact blocks, superblocks and decoder-memory plans off",
         ));
     }
     if info.width == 0 || info.height == 0 || info.checked_buffer_len().is_none() {
@@ -666,17 +612,19 @@ pub(crate) fn encode_lossy_coefs_color(
         return Err(Error::InvalidInput("invalid lossy numeric parameter"));
     }
     let matrix = match cfg.matrix {
-        m @ 0..=MATRIX_LAST_PRESET => m,
-        MATRIX_EXPLICIT => MATRIX_EXPLICIT,
-        _ => 0,
+        m @ 0..=envelope::MAX_MATRIX => m,
+        _ => {
+            let preferred = color.preferred_encoder_matrix();
+            if QParams::from_quality(quantizer_scale, color, preferred).valid() {
+                preferred
+            } else {
+                0
+            }
+        }
     };
     let mut qp = QParams::from_quality(quantizer_scale, color, matrix);
     if let Some(m) = cfg.channel_mul {
         qp.mul = m;
-    }
-    if let Some(t) = &cfg.lab.explicit_matrix {
-        qp.explicit = Some(envelope::round_trip_explicit(**t)?);
-        qp.matrix = MATRIX_EXPLICIT;
     }
     if color == LossyColor::QYbr {
         qp.qybr = qybr_params;
@@ -710,7 +658,6 @@ pub(in crate::lossy) fn finish_quantized_coefficients(
     qp: QParams,
     q: &[i32],
 ) -> Result<Vec<u8>, Error> {
-    let kind = InputKind::U8;
     let steps = qp.steps();
     // The zigzag nonzero masks the entropy coders emit, from `q` (bit k:
     // zigzag coefficient k nonzero — `quant_row`'s contract).
@@ -734,7 +681,7 @@ pub(in crate::lossy) fn finish_quantized_coefficients(
                 bw: g.bw,
                 q: q[by0 * g.bw * NCH * 64..by1 * g.bw * NCH * 64].to_vec(),
                 nz: nz[by0 * g.bw * NCH..by1 * g.bw * NCH].to_vec(),
-                aq: Vec::new(),
+                bypass: Vec::new(),
                 modes: Vec::new(),
                 splits: Vec::new(),
             }
@@ -750,11 +697,9 @@ pub(in crate::lossy) fn finish_quantized_coefficients(
         g,
         sb,
         color,
-        kind,
         color.default_scales(),
         qp,
         steps,
-        cfg.channel_layouts,
         false,
         None,
         false,

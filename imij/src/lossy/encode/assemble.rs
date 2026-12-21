@@ -13,9 +13,8 @@ use crate::lossy::model_candidates;
 #[cfg(all(feature = "lab", feature = "std"))]
 use crate::lossy::prof;
 use crate::lossy::{
-    Coded, H_EXPLICIT, InputKind, LossyChannelLayout, LossyColor, LossyConfig, LossyEntropy,
-    MATRIX_EXPLICIT, MATRIX_LAST_PRESET, MapKind, QParams, StripeCoefs, coding_defaults, compact,
-    dc_coverage, envelope, exact, seed_bank,
+    Coded, LossyColor, LossyConfig, LossyEntropy, MapKind, QParams, StripeCoefs, compact, envelope,
+    exact, seed_bank,
 };
 use crate::rans::NL;
 use crate::{Error, ImageInfo, Metadata};
@@ -28,32 +27,14 @@ pub(super) enum AssemblyTarget {
     },
 }
 
-impl AssemblyTarget {
-    pub(super) fn is_v3(self) -> bool {
-        match self {
-            Self::V4 { .. } => false,
-        }
-    }
-}
-
-/// Encoded per-unit partition maps (superblock merges, joint 4x4+merge maps,
-/// or scoped coding defaults).
+/// Encoded per-unit partition maps (superblock merges or joint 4x4+merge maps).
 pub(super) struct PartitionMaps {
     pub any_merge: bool,
     pub map_kind: MapKind,
-    pub default_maps: Option<(Vec<u8>, Vec<Vec<u8>>)>,
 }
 
-/// Encodes each unit's partition map (head record 21, 23, or coding defaults).
-pub(super) fn build_partition_maps(
-    stripes: &[StripeCoefs],
-    cfg: &LossyConfig,
-    layouts: [LossyChannelLayout; 3],
-    sb_on: bool,
-    #[allow(unused_variables)] has_exact: bool,
-    #[allow(unused_variables)] skip_on: bool,
-    #[allow(unused_variables)] build_v3_maps: bool,
-) -> Result<PartitionMaps, Error> {
+/// Summarizes partition map presence across units.
+pub(super) fn build_partition_maps(stripes: &[StripeCoefs], sb_on: bool) -> PartitionMaps {
     let any_split = stripes.iter().any(|sc| sc.splits.iter().any(|&v| v != 0));
     let any_merge = sb_on && stripes.iter().any(|sc| sc.modes.iter().any(|&v| v != 0));
     let map_kind = if any_split {
@@ -63,19 +44,10 @@ pub(super) fn build_partition_maps(
     } else {
         MapKind::None
     };
-    let default_maps = if cfg.coding_defaults {
-        if layouts != [LossyChannelLayout::default(); 3] {
-            return Err(Error::InvalidInput("coding defaults with channel layouts"));
-        }
-        Some(coding_defaults::encode(stripes)?)
-    } else {
-        None
-    };
-    Ok(PartitionMaps {
+    PartitionMaps {
         any_merge,
         map_kind,
-        default_maps,
-    })
+    }
 }
 
 /// Computes total framed bytes of AC records and whether compact rANS restart
@@ -83,44 +55,19 @@ pub(super) fn build_partition_maps(
 pub(super) fn ac_records_len(
     cfg: &LossyConfig,
     stripes: &[StripeCoefs],
-    #[allow(unused_variables)] pmaps: &PartitionMaps,
-    adaptive_mask: u8,
     entropy: LossyEntropy,
     stripe_bytes: &[Vec<u8>],
 ) -> Result<(u128, bool), Error> {
     let record_len =
         |n: usize| n as u128 + (64 - (n as u64).leading_zeros()).max(1).div_ceil(7) as u128;
     let (mut raw, mut packed) = (0u128, 0u128);
-    #[cfg(all(feature = "lab", test))]
-    let catalog = cfg
-        .catalog_lab
-        .is_some_and(model_candidates::Settings::uses_envelope);
-    #[cfg(not(all(feature = "lab", test)))]
-    let catalog = false;
-    let compactable = cfg.compact_streams
-        && entropy == LossyEntropy::RunLevel
-        && !cfg.local_ans_contexts
-        && !cfg.model_references
-        && !catalog;
-    for (u, (bytes, sc)) in stripe_bytes.iter().zip(stripes).enumerate() {
-        let sb_map_len: Option<usize> = {
-            let _ = u;
-            None
-        };
-        let map_len = if let Some(len) = sb_map_len {
-            len
-        } else if adaptive_mask == 0 || sc.modes.is_empty() {
-            // No mode map is written (with superblocks on and nothing
-            // merged, `modes` holds the selector's all-zero roles).
-            0
-        } else if sc.modes.iter().all(|m| *m == sc.modes[0]) {
-            2
-        } else {
-            1 + (sc.modes.len() * 3).div_ceil(8)
-        };
-        raw += record_len(map_len + bytes.len());
+    let pre_tagged = cfg.model_references || cfg.catalog_lab.is_some();
+    let compactable = cfg.compact_streams && entropy == LossyEntropy::RunLevel && !pre_tagged;
+    let tag_extra = usize::from(entropy == LossyEntropy::RunLevel && !pre_tagged);
+    for (bytes, sc) in stripe_bytes.iter().zip(stripes) {
+        raw += record_len(bytes.len() + tag_extra);
         if compactable {
-            packed += record_len(map_len + compact::packed_len(bytes, sc.bw.min(NL))?);
+            packed += record_len(compact::packed_len(bytes, sc.bw.min(NL))?);
         }
     }
     Ok(if compactable && packed < raw {
@@ -139,16 +86,11 @@ pub(super) struct AssemblyCtx<'a> {
     pub gcols: usize,
     pub ng: usize,
     pub color: LossyColor,
-    pub kind: InputKind,
     pub scale: [f32; 3],
     pub qp: QParams,
-    pub layouts: [LossyChannelLayout; 3],
-    pub adaptive_mask: u8,
-    pub aq_on: bool,
     pub skip_on: bool,
     pub fits16: bool,
     pub dc_rows: usize,
-    pub coverage: Option<&'a dc_coverage::Coverage>,
     pub exact: Option<&'a exact::Encoded>,
     pub stripes: &'a [StripeCoefs],
     pub pmaps: &'a PartitionMaps,
@@ -189,31 +131,13 @@ fn assemble_v4_file(
     checksum: Option<crate::HashAlgorithm>,
 ) -> Result<Vec<u8>, Error> {
     use crate::parse::header::Feature;
-    use crate::parse::records::put_record;
     let cfg = ctx.cfg;
     let (stripes, pmaps) = ctx.coding_maps(uses_alt);
     #[cfg(feature = "lab")]
-    if !cfg.coding_defaults
-        && pmaps.map_kind == MapKind::Joint
-        && cfg.lab.small.as_ref().is_some_and(|s| s.int)
-    {
+    if pmaps.map_kind == MapKind::Joint && cfg.lab.small.as_ref().is_some_and(|s| s.int) {
         return Err(Error::Unsupported("experimental integer small transforms"));
     }
-    let compact_states = ac_records_len(
-        cfg,
-        stripes,
-        pmaps,
-        ctx.adaptive_mask,
-        entropy,
-        stripe_bytes,
-    )?
-    .1;
-    let mut retained = Vec::new();
-    if ctx.qp.matrix == MATRIX_EXPLICIT {
-        let mut rec = Vec::new();
-        envelope::write_explicit(&mut rec, ctx.qp.explicit.as_ref().expect("explicit tables"));
-        put_record(&mut retained, H_EXPLICIT, &rec);
-    }
+    let compact_states = ac_records_len(cfg, stripes, entropy, stripe_bytes)?.1;
     #[cfg(all(feature = "lab", test))]
     let tb = if !cfg.model_references
         && cfg
@@ -230,40 +154,31 @@ fn assemble_v4_file(
         scale: ctx.scale,
         qp: ctx.qp,
         entropy,
-        compact: compact_states,
         seed: seed_selection,
-        records: !retained.is_empty(),
     };
     let converted =
         crate::lossy::v4::convert::assemble_v4_payload(crate::lossy::v4::convert::DirectV4Input {
             info: ctx.info,
             color: ctx.color,
-            kind: ctx.kind,
             sb: ctx.sb,
             gcols: ctx.gcols,
             ng: ctx.ng,
             params,
-            layouts: ctx.layouts,
-            adaptive_mask: ctx.adaptive_mask,
-            aq_on: ctx.aq_on,
             skip_on: ctx.skip_on,
             fits16: ctx.fits16,
             dc_rows: ctx.dc_rows,
-            coverage: ctx.coverage,
             exact: ctx.exact,
             stripes,
             any_merge: pmaps.any_merge,
             map_kind: pmaps.map_kind,
-            default_maps: pmaps.default_maps.as_ref(),
             tb,
             stripe_bytes,
             dc_head,
             dc_stripes,
             alpha,
             compact_states,
-            local_ans: cfg.local_ans_contexts,
+            pre_tagged: !cfg.model_references && cfg.catalog_lab.is_some(),
             model_references: cfg.model_references,
-            retained: &retained,
         })?;
     let mut c = cfg.clone();
     c.color = ctx.color;
@@ -273,15 +188,6 @@ fn assemble_v4_file(
     }
     if !ctx.fits16 {
         features = features.with(Feature::Samples32);
-    }
-    if ctx.layouts != [LossyChannelLayout::default(); 3] {
-        features = features.with(Feature::ChannelLayouts);
-    }
-    if (3..=MATRIX_LAST_PRESET).contains(&ctx.qp.matrix) {
-        features = features.with(Feature::DequantPresets);
-    }
-    if ctx.qp.matrix == MATRIX_EXPLICIT {
-        features = features.with(Feature::ExplicitTables);
     }
     if pmaps.any_merge {
         features = features.with(Feature::Superblocks);
@@ -368,10 +274,10 @@ pub(super) fn select_seeded_or_explicit(
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
     let ac_len = |c: &AcCoding, (tb, recs): Part<'_>| -> Result<u128, Error> {
-        let (stripes, pmaps) = ctx.coding_maps(c.uses_alt);
+        let (stripes, _) = ctx.coding_maps(c.uses_alt);
         Ok(varint_len(tb.len())
             + tb.len() as u128
-            + ac_records_len(ctx.cfg, stripes, pmaps, ctx.adaptive_mask, c.entropy, recs)?.0)
+            + ac_records_len(ctx.cfg, stripes, c.entropy, recs)?.0)
     };
     let ac = &codings[pick];
     let (ac_part, ac_seeded) = match &ac.explicit {

@@ -48,8 +48,6 @@ mod bounded_lossy_passes;
 #[cfg(all(feature = "std", feature = "encode"))]
 mod bounded_lossy_plan_alloc;
 mod bounded_lossy_session;
-#[cfg(all(feature = "std", feature = "lab"))]
-mod budgeted_one_pass;
 mod checksum;
 mod checksum_writers;
 mod codec_animation;
@@ -144,8 +142,6 @@ mod scientific_profile;
 mod sequence_items;
 mod significant_bits;
 mod small_transforms;
-#[cfg(feature = "std")]
-mod subblocks;
 mod superblocks;
 #[cfg(feature = "lab")]
 mod table_counts;

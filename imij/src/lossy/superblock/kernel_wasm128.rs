@@ -103,7 +103,6 @@ fn make_src4_ch<const PW: usize, const PH: usize>(
     dc: Option<&[i32]>,
     eobs: &[u8],
     (r, x0, bw): (usize, usize, usize),
-    aq: f32,
 ) -> Src4 {
     let shape_idx = match (PW, PH) {
         (2, 2) => 0,
@@ -155,7 +154,7 @@ fn make_src4_ch<const PW: usize, const PH: usize>(
             if p > 0 && has_ori {
                 let o = q[base0 + py * 8 + px];
                 if o != 0 {
-                    src.ori[p] = o as f32 * (dq[py * 8 * 16 + px * 8] * aq);
+                    src.ori[p] = o as f32 * dq[py * 8 * 16 + px * 8];
                     vr4[px * 2] = vr4[px * 2].max(py * 8 + 1);
                     cn = cn.max(px * 8 + 1);
                 }
@@ -563,8 +562,6 @@ fn load_quad_unit(
     row_base: usize,
     strip: usize,
     half: usize,
-    aqv: core::arch::wasm32::v128,
-    has_aq: bool,
     clear_q: bool,
     clear_dc: bool,
     dst: &mut [core::arch::wasm32::v128],
@@ -583,8 +580,7 @@ fn load_quad_unit(
     for y in 0..er {
         let qi = i32x4::load_t(token, &q4[y * 2 + half]).into_repr();
         let d = f32x4::load_t(token, &dq4[(row_base + y) * 4 + strip]).into_repr();
-        let dv = if has_aq { f32x4_mul(d, aqv) } else { d };
-        dst[y] = f32x4_mul(f32x4_convert_i32x4(qi), dv);
+        dst[y] = f32x4_mul(f32x4_convert_i32x4(qi), d);
         if clear_q {
             zero_q.store(&mut q4[y * 2 + half]);
         }
@@ -600,7 +596,6 @@ fn group_channel_16x16_4lane_wasm128(
     q: &mut [i32],
     s: &Src4,
     dq: &[f32; 256],
-    aq: f32,
     top: &mut [f32],
     bot: &mut [f32],
     stride: usize,
@@ -621,8 +616,6 @@ fn group_channel_16x16_4lane_wasm128(
         return;
     }
     let zero = f32x4_splat(0.0);
-    let has_aq = aq != 1.0;
-    let aqv = f32x4_splat(aq);
     let dq4 = dq.as_chunks::<4>().0;
     let cn = s.cn as usize;
 
@@ -637,8 +630,6 @@ fn group_channel_16x16_4lane_wasm128(
         0,
         0,
         0,
-        aqv,
-        has_aq,
         clear_q,
         clear_dc,
         &mut col0[0..8],
@@ -652,8 +643,6 @@ fn group_channel_16x16_4lane_wasm128(
         8,
         0,
         0,
-        aqv,
-        has_aq,
         clear_q,
         clear_dc,
         &mut col0[8..16],
@@ -719,8 +708,6 @@ fn group_channel_16x16_4lane_wasm128(
             0,
             1,
             1,
-            aqv,
-            has_aq,
             clear_q,
             false,
             &mut col[0..8],
@@ -734,8 +721,6 @@ fn group_channel_16x16_4lane_wasm128(
             8,
             1,
             1,
-            aqv,
-            has_aq,
             clear_q,
             false,
             &mut col[8..16],
@@ -762,8 +747,6 @@ fn group_channel_16x16_4lane_wasm128(
             0,
             2,
             0,
-            aqv,
-            has_aq,
             clear_q,
             clear_dc,
             &mut col[0..8],
@@ -777,8 +760,6 @@ fn group_channel_16x16_4lane_wasm128(
             8,
             2,
             0,
-            aqv,
-            has_aq,
             clear_q,
             clear_dc,
             &mut col[8..16],
@@ -810,8 +791,6 @@ fn group_channel_16x16_4lane_wasm128(
             0,
             3,
             1,
-            aqv,
-            has_aq,
             clear_q,
             false,
             &mut col[0..8],
@@ -825,8 +804,6 @@ fn group_channel_16x16_4lane_wasm128(
             8,
             3,
             1,
-            aqv,
-            has_aq,
             clear_q,
             false,
             &mut col[8..16],
@@ -880,7 +857,6 @@ fn group_channel_16x8_4lane_wasm128(
     q: &mut [i32],
     s: &Src4,
     dq: &[f32; 256],
-    aq: f32,
     top: &mut [f32],
     stride: usize,
     off: usize,
@@ -897,8 +873,6 @@ fn group_channel_16x8_4lane_wasm128(
         return;
     }
     let zero = f32x4_splat(0.0);
-    let has_aq = aq != 1.0;
-    let aqv = f32x4_splat(aq);
     let dq4 = dq.as_chunks::<4>().0;
     let cn = s.cn as usize;
 
@@ -912,8 +886,6 @@ fn group_channel_16x8_4lane_wasm128(
         0,
         0,
         0,
-        aqv,
-        has_aq,
         clear_q,
         clear_dc,
         &mut col0,
@@ -968,8 +940,6 @@ fn group_channel_16x8_4lane_wasm128(
             0,
             1,
             1,
-            aqv,
-            has_aq,
             clear_q,
             false,
             &mut col,
@@ -995,8 +965,6 @@ fn group_channel_16x8_4lane_wasm128(
             0,
             2,
             0,
-            aqv,
-            has_aq,
             clear_q,
             clear_dc,
             &mut col,
@@ -1025,8 +993,6 @@ fn group_channel_16x8_4lane_wasm128(
             0,
             3,
             1,
-            aqv,
-            has_aq,
             clear_q,
             false,
             &mut col,
@@ -1075,7 +1041,6 @@ fn group_channel_8x16_4lane_wasm128(
     q: &mut [i32],
     s: &Src4,
     dq: &[f32; 256],
-    aq: f32,
     top: &mut [f32],
     bot: &mut [f32],
     stride: usize,
@@ -1095,8 +1060,6 @@ fn group_channel_8x16_4lane_wasm128(
         return;
     }
     let zero = f32x4_splat(0.0);
-    let has_aq = aq != 1.0;
-    let aqv = f32x4_splat(aq);
     let dq4 = dq.as_chunks::<4>().0;
     let cn = s.cn as usize;
 
@@ -1110,8 +1073,6 @@ fn group_channel_8x16_4lane_wasm128(
         0,
         0,
         0,
-        aqv,
-        has_aq,
         clear_q,
         clear_dc,
         &mut col0[0..8],
@@ -1125,8 +1086,6 @@ fn group_channel_8x16_4lane_wasm128(
         8,
         0,
         0,
-        aqv,
-        has_aq,
         clear_q,
         clear_dc,
         &mut col0[8..16],
@@ -1167,8 +1126,6 @@ fn group_channel_8x16_4lane_wasm128(
             0,
             1,
             1,
-            aqv,
-            has_aq,
             clear_q,
             false,
             &mut col1[0..8],
@@ -1182,8 +1139,6 @@ fn group_channel_8x16_4lane_wasm128(
             8,
             1,
             1,
-            aqv,
-            has_aq,
             clear_q,
             false,
             &mut col1[8..16],
@@ -1236,7 +1191,6 @@ fn recon_unmerged_4lane_wasm128(
     bx: usize,
     px0: usize,
     dq8: &[[f32; 64]; 3],
-    aqr: &[f32],
     top: &mut [f32],
     stride: usize,
     small: crate::lossy::simd::Small<'_>,
@@ -1261,11 +1215,6 @@ fn recon_unmerged_4lane_wasm128(
 
     let b = r * bw + bx;
     let split = small.split.get(b).copied().unwrap_or(0);
-    let aq_s = aqr.get(bx).copied();
-    let has_aq = matches!(aq_s, Some(s) if s != 1.0);
-    let a = aq_s.unwrap_or(1.0);
-    let aqv = f32x4_splat(a);
-    let aqv0 = f32x4_replace_lane::<0>(aqv, 1.0);
     let zero = f32x4_splat(0.0);
     let zero_q = i32x4::zero_t(token);
     let off = (bx - px0) * 8;
@@ -1294,33 +1243,19 @@ fn recon_unmerged_4lane_wasm128(
             } else {
                 qb[0]
             };
-            let haar = if has_aq {
-                crate::lossy::small::haar_ref(
-                    dc0 as f32 * dq4[0],
-                    qb[1] as f32 * (dq4[1] * a),
-                    qb[8] as f32 * (dq4[8] * a),
-                    qb[9] as f32 * (dq4[9] * a),
-                )
-            } else {
-                crate::lossy::small::haar_ref(
-                    dc0 as f32 * dq4[0],
-                    qb[1] as f32 * dq4[1],
-                    qb[8] as f32 * dq4[8],
-                    qb[9] as f32 * dq4[9],
-                )
-            };
+            let haar = crate::lossy::small::haar_ref(
+                dc0 as f32 * dq4[0],
+                qb[1] as f32 * dq4[1],
+                qb[8] as f32 * dq4[8],
+                qb[9] as f32 * dq4[9],
+            );
             let q4 = qb.as_chunks::<4>().0;
             let d4 = dq4.as_chunks::<4>().0;
             let mut vl: [v128; 8] = core::array::from_fn(|y| {
                 let d = f32x4::load_t(token, &d4[y * 2]).into_repr();
-                let dv = if has_aq {
-                    f32x4_mul(d, if y == 0 { aqv0 } else { aqv })
-                } else {
-                    d
-                };
                 f32x4_mul(
                     f32x4_convert_i32x4(i32x4::load_t(token, &q4[y * 2]).into_repr()),
-                    dv,
+                    d,
                 )
             });
             vl[0] = f32x4_replace_lane::<0>(vl[0], haar[0]);
@@ -1332,10 +1267,9 @@ fn recon_unmerged_4lane_wasm128(
 
             let vr: [v128; 8] = core::array::from_fn(|y| {
                 let d = f32x4::load_t(token, &d4[y * 2 + 1]).into_repr();
-                let dv = if has_aq { f32x4_mul(d, aqv) } else { d };
                 f32x4_mul(
                     f32x4_convert_i32x4(i32x4::load_t(token, &q4[y * 2 + 1]).into_repr()),
-                    dv,
+                    d,
                 )
             });
             let tr = transpose4_v128(pass4_v(k.t4, vr[0], vr[2], vr[4], vr[6]));
@@ -1381,14 +1315,9 @@ fn recon_unmerged_4lane_wasm128(
         let mut col_l = [zero; 8];
         for y in 0..er_lo {
             let d = f32x4::load_t(token, &d4[y * 2]).into_repr();
-            let dv = if has_aq {
-                f32x4_mul(d, if y == 0 { aqv0 } else { aqv })
-            } else {
-                d
-            };
             col_l[y] = f32x4_mul(
                 f32x4_convert_i32x4(i32x4::load_t(token, &q4[y * 2]).into_repr()),
-                dv,
+                d,
             );
         }
         if let Some(dc) = dc {
@@ -1401,10 +1330,9 @@ fn recon_unmerged_4lane_wasm128(
             let mut col_r = [zero; 8];
             for y in 0..er_hi {
                 let d = f32x4::load_t(token, &d4[y * 2 + 1]).into_repr();
-                let dv = if has_aq { f32x4_mul(d, aqv) } else { d };
                 col_r[y] = f32x4_mul(
                     f32x4_convert_i32x4(i32x4::load_t(token, &q4[y * 2 + 1]).into_repr()),
-                    dv,
+                    d,
                 );
             }
             pass8_nz_4lane(k, &mut col_r, er_hi);
@@ -1448,7 +1376,6 @@ pub(super) fn recon_run_wasm128(
     bx0: usize,
     bx1: usize,
     px0: usize,
-    aqr: &[f32],
     rl: &[u8],
     top: &mut [f32],
     bot: &mut [f32],
@@ -1490,7 +1417,6 @@ pub(super) fn recon_run_wasm128(
                     x,
                     e,
                     dq8,
-                    aqr,
                     pl,
                     stride,
                     clear_q,
@@ -1508,8 +1434,7 @@ pub(super) fn recon_run_wasm128(
                 continue;
             }
             recon_unmerged_4lane_wasm128(
-                token, kc, t, mode, q, dc, eobs, r, bw, x, px0, dq8, aqr, top, stride, small,
-                clear_q,
+                token, kc, t, mode, q, dc, eobs, r, bw, x, px0, dq8, top, stride, small, clear_q,
             );
             if track_flat {
                 let b = (r * bw + x) * NCH;
@@ -1522,13 +1447,12 @@ pub(super) fn recon_run_wasm128(
         };
         debug_assert_eq!((x - px0) % sh.pw(), 0);
         if r.is_multiple_of(sh.ph()) {
-            let a = aqr.get(x).copied().unwrap_or(1.0);
             let off = (x - px0) * 8;
             let mut all_flat = track_flat;
             match sh {
                 Shape::S16x16 => {
                     for ch in 0..NCH {
-                        let s = make_src4_ch::<2, 2>(t, mode, ch, q, dc, eobs, (r, x, bw), a);
+                        let s = make_src4_ch::<2, 2>(t, mode, ch, q, dc, eobs, (r, x, bw));
                         all_flat &= s.flat;
                         group_channel_16x16_4lane_wasm128(
                             token,
@@ -1537,7 +1461,6 @@ pub(super) fn recon_run_wasm128(
                             q,
                             &s,
                             &t.dq[ch][0],
-                            a,
                             top,
                             bot,
                             stride,
@@ -1554,7 +1477,7 @@ pub(super) fn recon_run_wasm128(
                 }
                 Shape::S16x8 => {
                     for ch in 0..NCH {
-                        let s = make_src4_ch::<2, 1>(t, mode, ch, q, dc, eobs, (r, x, bw), a);
+                        let s = make_src4_ch::<2, 1>(t, mode, ch, q, dc, eobs, (r, x, bw));
                         all_flat &= s.flat;
                         group_channel_16x8_4lane_wasm128(
                             token,
@@ -1563,7 +1486,6 @@ pub(super) fn recon_run_wasm128(
                             q,
                             &s,
                             &t.dq[ch][1],
-                            a,
                             top,
                             stride,
                             off,
@@ -1577,7 +1499,7 @@ pub(super) fn recon_run_wasm128(
                 }
                 Shape::S8x16 => {
                     for ch in 0..NCH {
-                        let s = make_src4_ch::<1, 2>(t, mode, ch, q, dc, eobs, (r, x, bw), a);
+                        let s = make_src4_ch::<1, 2>(t, mode, ch, q, dc, eobs, (r, x, bw));
                         all_flat &= s.flat;
                         group_channel_8x16_4lane_wasm128(
                             token,
@@ -1586,7 +1508,6 @@ pub(super) fn recon_run_wasm128(
                             q,
                             &s,
                             &t.dq[ch][2],
-                            a,
                             top,
                             bot,
                             stride,
@@ -1614,7 +1535,6 @@ pub(super) fn group_4lane_wasm128(
     q: &mut [i32],
     srcs: &[Src; NCH],
     dq: &[&[f32; 256]; NCH],
-    aq: f32,
     dst: &mut Bands<'_>,
 ) {
     let k = Kc4::new();
@@ -1623,7 +1543,7 @@ pub(super) fn group_4lane_wasm128(
             for (ch, s) in srcs.iter().enumerate() {
                 let s4 = Src4::from_src(s);
                 group_channel_16x16_4lane_wasm128(
-                    token, &k, ch, q, &s4, dq[ch], aq, dst.top, dst.bot, dst.stride, dst.off, true,
+                    token, &k, ch, q, &s4, dq[ch], dst.top, dst.bot, dst.stride, dst.off, true,
                     true,
                 );
             }
@@ -1632,7 +1552,7 @@ pub(super) fn group_4lane_wasm128(
             for (ch, s) in srcs.iter().enumerate() {
                 let s4 = Src4::from_src(s);
                 group_channel_16x8_4lane_wasm128(
-                    token, &k, ch, q, &s4, dq[ch], aq, dst.top, dst.stride, dst.off, true, true,
+                    token, &k, ch, q, &s4, dq[ch], dst.top, dst.stride, dst.off, true, true,
                 );
             }
         }
@@ -1640,7 +1560,7 @@ pub(super) fn group_4lane_wasm128(
             for (ch, s) in srcs.iter().enumerate() {
                 let s4 = Src4::from_src(s);
                 group_channel_8x16_4lane_wasm128(
-                    token, &k, ch, q, &s4, dq[ch], aq, dst.top, dst.bot, dst.stride, dst.off, true,
+                    token, &k, ch, q, &s4, dq[ch], dst.top, dst.bot, dst.stride, dst.off, true,
                     true,
                 );
             }

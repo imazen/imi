@@ -24,7 +24,7 @@ fn f32_bytes(v: &[f32]) -> Vec<u8> {
 
 /// (the SPEC row's first cell, the artifact's bytes).
 fn artifacts() -> Vec<(&'static str, Vec<u8>)> {
-    let bases: Vec<f32> = (0..=4u8)
+    let bases: Vec<f32> = (0..=1u8)
         .flat_map(|m| {
             let qp = QParams::from_quality(90.0, LossyColor::QYbr, m);
             (0..3).flat_map(move |c| qp.base(c))
@@ -37,10 +37,6 @@ fn artifacts() -> Vec<(&'static str, Vec<u8>)> {
         ),
         ("`metadata_pack::SEED`", crate::metadata_pack::SEED.to_vec()),
         (
-            "`Transfer::Srgb.table()`",
-            f32_bytes(&transfer::Transfer::Srgb.table()),
-        ),
-        (
             "`Transfer::Pq.table()`",
             f32_bytes(&transfer::Transfer::Pq.table()),
         ),
@@ -48,14 +44,10 @@ fn artifacts() -> Vec<(&'static str, Vec<u8>)> {
             "`Transfer::Hlg.table()`",
             f32_bytes(&transfer::Transfer::Hlg.table()),
         ),
-        ("`QParams::base`, matrices 0-4", f32_bytes(&bases)),
+        ("`QParams::base`, matrices 0-1", f32_bytes(&bases)),
         ("`imij/src/bits.rs`", lf(include_bytes!("../bits.rs"))),
         ("`imij/src/lossy/coef.rs`", lf(include_bytes!("coef.rs"))),
         ("`imij/src/lossy/huf.rs`", lf(include_bytes!("huf.rs"))),
-        (
-            "`imij/src/lossy/subblock.rs`",
-            lf(include_bytes!("subblock.rs")),
-        ),
         ("`imij/src/lossy/dct.rs`", lf(include_bytes!("dct.rs"))),
         ("`imij/src/lossy/color.rs`", lf(include_bytes!("color.rs"))),
         ("`imij/src/lossy/qybr.rs`", lf(include_bytes!("qybr.rs"))),

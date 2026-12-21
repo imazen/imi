@@ -342,8 +342,8 @@ fn evaluate(t: transfer::Transfer, rgb: &[[u16; 3]], max: u16, grid: &str) -> [S
 #[test]
 fn hdr_retained_failures_and_transfer_are_independent() {
     let examples = [
-        (transfer::Transfer::Pq, [0, 64483, 0], [3131, 64483, 0]),
-        (transfer::Transfer::Hlg, [0, 65097, 0], [261, 65097, 0]),
+        (transfer::Transfer::Pq, [0, 64483, 0], [1909, 64483, 0]),
+        (transfer::Transfer::Hlg, [0, 65097, 0], [183, 65097, 0]),
     ];
     for (t, rgb, expected) in examples {
         let scale = LossyColor::Xyb.default_scales();

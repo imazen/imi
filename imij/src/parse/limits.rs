@@ -138,11 +138,6 @@ pub(crate) trait Admission {
     fn ac_models(&self, _models: u128) -> Result<(), Error> {
         Ok(())
     }
-    /// Additional new-wire metadata/tables, for source-specific admission.
-    #[cfg(feature = "encode")]
-    fn wire_extra_bytes(&self, _bytes: u128) -> Result<(), Error> {
-        Ok(())
-    }
     /// Supported decoded bitmap checksum bytes, admitted before output work.
     #[inline]
     fn pixel_checksum(&self, _info: &ImageInfo) -> Result<(), Error> {
@@ -262,10 +257,6 @@ impl<A: Admission> Admission for Limited<'_, A> {
     }
     fn ac_models(&self, models: u128) -> Result<(), Error> {
         self.1.ac_models(models)
-    }
-    #[cfg(feature = "encode")]
-    fn wire_extra_bytes(&self, bytes: u128) -> Result<(), Error> {
-        self.1.wire_extra_bytes(bytes)
     }
     fn hint(&self, bytes: usize) -> Result<(), Error> {
         self.1.hint(bytes)

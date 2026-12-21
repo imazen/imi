@@ -10,14 +10,11 @@ use super::setup::{FrameSetup, RowFiller};
 use crate::lossy::block_lab;
 #[cfg(feature = "lab")]
 use crate::lossy::lf_pred_lab;
-use crate::lossy::{
-    LossyChannelLayout, LossyConfig, NCH, StripeCoefs, aq_on_cfg, dc_row, enc_simd, exact, layout,
-    lossy_group_cols, subblock, transfer,
-};
+use crate::lossy::{LossyConfig, NCH, StripeCoefs, dc_row, enc_simd, exact, lossy_group_cols};
 use crate::{Error, ImageInfo};
 
 /// Pass 1: transform + quantize every stripe, one block row at a time:
-/// fill planar rows (linear light for XYB, code values for YCoCg), color
+/// fill planar rows (linear light for XYB, code values for QYbr), color
 /// convert, then DCT + quantize.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn quantize_pass1_stripes(
@@ -26,7 +23,6 @@ pub(super) fn quantize_pass1_stripes(
     previous: Option<(&[u8], usize)>,
     cfg: &LossyConfig,
     setup: &FrameSetup,
-    map: Option<&[u8]>,
     filler: &RowFiller<'_>,
     pulse: &dyn Pulse,
 ) -> Result<Vec<StripeCoefs>, Error> {
@@ -41,99 +37,37 @@ pub(super) fn quantize_pass1_stripes(
             let nby = by1 - by0;
             let mut q = vec![0i32; nby * g.bw * NCH * 64];
             let mut nz = vec![0u64; nby * g.bw * NCH];
-            let mut modes = vec![
-                0u8;
-                if setup.adaptive_mask != 0 {
-                    nby * g.bw
-                } else {
-                    0
-                }
-            ];
             let mut planes = vec![0.0f32; NCH * 8 * setup.pw];
             let mut extremes: Vec<(u64, bool)> = Vec::with_capacity(g.bw);
             let mut coefs = vec![0.0f32; g.bw * 64];
-            let activity_on = cfg.aq_gamma != 0.0;
-            let aq_on = activity_on || map.is_some();
-            // Block codes (DC image channel 3): AQ multiplier a / 64, or 0 =
-            // keep the reference block (inter frames).
-            let codes_on = aq_on || setup.skip_on;
-            let mut aq_codes = vec![64u8; if codes_on { nby * g.bw } else { 0 }];
-            let mut aq_row = vec![1.0f32; if aq_on { g.bw } else { 0 }];
+            // Block bypass mask (DC image channel 3): 0 = coded, 1 = keep
+            // the reference block (inter frames).
+            let mut bypass = vec![0u8; if setup.skip_on { nby * g.bw } else { 0 }];
             for r in 0..nby {
                 pulse.check().map_err(|_| Error::Cancelled)?;
-                if let Some(m) = map {
-                    let codes = &m[(by0 + r) * g.bw..][..g.bw];
-                    aq_codes[r * g.bw..][..g.bw].copy_from_slice(codes);
-                    for (s_aq, &a) in aq_row.iter_mut().zip(codes) {
-                        *s_aq = a as f32 * (1.0 / 64.0);
-                    }
-                }
                 filler.fill_block_row(by0 + r, &mut planes, &mut extremes);
                 let qr = &mut q[r * g.bw * NCH * 64..][..g.bw * NCH * 64];
                 let nr = &mut nz[r * g.bw * NCH..][..g.bw * NCH];
                 for ch in 0..NCH {
-                    if setup.layouts[ch].layout(false) == subblock::Layout::FULL8
-                        || (activity_on && ch == 0)
-                    {
-                        enc_simd::fdct_row(
-                            &planes[ch * 8 * setup.pw..][..8 * setup.pw],
-                            setup.pw,
-                            g.bw,
-                            &setup.cm,
-                            &mut coefs,
-                        );
-                    }
-                    if activity_on && ch == 0 {
-                        // Activity: mean |AC| of luma relative to the first AC step.
-                        let r0 = cfg.aq_r0 * setup.steps[0][1];
-                        for bx in 0..g.bw {
-                            let c = &coefs[bx * 64..][..64];
-                            let act = c[1..].iter().map(|v| v.abs()).sum::<f32>() / 63.0;
-                            let m = transfer::pow((act / r0).max(1e-6) as f64, cfg.aq_gamma as f64)
-                                .clamp(0.5, 2.0);
-                            let a = (m * 64.0 + 0.5) as u8; // m in [0.5, 2]: round half up
-                            aq_codes[r * g.bw + bx] = a;
-                            aq_row[bx] = a as f32 * (1.0 / 64.0);
-                        }
-                    }
-                    if setup.layouts[ch] == LossyChannelLayout::default() {
-                        enc_simd::quant_row(
-                            &coefs,
-                            g.bw,
-                            ch,
-                            &setup.inv_steps[ch],
-                            &aq_row,
-                            setup.round,
-                            qr,
-                            nr,
-                        );
-                        if setup.dc_fix {
-                            let ext =
-                                (ch == 0 && setup.white_code.is_some()).then_some(&extremes[..]);
-                            dc_row(&coefs, g.bw, ch, setup.inv_steps[ch][0], ext, qr, nr);
-                        }
-                    } else {
-                        let mr = if modes.is_empty() {
-                            &mut [][..]
-                        } else {
-                            &mut modes[r * g.bw..(r + 1) * g.bw]
-                        };
-                        layout::encode_row(
-                            &planes[ch * 8 * setup.pw..][..8 * setup.pw],
-                            setup.pw,
-                            g.bw,
-                            ch,
-                            setup.layouts[ch],
-                            &setup.layout_steps[ch],
-                            setup.steps[ch][1],
-                            &coefs,
-                            &aq_row,
-                            setup.round,
-                            if setup.dc_fix { 0.5 } else { setup.round },
-                            qr,
-                            nr,
-                            mr,
-                        );
+                    enc_simd::fdct_row(
+                        &planes[ch * 8 * setup.pw..][..8 * setup.pw],
+                        setup.pw,
+                        g.bw,
+                        &setup.cm,
+                        &mut coefs,
+                    );
+                    enc_simd::quant_row(
+                        &coefs,
+                        g.bw,
+                        ch,
+                        &setup.inv_steps[ch],
+                        setup.round,
+                        qr,
+                        nr,
+                    );
+                    if setup.dc_fix {
+                        let ext = (ch == 0 && setup.white_code.is_some()).then_some(&extremes[..]);
+                        dc_row(&coefs, g.bw, ch, setup.inv_steps[ch][0], ext, qr, nr);
                     }
                 }
                 // Inter frames: blocks whose pixels equal the previous frame's
@@ -156,7 +90,7 @@ pub(super) fn quantize_pass1_stripes(
                                 qr[o + 1..o + 64].fill(0);
                                 nr[bx * NCH + ch] = (qr[o] != 0) as u64;
                             }
-                            aq_codes[r * g.bw + bx] = 0;
+                            bypass[r * g.bw + bx] = 1;
                         }
                     }
                 }
@@ -169,8 +103,8 @@ pub(super) fn quantize_pass1_stripes(
                 bw: g.bw,
                 q,
                 nz,
-                aq: aq_codes,
-                modes,
+                bypass,
+                modes: Vec::new(),
                 splits: Vec::new(),
             })
         },
@@ -189,7 +123,7 @@ pub(super) fn apply_lab_post_pass1(
     {
         #[cfg(feature = "std")]
         block_lab::zero_masked_ac(&mut stripes);
-        if cfg.lf_pred != 0 && !aq_on_cfg(cfg) {
+        if cfg.lf_pred != 0 {
             lf_pred_lab(
                 &mut stripes,
                 &setup.g,
@@ -218,8 +152,7 @@ pub(super) fn select_exact_blocks(
     cfg: &LossyConfig,
     setup: &FrameSetup,
 ) -> Result<(Vec<StripeCoefs>, Option<exact::Encoded>), Error> {
-    let eligible =
-        !aq_on_cfg(cfg) && !setup.skip_on && setup.layouts == [LossyChannelLayout::default(); 3];
+    let eligible = !setup.skip_on;
     let exact = match exact::policy(cfg, info, eligible) {
         Some(pol) => {
             let bits = exact::estimate_bits(&stripes, cfg.threads);

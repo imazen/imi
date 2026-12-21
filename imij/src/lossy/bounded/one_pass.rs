@@ -3,18 +3,11 @@
 //! Lab-only constructor; ordinary encoder defaults are unchanged.
 #![cfg_attr(not(test), allow(dead_code))]
 use super::*;
-pub(crate) mod rate;
 
 pub(super) fn configure(mut p: Plan, cfg: &LossyConfig) -> Result<Plan, Error> {
-    if cfg.effort != 0.0
-        || p.trellis.is_some()
-        || p.exact.is_some()
-        || p.aq_on()
-        || p.merges.is_some()
-        || p.layouts != [LossyChannelLayout::default(); 3]
-    {
+    if cfg.effort != 0.0 || p.trellis.is_some() || p.exact.is_some() || p.merges.is_some() {
         return Err(Error::Unsupported(
-            "one-pass experiment requires effort0, fixed 8x8 layouts, and no exact blocks/merges/ordinals",
+            "one-pass experiment requires effort0, and no exact blocks/merges/ordinals",
         ));
     }
     // One native AC stripe per source band; its DC group can be published with
@@ -191,7 +184,6 @@ pub(super) async fn prepare<I: PassIo>(
     p: &Plan,
     cfg: &LossyConfig,
     io: &mut I,
-    aq: bool,
 ) -> Result<Prepared, Error> {
     // Train only on the first admitted source band. Every legal future symbol
     // retains positive support; this band is retained for coding, never read
@@ -297,7 +289,7 @@ pub(super) async fn prepare<I: PassIo>(
     }
     // Signed32 DC is an existing native representation. Choosing it up front
     // removes the image-wide "fits16" discovery pass; it adds no precision loss.
-    let (dc_info, dc_cfg) = p.dc_layout(false, aq);
+    let (dc_info, dc_cfg) = p.dc_layout(false, false);
     let (dc_session, dc_head) = GroupEncodeSession::nested(dc_info.clone(), dc_cfg)?;
     let alpha = p
         .alpha
@@ -321,9 +313,7 @@ pub(super) async fn prepare<I: PassIo>(
         closed_lambda: None,
         dc_rdo: false,
     };
-    if !aq {
-        train_dc_stripes(p, &mut prepared, &first, by0, by1)?;
-    }
+    train_dc_stripes(p, &mut prepared, &first, by0, by1)?;
     Ok(prepared)
 }
 
@@ -521,7 +511,7 @@ mod tests {
         for y in 0..info.height as usize {
             for x in 0..info.width as usize * info.channels.count() {
                 let pixel_x = x / info.channels.count();
-                let mut value = if flat_first && y < 8 {
+                let value = if flat_first && y < 8 {
                     0
                 } else if (pixel_x / 8 + y / 8) % 13 == 3
                     || (pixel_x.is_multiple_of(17) && y % 11 == 3)
@@ -530,9 +520,6 @@ mod tests {
                 } else {
                     ((x * 37 + y * 19 + (x ^ y) * 11) & ((1usize << bits) - 1)) as u16
                 };
-                if cfg.local_ans_contexts && y >= cfg.stripe_block_rows as usize * 8 {
-                    value = (((1usize << bits) - 1) / 4) as u16 + value / 16;
-                }
                 let at = y * stride + x * bps;
                 if bps == 1 {
                     pixels[at] = value as u8;
@@ -554,7 +541,7 @@ mod tests {
             decoder: DecodeConfig::default().job().feed_decoder(8192).unwrap(),
             decoded: Vec::new(),
             rows: 0,
-            require_each_group: cfg.local_ans_contexts,
+            require_each_group: false,
         };
         let n = crate::parse::payload::ready(encode(
             info,
@@ -643,60 +630,14 @@ mod tests {
     }
 
     #[test]
-    fn scoped_defaults_and_causal_model_grammar_keep_one_source_pass() {
+    fn causal_model_grammar_keeps_one_source_pass() {
         for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
             let mut cfg = LossyConfig::new(40.0).with_effort(0.0);
             cfg.entropy = entropy;
             cfg.stripe_block_rows = 1;
-            cfg.coding_defaults = true;
             cfg.model_references = true;
             witness(&info(65, 65, Channels::Rgba, 12), &cfg, false);
         }
-    }
-
-    #[test]
-    fn local_ans_rows_publish_before_the_next_band_with_exact_pixels() {
-        let mut saw_local_model = false;
-        for bits in [8, 10, 12, 16] {
-            for color in [LossyColor::Xyb, LossyColor::QYbr] {
-                for rows in [1, 8] {
-                    let mut cfg = LossyConfig::new(40.0).with_effort(0.0);
-                    cfg.local_ans_contexts = true;
-                    cfg.color = color;
-                    cfg.stripe_block_rows = rows;
-                    cfg.column_groups = Some(512);
-                    cfg.checksum = true;
-                    let encoded = witness(&info(1025, 137, Channels::Rgba, bits), &cfg, true);
-                    let session = crate::decode_resources::DecodeSession::new(
-                        crate::decode_resources::DecodePolicy::default()
-                            .with_output_limits(crate::Limits::NONE),
-                    );
-                    let file = crate::lossy::v4::LossyFile::open(
-                        &encoded,
-                        crate::v4::TileLimits {
-                            max_object_bytes: u64::MAX,
-                            max_tile_bytes: u64::MAX,
-                        },
-                        &session,
-                    )
-                    .unwrap();
-                    file.visit_units(|event| {
-                        if let crate::lossy::v4::LossyEvent::Definition { entry } = event
-                            && entry.entry.kind == crate::v4::EntryKind::NextModel
-                            && entry.entry.role == 1
-                        {
-                            saw_local_model = true;
-                        }
-                        Ok(())
-                    })
-                    .unwrap();
-                }
-            }
-        }
-        assert!(
-            saw_local_model,
-            "expected at least one V4 transient local-ANS AC model"
-        );
     }
 
     #[test]

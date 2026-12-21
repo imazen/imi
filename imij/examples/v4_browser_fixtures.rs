@@ -115,22 +115,10 @@ fn main() {
         trace(&traces, name, &file, &small, &raw);
     }
     for entropy in [imij::LossyEntropy::RunLevel, imij::LossyEntropy::SplitHuf] {
-        for (label, transform, sampling) in [
-            (
-                "full",
-                imij::LossyTransform::Dct8,
-                imij::ChannelSampling::Full,
-            ),
-            (
-                "small",
-                imij::LossyTransform::Dct4,
-                imij::ChannelSampling::Full,
-            ),
-            (
-                "sampled",
-                imij::LossyTransform::Adaptive4,
-                imij::ChannelSampling::HalfBoth,
-            ),
+        for (label, small, adaptive) in [
+            ("full", false, false),
+            ("small", true, false),
+            ("adaptive", true, true),
         ] {
             let info = ImageInfo::new(65, 97, Channels::Rgb, SampleType::U8);
             let raw = pixels(&info);
@@ -141,7 +129,8 @@ fn main() {
                 .tune_lossy(|t| {
                     t.set_entropy(entropy);
                     t.set_stripe_block_rows(2);
-                    t.set_channel_layouts([imij::LossyChannelLayout::new(transform, sampling); 3]);
+                    t.set_small_transforms(small);
+                    t.set_adaptive_partitions(adaptive);
                 });
             let file = cfg
                 .encode_samples(ImageRef::packed(&raw, &info), &Metadata::default())

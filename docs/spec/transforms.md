@@ -2,26 +2,26 @@
 
 [Format guide](../../SPEC.md)
 
-### 2.8 Lossy quantization and Matrix 5
+### 2.8 Lossy quantization and Matrix 1
 
 V4 lossy payload setup, settings inheritance, model definitions, and unit
 framing are specified in [SPEC_V4 §§2.2–6](settings.md#22-lossy-setup).
 The shared lossy semantics below apply to V4 lossy payloads:
 
-- **Entropy modes:** `0` = run-level, `3` = split-Huffman (`1` and `2` are retired/Unsupported).
-- **Base matrices:** `0` = Annex K, `1`/`2` = jpegli XYB, `3`/`4`/`5`/`6` = presets (`dequant_presets`; `5` is §2.8.1 and `6` is §2.8.2 below), `63` = explicit tables (`explicit_tables`).
-- **AQ block codes:** the fourth raw DC-image sample, without the DC offset, clamped to `0..255` before computing `a/64`. It multiplies AC dequantization steps (`1..63`), not the DC step.
+- **Entropy modes:** `0` = run-level, `1` = split-Huffman (other values are Unsupported).
+- **Base matrices:** `0` = jpegli XYB (XYB default), `1` = chroma-capped jpegli distance-dependent tables (QYbr default, §2.8.1 below). Other values are Unsupported.
 - **DC value clamping:** a block's DC value (`u16 - 32768`, or `i32` for 32-bit DC) is clamped to `[-2^22, 2^22]` before dequantization in 8x8 and merged blocks alike.
 
-#### 2.8.1 Matrix 5: jpegli's distance-dependent tables
+#### 2.8.1 Matrix 1: chroma-capped distance-dependent tables (`QYbr` default)
 
-Matrix id 5 (feature `dequant_presets`) computes its base tables from the
+Matrix id 1 (core, no extra feature bit) computes its base tables from the
 file's own `quant_scale`, following jpegli's nonlinear distance law
 ([jpegli](https://github.com/google/jpegli); the constants are jpegli's
 `kBaseQuantMatrixYCbCr` and `kFrequencyExponent`, the same values as
-zenjpeg's `BASE_QUANT_MATRIX_YCBCR` and `FREQUENCY_EXPONENT`). Every
-implementation must produce the same f32 values; this section fixes the
-constants and the operation order.
+zenjpeg's `BASE_QUANT_MATRIX_YCBCR` and `FREQUENCY_EXPONENT`), with chroma
+base entries (`c > 0`) capped at `7.0` (`0x40E00000`) before multiplying by
+`F`. Every implementation must produce the same f32 values; this section
+fixes the constants and the operation order.
 
 All arithmetic is IEEE: f32 operations and f64 operations each rounded to
 nearest, ties to even, one operation at a time in the order written (no
@@ -31,13 +31,14 @@ values nearest the decimals listed below (`F = 8.6983005` is `0x410B2C3D`,
 channel's base table `t_c` (raster order) is:
 
 ```
-d = max(5 * s, 0.1)            f32 multiply; 0.1 is the f32 0x3DCCCCCD
-t_c[0] = 16 (Y) or 17 (Cb, Cr) Annex K's DC entry
+d = max(5 * s, 0.1)                              f32 multiply; 0.1 is the f32 0x3DCCCCCD
+t_c[0] = 16 (Y) or 17 (Cb, Cr)                   Annex K's DC entry
 for i in 1..=63:
-  b = B_c[i] * F               f32 multiply
-  r = dts(d, i)                f32 (below)
-  q = r / d                    f32 divide (exactly 1 when d < 1.5)
-  t_c[i] = b * q               f32 multiply
+  v = B_c[i] if c == 0 else min(B_c[i], 7.0)     7.0 is 0x40E00000
+  b = v * F                                      f32 multiply (0x42738d6b when capped)
+  r = dts(d, i)                                  f32 (below)
+  q = r / d                                      f32 divide (exactly 1 when d < 1.5)
+  t_c[i] = b * q                                 f32 multiply
 ```
 
 and the distance-to-scale `dts` of raster frequency `i` is, with `D` the
@@ -121,60 +122,24 @@ Exponents `e[]` (raster order):
 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00,
 ```
 
-Conformance vectors (the f32 bit patterns of `t_c[i]` and of the steps at
-`mul` 1, `floor` 1, `dc` 64; `0x41800000` is 16.0, `0x41880000` is 17.0):
+Conformance vectors (the f32 bit patterns of `t_c[i]` and of `step[2][63]`
+with `QYbr` default `mul = [1.0, 1.4, 1.4]`, `floor = 1`, `dc = [32, 32, 32]`;
+`0x41800000` is 16.0, `0x41880000` is 17.0):
 
-| scale (quality) | channel | `t[0]` | `t[1]` | `t[8]` | `t[63]` | step `[0][0]` | step `[0][1]` | step `[1][1]` | step `[2][63]` |
-|---|---|---|---|---|---|---|---|---|---|
-| 0.2 (q90) | Y | 41800000 | 416fc12c | 416fc12c | 421851f5 | 3f4ccccd | 403fcdbd | 41b4cda3 | 43c7df81 |
-| 0.2 (q90) | Cb | 41880000 | 4262010c | 4262010c | 4473e70a | | | | |
-| 0.2 (q90) | Cr | 41880000 | 421c7d1d | 421c7d1d | 4479d761 | | | | |
-| 1.0 (q50) | Y | 41800000 | 4104e8db | 4104e8db | 421851f5 | 40800000 | 4104e8db | 427a92e7 | 44f9d761 |
-| 1.0 (q50) | Cb | 41880000 | 41fa92e7 | 41fa92e7 | 4473e70a | | | | |
-| 1.0 (q50) | Cr | 41880000 | 41ad804f | 41ad804f | 4479d761 | | | | |
-| 5.0 (q10) | Y | 41800000 | 40efc12c | 40efc12c | 421851f5 | 41a00000 | 4215d8bc | 438d40a8 | 461c269d |
-| 5.0 (q10) | Cb | 41880000 | 41e2010c | 41e2010c | 4473e70a | | | | |
-| 5.0 (q10) | Cr | 41880000 | 419c7d1d | 419c7d1d | 4479d761 | | | | |
-
-Operation-order vectors: entries where the grouping `(b * r) / d` would
-round differently (and the step at `mul` 1, `floor` 1 where the grouping
-changes it too; at scale 0.04 `d` is below 1.5 and `q` is exactly 1, so
-`t[i]` is `b` itself):
-
-| scale (quality) | channel | `i` | `t[i]` | `(b * r) / d` instead | step `[c][i]` | instead |
+| scale (quality) | channel | `t[0]` | `t[1]` | `t[8]` | `t[63]` | `step[2][63]` |
 |---|---|---|---|---|---|---|
-| 0.04 (q98) | Y | 5 | 41f1050d | 41f1050c | 3f9a40ac | 3f9a40ab |
-| 1.0 (q50) | Cb | 1 | 41fa92e7 | 41fa92e6 | | |
-| 5.0 (q10) | Y | 2 | 414b46e7 | 414b46e6 | | |
+| 0.2 (q90) | Y | 41800000 | 416fc12c | 416fc12c | 421851f5 | 418863ad |
+| 0.2 (q90) | Cb | 41880000 | 4262010c | 4262010c | 42738d6b | |
+| 0.2 (q90) | Cr | 41880000 | 421c7d1d | 421c7d1d | 42738d6b | |
+| 1.0 (q50) | Y | 41800000 | 4104e8db | 4104e8db | 421851f5 | 42aa7c98 |
+| 1.0 (q50) | Cb | 41880000 | 41fa92e7 | 41fa92e7 | 42738d6b | |
+| 1.0 (q50) | Cr | 41880000 | 41ad804f | 41ad804f | 42738d6b | |
+| 5.0 (q10) | Y | 41800000 | 40efc12c | 40efc12c | 421851f5 | 43d51bbe |
+| 5.0 (q10) | Cb | 41880000 | 41e2010c | 41e2010c | 42738d6b | |
+| 5.0 (q10) | Cr | 41880000 | 419c7d1d | 419c7d1d | 42738d6b | |
 
-`imij/src/lossy/tests.rs::matrix_5_conformance_vectors` and
-`matrix_5_operation_order` pin these values.
-
-#### 2.8.2 Matrix 6: chroma-capped distance-dependent tables (4:4:4 `QYbr` default)
-
-Matrix id 6 (feature `dequant_presets`) uses the exact same constants,
-deterministic `dts(d, i)` function, and non-FMA IEEE binary32 operation order
-as Matrix 5 (§2.8.1), except that chroma base entries (`c > 0`) are clamped to
-`7.0` (`0x40E00000`) before multiplying by `F`:
-
-```
-for i in 1..=63:
-  v = B_c[i] if c == 0 else min(B_c[i], 7.0)   // 7.0 is 0x40E00000
-  b = v * F                                     // f32 multiply (60.888103 = 0x42738d6b when capped)
-  r = dts(d, i)                                 // f32 (§2.8.1)
-  q = r / d                                     // f32 divide
-  t_c[i] = b * q                                // f32 multiply
-```
-
-Channel 0 (`Y`), DC entries (`t_c[0]`), and uncapped chroma entries (`B_c[i] <= 7.0`,
-including `t_1[1]`, `t_1[8]`, `t_2[1]`, `t_2[8]`) are bit-identical to Matrix 5.
-All capped high-frequency chroma entries with `e[i] == 1.0` (including `t_1[63]`
-and `t_2[63]`) equal `0x42738d6b` across all scales; with `QYbr`'s default
-`mul = [1.0, 1.4, 1.4]`, `step[2][63]` is `0x418863ad` at `s = 0.2` (q90),
-`0x42aa7c98` at `s = 1.0` (q50), and `0x43d51bbe` at `s = 5.0` (q10), remaining
-below the 65536 step bound down to q1.
-`imij/src/lossy/tests.rs::matrix_6_follows_the_scale` and
-`matrix_6_conformance_vectors` pin these values.
+`imij/src/lossy/tests.rs::matrix_1_follows_the_scale` and
+`matrix_1_conformance_vectors` pin these values.
 
 ### 2.9 Superblocks (feature `superblocks`)
 
@@ -252,12 +217,9 @@ partition-only range form, require at least one merge. Apply the
 In the [joint form](settings.md#31-joint-partition-and-44-range-form),
 continue with the split flags in the same range stream.
 
-**2.9.3 Block codes.** With a fourth DC channel for exact blocks or AQ, every
-parent of a merged block must have the same block multiplier (the AQ
-multiplier `min(max(a, 0), 255) / 64`; with exact blocks 1 for code 0), and
-with exact blocks none may be an exact block (code 1); anything else is
-`Corrupt`. A merged block's AC multiplier is its parents' (1 without AQ);
-DCs are never scaled.
+**2.9.3 Block codes.** With a fourth DC channel (`block_control` 1 exact or 2
+keep), none of a merged block's parents may be bypassed (code 1); anything
+else is `Corrupt`.
 
 **2.9.4 Coefficients.** A merged block of `W` x `H` pixels (`pw = W / 8`,
 `ph = H / 8` parents across and down) has coefficients `X[v][u]`, `v < H`,
@@ -287,12 +249,11 @@ nearest even, in the order written):
   d[y][1]) * K`, `b = (d[y][0] - d[y][1]) * K`, `d[y][0] = a`, `d[y][1] = b *
   R`. Then `X[v][u] = d[v][u] * SC[v][u]` for `v < ph`, `u < pw`.
 * *AC.* Parent (py, px) is unit `p = py pw + px`. Every other coefficient
-  `(v, u)` is `X[v][u] = q * (D[v][u] * m)` with `m` the block's AC
-  multiplier, where the quantized value `q` (an i32, exact in f32) is unit
-  `(v / 8) pw + u / 8`'s raster slot `8 (v % 8) + u % 8`, except that the quadrant origins `(8 py, 8 px)` of units `p > 0`
+  `(v, u)` is `X[v][u] = q * D[v][u]`, where the quantized value `q` (an i32,
+  exact in f32) is unit `(v / 8) pw + u / 8`'s raster slot `8 (v % 8) + u % 8`,
+  except that the quadrant origins `(8 py, 8 px)` of units `p > 0`
   take unit 0's raster slot `8 py + px` (unit `p`'s slot 0 holds its DC).
-  Every AC slot of every parent is used exactly once. (`m = 1` leaves `D`
-  as it is.)
+  Every AC slot of every parent is used exactly once.
 
 The reference encoder computes the orthonormal 2D DCT of the merged block
 and quantizes coefficient (v, u) with step `S[v][u]` times the multiplier;
@@ -431,10 +392,8 @@ the slot's physical frequency), and the factor `F[i] = S[i] * P[i]` with
 
 (`v >> 1` and `u >> 1` are the tile frequencies; P folds the 4-point pass's
 input scales, 1/2 for even and `cos(pi/8) / sqrt 2` for odd frequencies, and
-the Haar's 1/2.) With an AC multiplier `m` (2.9.3's block multiplier; 1
-without AQ) the factor of every slot but 0 is `F[i] * m`. The dequantized
-coefficient is `X[i] = q[i] * F'[i]`, `q[i]` the quantized value (exact in
-f32) and `F'` the factor after the multiplier. `F[0]` equals the 8x8 block's DC factor
+the Haar's 1/2.) The dequantized coefficient is `X[i] = q[i] * F[i]`, `q[i]`
+the quantized value (exact in f32). `F[0]` equals the 8x8 block's DC factor
 `T[0] * (AAN[0] * AAN[0] * 0.125)`.
 
 **2.11.4 Inverse transform.** On `X[0..64]`:

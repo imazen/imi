@@ -8,13 +8,12 @@ use alloc::vec::Vec;
 
 use crate::effort::{Effort, LossyEffortPlan};
 use crate::lossy::{
-    Geom, InputKind, LossyChannelLayout, LossyColor, LossyConfig, MATRIX_EXPLICIT,
-    MATRIX_LAST_PRESET, QParams, adaptive_mode, aq_map, block_extremes, color, color_index,
-    dc_nearest, dct, dering, dering_row, enc_simd, envelope, fill_color_row, finite, layout,
-    local_ans, precision, qybr, subblock, trellis, xyb_power,
+    Geom, InputKind, LossyColor, LossyConfig, QParams, adaptive_mode, block_extremes, color,
+    color_index, dc_nearest, dct, dering, dering_row, enc_simd, envelope, fill_color_row, finite,
+    precision, qybr, trellis, xyb_power,
 };
 #[cfg(feature = "lab")]
-use crate::lossy::{NCH, aq_field_lab, aq_on_cfg, lab_dc_step};
+use crate::lossy::{NCH, lab_dc_step};
 use crate::{Error, ImageInfo};
 
 /// Validated, precomputed parameters for encoding one lossy frame.
@@ -22,8 +21,6 @@ pub(super) struct FrameSetup {
     pub effort: Effort,
     pub plan: LossyEffortPlan,
     pub trellis: Option<(trellis::LossyTrellis, bool)>,
-    pub layouts: [LossyChannelLayout; 3],
-    pub adaptive_mask: u8,
     pub skip_on: bool,
     pub kind: InputKind,
     pub nci: usize,
@@ -38,7 +35,6 @@ pub(super) struct FrameSetup {
     pub qp: QParams,
     pub steps: [[f32; 64]; 3],
     pub inv_steps: [[f32; 64]; 3],
-    pub layout_steps: [[[f32; 64]; 2]; 3],
     pub scale: [f32; 3],
     pub cm: [[f32; 8]; 8],
     pub round: f32,
@@ -74,13 +70,6 @@ pub(super) fn prepare_frame<'a>(
     #[cfg(not(feature = "lab"))]
     let cfg: Cow<'a, LossyConfig> = Cow::Borrowed(cfg);
 
-    local_ans::validate(&cfg)?;
-    #[cfg(feature = "lab")]
-    if cfg.coding_defaults && cfg.lab.small.as_ref().is_some_and(|s| s.int) {
-        return Err(Error::InvalidInput(
-            "coding defaults use native float transforms",
-        ));
-    }
     #[cfg(feature = "lab")]
     crate::seeds::validate_id(cfg.seed_bank)?;
     info.validate_precision()?;
@@ -91,12 +80,7 @@ pub(super) fn prepare_frame<'a>(
         cfg
     };
 
-    if !cfg.quality.is_finite()
-        || !cfg.round.is_finite()
-        || !cfg.aq_gamma.is_finite()
-        || !cfg.aq_r0.is_finite()
-        || (cfg.aq_gamma != 0.0 && cfg.aq_r0 <= 0.0)
-    {
+    if !cfg.quality.is_finite() || !cfg.round.is_finite() {
         return Err(Error::InvalidInput("invalid lossy numeric parameter"));
     }
 
@@ -106,8 +90,8 @@ pub(super) fn prepare_frame<'a>(
     // Centralized lossy effort policy (effort.rs).
     let plan = effort.lossy_plan(adaptive_mode(&cfg));
     // The AC trellis: (settings, set by the lab override). The effort's
-    // trellis is narrowed to run-level XYB coding after pass 1. Subblock
-    // layouts and the lab RDOQ / LF prediction modes encode without it.
+    // trellis is narrowed to run-level XYB coding after pass 1. Lab RDOQ /
+    // LF prediction modes encode without it.
     let trellis = {
         #[cfg(feature = "lab")]
         let set = match cfg.trellis {
@@ -120,32 +104,22 @@ pub(super) fn prepare_frame<'a>(
         let set = trellis::for_effort_plan(plan).map(|t| (t, false));
         #[cfg(feature = "lab")]
         let set = set.filter(|_| cfg.rdoq_lambda == 0.0 && cfg.lf_pred == 0);
-        set.filter(|_| cfg.channel_layouts == [LossyChannelLayout::default(); 3])
+        set
     };
     if cfg.small_transforms
         && (cfg.decode_speed != Some(crate::DecodeSpeed::Compact)
             || previous.is_some()
-            || cfg.channel_layouts != [LossyChannelLayout::default(); 3]
             || cfg.effort >= 9.0
             || trellis.is_some())
     {
         return Err(Error::Unsupported(
-            "small transforms require Compact stills with default layouts, effort below 9 and no trellis",
+            "small transforms require Compact stills with effort below 9 and no trellis",
         ));
     }
     #[cfg(feature = "lab")]
     if cfg.small_transforms && (cfg.rdoq_lambda != 0.0 || cfg.lf_pred != 0) {
         return Err(Error::Unsupported(
             "production small transforms exclude lab RDOQ and LF prediction",
-        ));
-    }
-    let layouts = cfg.channel_layouts;
-    let adaptive_mask = layout::adaptive_mask(&layouts);
-    #[cfg(feature = "lab")]
-    if layouts != [LossyChannelLayout::default(); 3] && (cfg.lf_pred != 0 || cfg.rdoq_lambda != 0.0)
-    {
-        return Err(Error::Unsupported(
-            "subblocks with lab LF prediction or RDOQ",
         ));
     }
 
@@ -196,40 +170,13 @@ pub(super) fn prepare_frame<'a>(
     let rb = info.row_bytes();
     let sb = cfg.stripe_rows_for(info.width);
     let g = Geom::new(info.width, info.height, sb);
-    let map = aq_map(&cfg);
-    if let Some(m) = map
-        && (cfg.aq_gamma != 0.0 || m.len() != g.bw * g.bh || m.contains(&0))
-    {
-        return Err(Error::InvalidInput(
-            "AQ map needs one nonzero code per block and no aq_gamma",
-        ));
-    }
-    #[cfg(feature = "lab")]
-    if let Some(f) = cfg.aq_field
-        && (cfg.aq_gamma != 0.0
-            || map.is_some()
-            || !(f.strength.is_finite() && (0.0..=4.0).contains(&f.strength))
-            || f.levels > 16
-            || !(1..=8).contains(&f.cell))
-    {
-        return Err(Error::InvalidInput("invalid lab AQ field settings"));
-    }
 
     let quantizer_scale = cfg.scale_for(color, info.width, info.height);
     if !quantizer_scale.is_finite() {
         return Err(Error::InvalidInput("invalid lossy numeric parameter"));
     }
-    // jpegli's XYB shapes beat Annex K on SSIMULACRA2, zensim and both
-    // butteraugli norms (benchmarks/lossy_matrix_2026-10-02.txt). The
-    // automatic choice is matrix 5 for YCoCg (maintainer decision
-    // 2026-10-10: jpegli's distance-dependent tables), matrix 6 for QYbr
-    // (matrix 5 with chroma base entries capped at 7.0), and matrix 2 for XYB;
-    // the Lossy 0.4 presets 3/4/5/6 and the explicit id 63 are selectable
-    // (lab builds add the tablemath study's probes 7-10, which did not
-    // qualify and are never automatic).
     let matrix = match cfg.matrix {
-        m @ 0..=MATRIX_LAST_PRESET => m,
-        MATRIX_EXPLICIT => MATRIX_EXPLICIT,
+        m @ 0..=envelope::MAX_MATRIX => m,
         _ => {
             let preferred = color.preferred_encoder_matrix();
             if QParams::from_quality(quantizer_scale, color, preferred).valid() {
@@ -247,13 +194,6 @@ pub(super) fn prepare_frame<'a>(
         qp.mul = m;
     }
     #[cfg(feature = "lab")]
-    {
-        if let Some(t) = &cfg.lab.explicit_matrix {
-            qp.explicit = Some(envelope::round_trip_explicit(**t)?);
-            qp.matrix = MATRIX_EXPLICIT;
-        }
-    }
-    #[cfg(feature = "lab")]
     for (i, v) in lab_dc_step(&cfg).into_iter().enumerate() {
         if v != 0 {
             for c in if i == 0 { 0..1 } else { 1..3 } {
@@ -267,16 +207,6 @@ pub(super) fn prepare_frame<'a>(
     }
     let steps = qp.steps();
     let scale = envelope::defaults(color, kind);
-    let layout_steps: [[[_; 64]; 2]; 3] = core::array::from_fn(|c| {
-        [false, true].map(|split| {
-            let l = layouts[c].layout(split);
-            if l == subblock::Layout::FULL8 {
-                steps[c]
-            } else {
-                l.steps(&steps[c])
-            }
-        })
-    });
     let cm = dct::dct_matrix();
     let base_round = cfg.round.clamp(0.0, 0.5);
     let round = if cfg.freq_zero_bias {
@@ -298,28 +228,22 @@ pub(super) fn prepare_frame<'a>(
     let pw = g.bw * 8;
 
     // Overshoot deringing on the luma plane (dering.rs): integer outputs
-    // only (the decoder clamps them), full 8x8 luma layout. `dering_white`
-    // holds each color channel's maximum code; the cap is mozjpeg's: twice
-    // the DC step (our DC is 8x the block mean, the scale of a JPEG
-    // quantizer), and at most 31/255 of the plane's white level.
-    let full8_luma = layouts[0] == LossyChannelLayout::default();
-    let dering_on = dering::enabled(&cfg) && full8_luma;
+    // only (the decoder clamps them). `dering_white` holds each color
+    // channel's maximum code; the cap is mozjpeg's: twice the DC step.
+    let dering_on = dering::enabled(&cfg);
     let dc_fix = dc_nearest(&cfg);
     // Maximum code per color channel, for integer inputs (the decoder
     // clamps those): white and black blocks for deringing and DC rounding.
     let white_code: Option<[u32; 3]> =
-        (matches!(kind, InputKind::U8 | InputKind::U16) && full8_luma && (dering_on || dc_fix))
-            .then(|| {
-                core::array::from_fn(|c| crate::mask_of(info.channel_bits(ci[c]).unwrap() as u32))
-            });
+        (matches!(kind, InputKind::U8 | InputKind::U16) && (dering_on || dc_fix)).then(|| {
+            core::array::from_fn(|c| crate::mask_of(info.channel_bits(ci[c]).unwrap() as u32))
+        });
     let dering_cap = 2.0 * steps[0][0];
 
     let setup = FrameSetup {
         effort,
         plan,
         trellis,
-        layouts,
-        adaptive_mask,
         skip_on,
         kind,
         nci,
@@ -334,7 +258,6 @@ pub(super) fn prepare_frame<'a>(
         qp,
         steps,
         inv_steps,
-        layout_steps,
         scale,
         cm,
         round,
@@ -374,14 +297,13 @@ fn validate_lab_settings(
     if cfg.rdoq_lambda != 0.0
         && (cfg.entropy != crate::lossy::LossyEntropy::RunLevel
             || cfg.decode_speed.is_some()
-            || aq_on_cfg(cfg)
             || cfg.lf_pred != 0
             || previous.is_some()
             || info.sample != crate::SampleType::U8
             || info.has_custom_precision())
     {
         return Err(Error::Unsupported(
-            "lab RDOQ requires run-level U8 stills without AQ, tiers or LF prediction",
+            "lab RDOQ requires run-level U8 stills without tiers or LF prediction",
         ));
     }
     if let Some(t) = &cfg.trellis
@@ -551,21 +473,17 @@ impl<'a> RowFiller<'a> {
     }
 }
 
-/// Computes optional lab trellis AQ coupling strengths and lab AQ field codes.
+/// Computes optional lab trellis AQ coupling strengths.
 pub(super) fn prepare_lab_aq(
     cfg: &LossyConfig,
     setup: &FrameSetup,
     filler: &RowFiller<'_>,
-) -> Result<(Vec<f32>, Vec<u8>), Error> {
+) -> Result<Vec<f32>, Error> {
     #[cfg(feature = "lab")]
     {
         let coupling = matches!(&setup.trellis, Some((t, _)) if t.aq_coupling != 0.0);
-        if (coupling || cfg.aq_field.is_some())
-            && (setup.kind != InputKind::U8 || setup.input_precision.is_some())
-        {
-            return Err(Error::Unsupported(
-                "lab trellis AQ coupling and AQ field need U8 input",
-            ));
+        if coupling && (setup.kind != InputKind::U8 || setup.input_precision.is_some()) {
+            return Err(Error::Unsupported("lab trellis AQ coupling needs U8 input"));
         }
         let trellis_aq = if coupling {
             trellis::aq_strengths(
@@ -579,39 +497,11 @@ pub(super) fn prepare_lab_aq(
         } else {
             Vec::new()
         };
-        let field_codes = match cfg.aq_field {
-            Some(f) => {
-                let units = aq_field_lab::luma_units(setup.xyb);
-                let qf = aq_field_lab::field(
-                    setup.g.bw,
-                    setup.g.bh,
-                    setup.steps[0][1] * units,
-                    f.fade,
-                    cfg.threads,
-                    |by, out| {
-                        filler.fill_luma_row(by, out);
-                        for v in out.iter_mut() {
-                            *v *= units;
-                        }
-                    },
-                );
-                aq_field_lab::step_codes(
-                    &qf,
-                    setup.g.bw,
-                    setup.g.bh,
-                    f.strength,
-                    f.levels,
-                    f.cell as usize,
-                    f.relative,
-                )
-            }
-            None => Vec::new(),
-        };
-        Ok((trellis_aq, field_codes))
+        Ok(trellis_aq)
     }
     #[cfg(not(feature = "lab"))]
     {
         let _ = (cfg, setup, filler);
-        Ok((Vec::new(), Vec::new()))
+        Ok(Vec::new())
     }
 }

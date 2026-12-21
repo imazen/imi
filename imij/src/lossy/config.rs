@@ -1,8 +1,5 @@
 //! Lossy encoder configuration and lab experiment switches.
 
-#[cfg(feature = "encode")]
-use alloc::vec::Vec;
-
 #[cfg(feature = "lab")]
 use super::LossyTrellis;
 #[cfg(feature = "lab")]
@@ -11,28 +8,9 @@ use super::{
     dering, trellis,
 };
 #[cfg(feature = "encode")]
-use super::{
-    LossyChannelLayout, LossyColor, LossyEntropy, LossyQuality, lossy_group_cols, model_candidates,
-};
+use super::{LossyColor, LossyEntropy, LossyQuality, lossy_group_cols, model_candidates};
 #[cfg(feature = "encode")]
 use crate::{Error, ImageInfo};
-
-/// LAB: an AQ map from jpegli's adaptive quantization field
-/// (`LossyConfig::aq_field`): per block the AC step multiplier
-/// `(r / qf)^strength`, `r` the field's geometric mean (`relative`) or
-/// jpegli's neutral 0.6, averaged over `cell` x `cell` blocks, snapped to
-/// `levels` per octave (0 = the a/64 grid), within [1/4, 4].
-#[cfg(feature = "lab")]
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LossyAqField {
-    pub strength: f32,
-    pub levels: u8,
-    pub cell: u8,
-    pub relative: bool,
-    /// jpegli's fade of the field toward a constant at coarse steps.
-    pub fade: bool,
-}
 
 /// LAB: encoder switches one encode carries ([`LossyConfig::lab`]). A `None`
 /// field takes the process-global value of its `crate::lab::set_*` function,
@@ -59,9 +37,6 @@ pub struct LossyLabSwitches {
     /// Lanes of the nested DC image (0 = the lossless default, at most 16;
     /// `lab::set_lossy_dc_lanes`).
     pub dc_lanes: Option<u32>,
-    /// The trellis's lambda factor m^k per AQ multiplier m (0 = off;
-    /// `lab::set_trellis_aq_lambda_exp`).
-    pub trellis_aq_lambda_exp: Option<f32>,
     /// Per-channel offsets of the trellis's lambda log scale 1
     /// (`lab::set_trellis_channel_shift`).
     pub trellis_channel_shift: Option<[f32; 3]>,
@@ -74,11 +49,6 @@ pub struct LossyLabSwitches {
     /// [`Self::TABLE_K_PRODUCTION`] no override (the production rule, the
     /// default). Values 4..=254 act as 3.
     pub table_k_mode: Option<u8>,
-    /// Base tables of matrix [`MATRIX_EXPLICIT`] (raster order), rounded
-    /// through the head record's coding before use so encoder and decoder
-    /// quantize with identical steps. `None` (default): off; `LossyConfig::
-    /// matrix` selects the id. Boxed: the tables are 768 bytes.
-    pub explicit_matrix: Option<alloc::boxed::Box<[[f32; 64]; 3]>>,
     /// Superblocks (`superblock.rs`): `Some(true)` merges on any tier and
     /// image size wherever the format allows (default layouts, no keep
     /// blocks, no trellis), `Some(false)` never; `None` follows the
@@ -164,12 +134,9 @@ impl LossyLabSwitches {
             dc_nearest: Some(true),
             dc_stripes: Some(0),
             dc_lanes: Some(0),
-            trellis_aq_lambda_exp: Some(0.0),
             trellis_channel_shift: Some([0.0; 3]),
             trellis_huf_rate: Some(true),
             table_k_mode: Some(Self::TABLE_K_PRODUCTION),
-            // No process-global fallback: `None` is the production value.
-            explicit_matrix: None,
             superblocks: None,
             superblock_shapes: None,
             small: None,
@@ -199,10 +166,6 @@ impl LossyLabSwitches {
                     .unwrap_or_else(|| DC_LANES_LAB.load(Relaxed))
                     .min(16),
             ),
-            trellis_aq_lambda_exp: Some(
-                self.trellis_aq_lambda_exp
-                    .unwrap_or_else(|| f32::from_bits(trellis::AQ_LAMBDA_EXP.load(Relaxed))),
-            ),
             trellis_channel_shift: Some(self.trellis_channel_shift.unwrap_or(shift)),
             trellis_huf_rate: Some(
                 self.trellis_huf_rate
@@ -217,7 +180,6 @@ impl LossyLabSwitches {
                     m => m.min(3),
                 },
             ),
-            explicit_matrix: self.explicit_matrix,
             superblocks: self.superblocks,
             superblock_shapes: self.superblock_shapes,
             small: self.small,
@@ -247,16 +209,11 @@ pub(crate) struct LossyConfig {
     /// tier-defaulted `DecodeSpeed::Fastest` from an explicit `QYbr` request on
     /// float samples, or auto unknown-transfer fallback from explicit `Xyb`).
     pub color_explicit: bool,
-    /// Per-color-plane transform and sampling, in Y/X/B−Y or Y_cl/By/Rg order.
-    pub channel_layouts: [LossyChannelLayout; 3],
     /// Compact rANS restart states where they are smaller (run-level
     /// entropy), enabled by default. Disable to always store full
     /// restart states.
     pub compact_streams: bool,
-    pub local_ans_contexts: bool,
-    pub coding_defaults: bool,
     pub model_references: bool,
-    pub dc_coverage: Option<Vec<Vec<u32>>>,
     pub catalog_lab: Option<model_candidates::Settings>,
     /// Stripe height in 8-pixel block rows (independently decodable unit),
     /// 1..=255; 0 (default) = automatic: the tallest stripe whose area
@@ -294,19 +251,13 @@ pub(crate) struct LossyConfig {
     pub channel_mul: Option<[f32; 3]>,
     /// Encoder-only reparameterization of existing channel/DC fields.
     pub ac_scale: f32,
-    /// Adaptive quantization strength (0 = off): per-block AC step
-    /// multiplier (activity / (aq_r0 * luma step))^aq_gamma, in [0.5, 2].
-    #[doc(hidden)]
-    pub aq_gamma: f32,
-    #[doc(hidden)]
-    pub aq_r0: f32,
     /// AC entropy coding (ignored when `decode_speed` is set).
     pub entropy: LossyEntropy,
     /// Decode-complexity tier ([`LossyConfig::with_decode_speed`]); picks
     /// the entropy mode per image.
     pub decode_speed: Option<crate::DecodeSpeed>,
-    /// Base quantization matrix id (see `QParams::base`); 255 (default) =
-    /// automatic: jpegli XYB shapes (2) for XYB, chroma-capped matrix 6 for QYbr.
+    /// Base quantization matrix id (`0` = XYB, `1` = QYbr); 255 (default) =
+    /// automatic.
     #[doc(hidden)]
     pub matrix: u8,
     /// Column groups: stripes split into independent column ranges of this
@@ -384,20 +335,6 @@ pub(crate) struct LossyConfig {
     #[cfg(feature = "lab")]
     #[doc(hidden)]
     pub trellis: Option<LossyTrellis>,
-    /// LAB: caller-supplied adaptive quantization: one code `a` (1..=255,
-    /// AC step multiplier a/64) per 8x8 block, row-major over the
-    /// ceil(width/8) x ceil(height/8) block grid, written to the DC image's
-    /// AQ channel. Excludes `aq_gamma`. `None` (default) leaves the AQ
-    /// channel off.
-    #[cfg(feature = "lab")]
-    #[doc(hidden)]
-    pub aq_map: Option<alloc::sync::Arc<[u8]>>,
-    /// LAB: AQ step codes from jpegli's adaptive quantization field
-    /// (`aq_field_lab.rs`; U8 input), written to the AQ channel like
-    /// `aq_map`. Excludes `aq_gamma` and `aq_map`. `None` (default): off.
-    #[cfg(feature = "lab")]
-    #[doc(hidden)]
-    pub aq_field: Option<LossyAqField>,
     /// LAB: full-width seed bank ID (default 1; 0 disables seed tables).
     /// `seed_exact` controls explicit candidate comparison independently.
     #[cfg(feature = "lab")]
@@ -421,12 +358,8 @@ impl Default for LossyConfig {
             quality_target: None,
             color: LossyColor::Xyb,
             color_explicit: false,
-            channel_layouts: [LossyChannelLayout::default(); 3],
             compact_streams: true,
-            local_ans_contexts: false,
-            coding_defaults: false,
             model_references: false,
-            dc_coverage: None,
             catalog_lab: None,
             stripe_block_rows: 0,
             threads: 1,
@@ -438,8 +371,6 @@ impl Default for LossyConfig {
             matrix: 255,
             entropy: LossyEntropy::RunLevel,
             decode_speed: None,
-            aq_gamma: 0.0,
-            aq_r0: 1.0,
             column_groups: None,
             decoder_memory_limit: None,
             checksum: false,
@@ -458,10 +389,6 @@ impl Default for LossyConfig {
             rdoq_policy: 0,
             #[cfg(feature = "lab")]
             trellis: None,
-            #[cfg(feature = "lab")]
-            aq_map: None,
-            #[cfg(feature = "lab")]
-            aq_field: None,
             #[cfg(feature = "lab")]
             seed_bank: crate::seeds::DEFAULT_BANK,
             #[cfg(feature = "lab")]

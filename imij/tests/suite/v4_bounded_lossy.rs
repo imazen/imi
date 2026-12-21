@@ -98,11 +98,11 @@ fn v4_data_setup_layout(file: &[u8]) -> (usize, usize, usize, usize, u64) {
     panic!("DATA chunk not found in V4 file");
 }
 
-/// Reads the V4 lossy setup's `quantizer.present` bit 5 (`1 << 5`, explicit `QYbrParams`)
+/// Reads the V4 lossy setup's `quantizer.present` bit 4 (`1 << 4`, explicit `QYbrParams`)
 /// directly from the encoded file's `DATA` chunk (SPEC_V4.md).
 fn v4_quantizer_qybr_params_bit(file: &[u8]) -> bool {
     let (_, _, _, present_off, _) = v4_data_setup_layout(file);
-    file[present_off] & (1 << 5) != 0
+    file[present_off] & (1 << 4) != 0
 }
 
 fn sha256_hex(data: &[u8]) -> String {
@@ -222,9 +222,7 @@ fn check_source(
     // Whole-image V4 oracle: bounded encoding reconstructs identical pixels
     // when whole-image supports the same coding configuration.
     let whole_cfg = config.clone().tune_lossy(|t| {
-        t.set_local_ans_contexts(false);
         t.set_model_references(false);
-        t.set_coding_defaults(false);
     });
     let whole = whole_cfg
         .encode_samples(
@@ -338,14 +336,12 @@ fn bounded_v4_preserves_tiers_exact_small_layouts_and_local_models() {
                 .tune_lossy(|t| t.set_entropy(coder));
             check(&info, &config);
         }
-        for mode in 0..4 {
+        for refs in [false, true] {
             let config = ImiEncoderConfig::lossy(80.0)
                 .with_effort(7.5)
                 .with_column_groups(Some(32))
                 .tune_lossy(|t| {
-                    t.set_local_ans_contexts(mode == 1 && coder == LossyEntropy::RunLevel);
-                    t.set_model_references(mode == 2);
-                    t.set_coding_defaults(mode == 3);
+                    t.set_model_references(refs);
                     t.set_entropy(coder);
                     t.set_exact_blocks(Some(1000.0));
                     t.set_stripe_block_rows(2);
@@ -356,10 +352,7 @@ fn bounded_v4_preserves_tiers_exact_small_layouts_and_local_models() {
 }
 
 #[test]
-fn bounded_v4_preserves_fixed_adaptive_and_sampled_plane_layouts() {
-    use imij::{
-        ChannelSampling as Sampling, LossyChannelLayout as Layout, LossyTransform as Transform,
-    };
+fn bounded_v4_preserves_small_transforms_and_adaptive_partitions() {
     for sample in [
         SampleType::U8,
         SampleType::U16,
@@ -368,30 +361,22 @@ fn bounded_v4_preserves_fixed_adaptive_and_sampled_plane_layouts() {
         SampleType::F32,
     ] {
         let info = ImageInfo::new(41, 29, Channels::Rgba, sample);
-        for transform in [
-            Transform::Dct8,
-            Transform::Dct4,
-            Transform::Dct2,
-            Transform::Adaptive4,
-        ] {
-            for sampling in [
-                Sampling::Full,
-                Sampling::HalfHorizontal,
-                Sampling::HalfVertical,
-                Sampling::HalfBoth,
-            ] {
-                for coder in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
-                    let config = ImiEncoderConfig::lossy(73.0)
-                        .with_effort(0.0)
-                        .with_column_groups(Some(16))
-                        .tune_lossy(|t| {
-                            t.set_entropy(coder);
-                            t.set_exact_blocks(Some(0.0));
-                            t.set_stripe_block_rows(2);
-                            t.set_channel_layouts([Layout::new(transform, sampling); 3]);
-                        });
-                    check(&info, &config);
+        for (small, adaptive) in [(false, false), (true, false), (false, true), (true, true)] {
+            for coder in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
+                let mut config = ImiEncoderConfig::lossy(73.0)
+                    .with_effort(0.0)
+                    .with_column_groups(Some(16))
+                    .tune_lossy(|t| {
+                        t.set_entropy(coder);
+                        t.set_exact_blocks(Some(0.0));
+                        t.set_stripe_block_rows(2);
+                        t.set_small_transforms(small);
+                        t.set_adaptive_partitions(adaptive);
+                    });
+                if small {
+                    config = config.with_decode_speed(DecodeSpeed::Compact);
                 }
+                check(&info, &config);
             }
         }
     }
@@ -567,35 +552,29 @@ fn bounded_v4_exercises_inline_models_on_changing_band_statistics() {
             source[y * stride + x] = if y < 64 { 63 + raw / 16 } else { raw } as u8;
         }
     }
-    for references in [false, true] {
-        let mut selected = false;
-        for quality in [5.0, 40.0, 95.0] {
-            let config = ImiEncoderConfig::lossy(quality)
-                .with_effort(0.0)
-                .with_column_groups(Some(512))
-                .tune_lossy(|t| {
-                    t.set_local_ans_contexts(!references);
-                    t.set_model_references(references);
-                    t.set_stripe_block_rows(8);
-                    t.set_exact_blocks(Some(0.0));
-                });
-            let file = check_source(&info, &config, &source, stride);
-            let trace: serde_json::Value =
-                serde_json::from_str(&imij::lab::codestream_trace(&file)).unwrap();
-            assert_eq!(trace["decode"], "ok");
-            selected |= trace["nodes"].as_array().unwrap().iter().any(|node| {
-                node["label"] == "model ID"
-                    && node["value"]
-                        .as_str()
-                        .and_then(|id| id.parse::<u64>().ok())
-                        .is_some_and(|id| id != 0)
+    let mut selected = false;
+    for quality in [5.0, 40.0, 95.0] {
+        let config = ImiEncoderConfig::lossy(quality)
+            .with_effort(0.0)
+            .with_column_groups(Some(512))
+            .tune_lossy(|t| {
+                t.set_model_references(true);
+                t.set_stripe_block_rows(8);
+                t.set_exact_blocks(Some(0.0));
             });
-        }
-        assert!(
-            selected,
-            "fixture must actually select an inline model, references={references}"
-        );
+        let file = check_source(&info, &config, &source, stride);
+        let trace: serde_json::Value =
+            serde_json::from_str(&imij::lab::codestream_trace(&file)).unwrap();
+        assert_eq!(trace["decode"], "ok");
+        selected |= trace["nodes"].as_array().unwrap().iter().any(|node| {
+            node["label"] == "model ID"
+                && node["value"]
+                    .as_str()
+                    .and_then(|id| id.parse::<u64>().ok())
+                    .is_some_and(|id| id != 0)
+        });
     }
+    assert!(selected, "fixture must actually select an inline model");
 }
 
 #[test]

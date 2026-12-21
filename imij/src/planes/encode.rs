@@ -771,14 +771,10 @@ impl PlaneSetBuilder {
         let mut k = None;
         let mut fixed = None;
         for round in 0..12 {
-            let primary = crate::checksum::locate_with_chunk(
-                self.bytes[..base_primary as usize].to_vec(),
-                table as usize,
-            )?;
-            let plen = primary.len() as u64;
+            let plen = base_primary;
             self.dir.primary_len = plen + table;
             for (rec, &offset) in self.dir.records.iter_mut().zip(&base) {
-                rec.offset = offset - base_primary + plen + table;
+                rec.offset = offset + table;
             }
             let (packed, pages) = self.packed_index(plen + table + tail, round >= 8)?;
             let index_len = wire::chunk_len(packed.len() as u64)?;
@@ -790,26 +786,17 @@ impl PlaneSetBuilder {
             let k = *k.get_or_insert_with(|| crate::checksum::piece_log2_for(covered));
             let next = crate::checksum::chunk_len(covered, k, width) as u64;
             if next == table {
-                fixed = Some((primary, packed, pages, index_len, covered, k));
+                fixed = Some((packed, pages, index_len, covered, k));
                 break;
             }
             table = next;
         }
-        let (primary, packed, pages, index_len, covered, k) = fixed.ok_or(Error::TooLarge)?;
+        let (packed, pages, index_len, covered, k) = fixed.ok_or(Error::TooLarge)?;
         let size = covered.checked_add(table).ok_or(Error::TooLarge)?;
         if size > self.limits.max_file_bytes {
             return Err(Error::TooLarge);
         }
-        // The primary with its settled locator; the checksum record (an
-        // earlier extension than the locator) is found again, since the
-        // header length may have changed.
-        let record_at =
-            crate::parse::header::read_versioned(&mut crate::ByteReader::new(&primary), u64::MAX)?
-                .checksum
-                .map(|c| c.at)
-                .unwrap_or(record_at);
-        let insert = crate::container::data_at(&primary)?;
-        self.bytes.splice(..base_primary as usize, primary);
+        let insert = crate::container::data_at(&self.bytes[..base_primary as usize])?;
         self.bytes[record_at] = k;
         append(&mut self.bytes, &pages)?;
         let index_offset = self.bytes.len() as u64 + table;

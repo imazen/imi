@@ -9,7 +9,6 @@ use alloc::vec::Vec;
 struct Cell {
     partition: u8,
     plans: [u8; 12],
-    ac: [u8; 4],
 }
 
 fn delta(out: &mut Vec<u8>, base: &Cell, cell: &Cell) {
@@ -19,9 +18,7 @@ fn delta(out: &mut Vec<u8>, base: &Cell, cell: &Cell) {
         .zip(cell.plans)
         .enumerate()
         .fold(0u64, |mask, (i, (&a, b))| mask | (u64::from(a != b) << i));
-    let mask = u64::from(base.partition != cell.partition)
-        | (u64::from(edits != 0) << 1)
-        | (u64::from(base.ac != cell.ac) << 2);
+    let mask = u64::from(base.partition != cell.partition) | (u64::from(edits != 0) << 1);
     put_varint(out, mask);
     if mask & 1 != 0 {
         put_varint(out, u64::from(cell.partition));
@@ -31,16 +28,6 @@ fn delta(out: &mut Vec<u8>, base: &Cell, cell: &Cell) {
         for (i, &plan) in cell.plans.iter().enumerate() {
             if edits & (1 << i) != 0 {
                 put_varint(out, u64::from(plan));
-            }
-        }
-    }
-    if mask & 4 != 0 {
-        if cell.ac.iter().all(|&value| value == cell.ac[0]) {
-            put_varint(out, u64::from(cell.ac[0]));
-        } else {
-            put_varint(out, 256);
-            for &value in &cell.ac {
-                put_varint(out, u64::from(value));
             }
         }
     }
@@ -68,9 +55,7 @@ fn encode(cells: &[Cell], base: &Cell, rows: usize, cols: usize) -> Result<Vec<u
     #[cfg(feature = "encode")]
     if *base == Cell::default()
         && cells.iter().any(|cell| cell.plans.contains(&1))
-        && cells
-            .iter()
-            .all(|cell| cell.ac == [0; 4] && cell.plans.iter().all(|&p| p <= 1))
+        && cells.iter().all(|cell| cell.plans.iter().all(|&p| p <= 1))
     {
         let columns = cols.div_ceil(2);
         let map = crate::lossy::joint_settings::encode(
@@ -150,36 +135,17 @@ fn encode_settings(
     Ok(out)
 }
 
-fn fixed_layout_plans(layouts: &[LossyChannelLayout; 3]) -> Cell {
-    let mut cell = Cell::default();
-    for parent in cell.plans.as_chunks_mut::<3>().0 {
-        for (c, plan) in parent.iter_mut().enumerate() {
-            let layout = layouts[c].layout(false);
-            *plan = if layout == subblock::Layout::FULL8 {
-                0
-            } else {
-                2 + layout.byte()
-            };
-        }
-    }
-    cell
-}
-
 /// Serialize already-selected encoder decisions. This boundary neither reads
 /// compressed AC tokens nor expands a decoder model. The existing band encoder
 /// supplies its final coefficient/partition view before releasing that band.
 #[cfg(feature = "encode")]
 pub(in crate::lossy) fn encoder_settings_with_bypass(
     stripe: &StripeCoefs,
-    layouts: &[LossyChannelLayout; 3],
     partitioned: bool,
-    has_exact: bool,
-    skip_on: bool,
 ) -> Result<Vec<u8>, Error> {
-    let base = fixed_layout_plans(layouts);
+    let base = Cell::default();
     let any_split = stripe.splits.iter().any(|&bits| bits != 0);
-    let adaptive = layouts.iter().any(|layout| layout.adaptive());
-    if !partitioned && !any_split && !adaptive {
+    if !partitioned && !any_split {
         return Ok(Vec::new());
     }
 
@@ -203,28 +169,18 @@ pub(in crate::lossy) fn encoder_settings_with_bypass(
                 for x in 0..2.min(stripe.bw - cx) {
                     let j = y * 2 + x;
                     let b = (cy + y) * stripe.bw + cx + x;
-                    let mode = stripe.modes.get(b).copied().unwrap_or(0);
                     if partitioned {
-                        merge[j] = mode;
+                        merge[j] = stripe.modes.get(b).copied().unwrap_or(0);
                     }
-                    let bypassed = {
-                        let c = stripe.aq.get(b).copied();
-                        (has_exact && c == Some(1)) || (skip_on && c == Some(0))
+                    let bypassed = stripe.bypass.get(b) == Some(&1);
+                    let split_bits = if bypassed {
+                        0
+                    } else {
+                        stripe.splits.get(b).copied().unwrap_or(0)
+                            & ac.as_ref().map_or(0, |values| values[b])
                     };
-                    for (c, layout) in layouts.iter().enumerate() {
-                        let split = !bypassed
-                            && stripe.splits.get(b).copied().unwrap_or(0)
-                                & ac.as_ref().map_or(0, |values| values[b])
-                                & (1 << c)
-                                != 0;
-                        let shape = layout.layout(adaptive && !partitioned && mode & (1 << c) != 0);
-                        cell.plans[j * 3 + c] = if split {
-                            1
-                        } else if shape == subblock::Layout::FULL8 {
-                            0
-                        } else {
-                            2 + shape.byte()
-                        };
+                    for c in 0..3 {
+                        cell.plans[j * 3 + c] = u8::from(split_bits & (1 << c) != 0);
                     }
                 }
             }
@@ -234,156 +190,6 @@ pub(in crate::lossy) fn encoder_settings_with_bypass(
         }
     }
     encode(&cells, &base, stripe.nby, stripe.bw)
-}
-
-#[cfg(feature = "encode")]
-pub(in crate::lossy) fn encoder_image_settings(layouts: &[LossyChannelLayout; 3]) -> Vec<u8> {
-    let mut output = Vec::new();
-    number(&mut output, 0);
-    delta(&mut output, &Cell::default(), &fixed_layout_plans(layouts));
-    output
-}
-
-fn legacy_delta(out: &mut Vec<u8>, d: coding_defaults::Delta) {
-    number(
-        out,
-        u64::from(d.partition.is_some())
-            | (u64::from(d.small.is_some()) << 1)
-            | (u64::from(d.scale.is_some()) << 2),
-    );
-    if let Some(partition) = d.partition {
-        number(out, u64::from(partition));
-    }
-    if let Some(small) = d.small {
-        // A legacy small mask replaces all twelve plans, including zeroes.
-        // Reusable deltas must retain clears under every legal parent scope.
-        number(out, 4095);
-        for i in 0..12 {
-            number(out, u64::from(small >> i & 1));
-        }
-    }
-    if let Some(scale) = d.scale {
-        if scale.iter().all(|&v| v == scale[0]) {
-            number(out, u64::from(scale[0]));
-        } else {
-            number(out, 256);
-            for v in scale {
-                number(out, u64::from(v));
-            }
-        }
-    }
-}
-
-fn defaults_capacity(defaults: &coding_defaults::Defaults) -> Result<usize, Error> {
-    defaults
-        .sets()
-        .len()
-        .checked_mul(36)
-        .and_then(|n| n.checked_add(64))
-        .ok_or(Error::TooLarge)
-}
-
-fn image_settings_from_defaults(
-    defaults: &coding_defaults::Defaults,
-) -> Result<(Vec<u8>, Cell), Error> {
-    let mut out = Vec::new();
-    out.try_reserve_exact(defaults_capacity(defaults)?)
-        .map_err(|_| Error::TooLarge)?;
-    number(&mut out, defaults.sets().len() as u64);
-    for &(id, d) in defaults.sets() {
-        number(&mut out, id);
-        legacy_delta(&mut out, d);
-    }
-    let state = defaults.image();
-    let mut base = Cell {
-        partition: state.partition,
-        ac: state.scale,
-        ..Cell::default()
-    };
-    for (i, plan) in base.plans.iter_mut().enumerate() {
-        *plan = (state.small >> i & 1) as u8;
-    }
-    delta(&mut out, &Cell::default(), &base);
-    Ok((out, base))
-}
-
-fn scoped_settings_body(
-    defaults: &coding_defaults::Defaults,
-    rows: usize,
-    cols: usize,
-    settings: &[u8],
-) -> Result<Vec<u8>, Error> {
-    if settings.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut r = ByteReader::new(settings);
-    let mut out = Vec::new();
-    out.try_reserve_exact(settings.len().checked_mul(16).ok_or(Error::TooLarge)?)
-        .map_err(|_| Error::TooLarge)?;
-    fn selection(
-        r: &mut ByteReader<'_>,
-        out: &mut Vec<u8>,
-        defaults: &coding_defaults::Defaults,
-    ) -> Result<(), Error> {
-        match r.varint()? {
-            0 => number(out, 0),
-            1 => {
-                let d = coding_defaults::read_delta(r)?;
-                if d == coding_defaults::Delta::default() {
-                    number(out, 0);
-                } else {
-                    number(out, 1);
-                    legacy_delta(out, d);
-                }
-            }
-            2 => {
-                let id = r.varint()?;
-                if id == 0 {
-                    number(out, 0);
-                } else {
-                    if defaults
-                        .sets()
-                        .binary_search_by_key(&id, |&(id, _)| id)
-                        .is_err()
-                    {
-                        return Err(Error::Corrupt("unknown native coding set"));
-                    }
-                    number(out, 2);
-                    number(out, id);
-                }
-            }
-            _ => return Err(Error::Unsupported("native coding selection kind")),
-        }
-        Ok(())
-    }
-    selection(&mut r, &mut out, defaults)?;
-    let count = r.var_usize()?;
-    let cells = rows
-        .div_ceil(2)
-        .checked_mul(cols.div_ceil(2))
-        .ok_or(Error::TooLarge)?;
-    if count > cells || count > r.remaining() / 2 {
-        return Err(Error::Corrupt("native scoped override count"));
-    }
-    number(&mut out, count as u64);
-    let mut next = 0usize;
-    for _ in 0..count {
-        let gap = r.var_usize()?;
-        let at = next
-            .checked_add(gap)
-            .filter(|&at| at < cells)
-            .ok_or(Error::Corrupt("native scoped override position"))?;
-        number(&mut out, gap as u64);
-        selection(&mut r, &mut out, defaults)?;
-        next = at + 1;
-    }
-    if r.remaining() != 0 {
-        return Err(Error::Corrupt("native scoped settings tail"));
-    }
-    if out == [0, 0] {
-        out.clear();
-    }
-    Ok(out)
 }
 
 use crate::v4::emit::{Converted, PayloadWriter};
@@ -415,9 +221,8 @@ impl<'a> SourceModels<'a> {
         }
     }
     fn scan(&mut self, role: u64, bytes: &[u8]) -> Result<(), Error> {
-        let (selector, _) = model_refs::prefix(&mut ByteReader::new(bytes), role, self.coder)?;
-        if let model_refs::Selector::Inline(model) | model_refs::Selector::Define(model) = selector
-        {
+        let selector = model_refs::prefix(&mut ByteReader::new(bytes), role, self.coder)?;
+        if let model_refs::Selector::Define(model) = selector {
             self.banks.insert(model.bank);
         }
         Ok(())
@@ -427,10 +232,9 @@ impl<'a> SourceModels<'a> {
         role: u8,
         ordinal: u64,
         bytes: &'a [u8],
-    ) -> Result<(Option<SourceModel<'a>>, bool, bool, &'a [u8]), Error> {
+    ) -> Result<(Option<SourceModel<'a>>, &'a [u8]), Error> {
         let mut r = ByteReader::new(bytes);
-        let (selector, compact) = model_refs::prefix(&mut r, u64::from(role), self.coder)?;
-        let transient = matches!(selector, model_refs::Selector::Inline(_));
+        let selector = model_refs::prefix(&mut r, u64::from(role), self.coder)?;
         let model = match selector {
             model_refs::Selector::Root => None,
             model_refs::Selector::Catalog(id) => Some(
@@ -445,22 +249,20 @@ impl<'a> SourceModels<'a> {
                     .get(&id)
                     .ok_or(Error::Corrupt("missing native first-use model"))?,
             ),
-            model_refs::Selector::Inline(definition) | model_refs::Selector::Define(definition) => {
+            model_refs::Selector::Define(definition) => {
                 let model = SourceModel {
                     role,
                     bank: definition.bank,
                     bytes: definition.bytes,
                 };
-                if !transient {
-                    self.introduced.insert(ordinal, model);
-                }
+                self.introduced.insert(ordinal, model);
                 Some(model)
             }
         };
         if model.is_some_and(|model| model.role != role) {
             return Err(Error::Corrupt("native model role mismatch"));
         }
-        Ok((model, transient, compact, &bytes[r.pos..]))
+        Ok((model, &bytes[r.pos..]))
     }
 }
 
@@ -504,12 +306,7 @@ impl OutputModels {
             next: [0; 4],
         }
     }
-    fn define(
-        &mut self,
-        writer: &mut PayloadWriter,
-        model: SourceModel<'_>,
-        target: Option<u64>,
-    ) -> Result<u64, Error> {
+    fn define(&mut self, writer: &mut PayloadWriter, model: SourceModel<'_>) -> Result<u64, Error> {
         let key = (
             model.role,
             model.bank,
@@ -528,51 +325,35 @@ impl OutputModels {
         };
         let bytes = converted.as_deref().unwrap_or(model.bytes);
         let mut body = Vec::new();
-        body.try_reserve_exact(bytes.len().checked_add(51).ok_or(Error::TooLarge)?)
+        body.try_reserve_exact(bytes.len().checked_add(40).ok_or(Error::TooLarge)?)
             .map_err(|_| Error::TooLarge)?;
-        for value in [u64::from(model.role), id, u64::from(target.is_some())] {
+        for value in [u64::from(model.role), id, model.bank] {
             number(&mut body, value);
         }
-        if let Some(target) = target {
-            number(&mut body, target);
-        }
-        number(&mut body, model.bank);
         blob(&mut body, bytes);
-        let kind = if target.is_some() {
-            EntryKind::NextModel
-        } else {
-            EntryKind::Model
-        };
         writer.object(
             crate::registry::MODEL_DEFINITION,
-            kind,
+            EntryKind::Model,
             model.role,
             id,
             &body,
         )?;
-        if target.is_none() {
-            self.cache.insert(key, id);
-        }
+        self.cache.insert(key, id);
         Ok(id)
     }
 }
 
-pub(in crate::lossy) fn quantizer(
-    params: &envelope::Params,
-    color: LossyColor,
-    kind: InputKind,
-) -> Vec<u8> {
+pub(in crate::lossy) fn quantizer(params: &envelope::Params, color: LossyColor) -> Vec<u8> {
     let qp = &params.qp;
     let same = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits());
     let has_qybr_params = color == LossyColor::QYbr && !qp.qybr.is_default_bits();
     let mask = u64::from(qp.matrix != envelope::default_matrix(color))
         | (u64::from(qp.dc != default_dc_step(color)) << 1)
         | (u64::from(qp.floor.to_bits() != 1f32.to_bits()) << 2)
-        | (u64::from(!same(&params.scale, &envelope::defaults(color, kind))) << 3)
         | (u64::from(!same(
             &qp.mul,
             &QParams::from_quality(90.0, color, qp.matrix).mul,
-        )) << 4)
+        )) << 3)
         | (u64::from(has_qybr_params) * qybr::QUANTIZER_BIT);
     let mut bytes = Vec::new();
     number(&mut bytes, mask);
@@ -581,19 +362,12 @@ pub(in crate::lossy) fn quantizer(
         number(&mut bytes, u64::from(qp.matrix));
     }
     if mask & 2 != 0 {
-        for value in qp.dc {
-            number(&mut bytes, u64::from(value));
-        }
+        bytes.extend_from_slice(&qp.dc);
     }
     if mask & 4 != 0 {
         bytes.extend_from_slice(&qp.floor.to_le_bytes());
     }
     if mask & 8 != 0 {
-        for value in params.scale {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
-    }
-    if mask & 16 != 0 {
         for value in qp.mul {
             bytes.extend_from_slice(&value.to_le_bytes());
         }
@@ -612,32 +386,25 @@ pub(in crate::lossy) fn quantizer(
 pub(in crate::lossy) struct DirectV4Input<'a> {
     pub info: &'a ImageInfo,
     pub color: LossyColor,
-    pub kind: InputKind,
     pub sb: u32,
     pub gcols: usize,
     pub ng: usize,
     pub params: envelope::Params,
-    pub layouts: [LossyChannelLayout; 3],
-    pub adaptive_mask: u8,
-    pub aq_on: bool,
     pub skip_on: bool,
     pub fits16: bool,
     pub dc_rows: usize,
-    pub coverage: Option<&'a dc_coverage::Coverage>,
     pub exact: Option<&'a exact::Encoded>,
     pub stripes: &'a [StripeCoefs],
     pub any_merge: bool,
     pub map_kind: MapKind,
-    pub default_maps: Option<&'a (Vec<u8>, Vec<Vec<u8>>)>,
     pub tb: &'a [u8],
     pub stripe_bytes: &'a [Vec<u8>],
     pub dc_head: &'a [u8],
     pub dc_stripes: &'a [Vec<u8>],
     pub alpha: Option<(&'a [u8], &'a [Vec<u8>])>,
     pub compact_states: bool,
-    pub local_ans: bool,
+    pub pre_tagged: bool,
     pub model_references: bool,
-    pub retained: &'a [u8],
 }
 
 #[cfg(feature = "encode")]
@@ -684,13 +451,8 @@ pub(in crate::lossy) fn assemble_v4_payload(input: DirectV4Input<'_>) -> Result<
             .map_err(|_| Error::TooLarge)?;
         let mut ordinal = 0u64;
         for (u, st) in input.stripe_bytes.iter().enumerate() {
-            let (s, gi) = (u / input.ng, u % input.ng);
-            let has_dc = if let Some(cov) = input.coverage {
-                cov.span(s, gi).start == s
-            } else {
-                s % k == 0
-            };
-            if has_dc {
+            let s = u / input.ng;
+            if s.is_multiple_of(k) {
                 ordinal += 1;
             }
             if input.alpha.is_some() {
@@ -714,15 +476,7 @@ pub(in crate::lossy) fn assemble_v4_payload(input: DirectV4Input<'_>) -> Result<
         TileOrder::Raster,
     )?;
     let mut setup = Vec::new();
-    setup
-        .try_reserve_exact(
-            input
-                .retained
-                .len()
-                .checked_add(256)
-                .ok_or(Error::TooLarge)?,
-        )
-        .map_err(|_| Error::TooLarge)?;
+    setup.try_reserve_exact(256).map_err(|_| Error::TooLarge)?;
     for value in [
         input.sb as u64,
         input.gcols as u64,
@@ -734,51 +488,18 @@ pub(in crate::lossy) fn assemble_v4_payload(input: DirectV4Input<'_>) -> Result<
     ] {
         number(&mut setup, value);
     }
-    blob(
-        &mut setup,
-        &quantizer(&input.params, input.color, input.kind),
-    );
+    blob(&mut setup, &quantizer(&input.params, input.color));
     let control = if input.exact.is_some() {
-        2
+        1
     } else if input.skip_on {
-        if input.aq_on { 4 } else { 3 }
+        2
     } else {
-        u64::from(input.aq_on)
+        0
     };
     number(&mut setup, control);
     number(&mut setup, u64::from(!input.fits16));
-    let defaults = input
-        .default_maps
-        .map(|(head, _)| coding_defaults::Defaults::read(head, &crate::parse::limits::Unrestricted))
-        .transpose()?;
-    let img_settings = if let Some(defaults) = &defaults {
-        image_settings_from_defaults(defaults)?.0
-    } else {
-        encoder_image_settings(&input.layouts)
-    };
-    blob(&mut setup, &img_settings);
-    let mut coverage = Vec::new();
-    if let Some(cov) = input.coverage {
-        number(&mut coverage, 1);
-        number(&mut coverage, input.ng as u64);
-        for gi in 0..input.ng {
-            let mut spans = Vec::new();
-            let mut stripe = 0;
-            while stripe < stripe_count {
-                let span = cov.span(stripe, gi);
-                spans.push(span.end - span.start);
-                stripe = span.end;
-            }
-            number(&mut coverage, spans.len() as u64);
-            for count in spans {
-                number(&mut coverage, count as u64);
-            }
-        }
-    } else {
-        number(&mut coverage, 0);
-        number(&mut coverage, k as u64);
-    }
-    blob(&mut setup, &coverage);
+    blob(&mut setup, &[0]);
+    number(&mut setup, k as u64);
     number(&mut setup, sources.banks.len() as u64);
     for &bank in &sources.banks {
         number(&mut setup, bank);
@@ -809,7 +530,6 @@ pub(in crate::lossy) fn assemble_v4_payload(input: DirectV4Input<'_>) -> Result<
             number(&mut setup, value);
         }
     }
-    blob(&mut setup, input.retained);
     let context = SetupContext::from_image_declaration(
         input.info,
         crate::Coding::Lossy,
@@ -838,7 +558,6 @@ pub(in crate::lossy) fn assemble_v4_payload(input: DirectV4Input<'_>) -> Result<
                     bank: input.params.seed.scoped(scope).map_or(0, |bank| bank.id),
                     bytes,
                 },
-                None,
             )?;
         }
     }
@@ -855,12 +574,7 @@ pub(in crate::lossy) fn assemble_v4_payload(input: DirectV4Input<'_>) -> Result<
     let mut exact_start = 0usize;
     for (u, st) in input.stripe_bytes.iter().enumerate() {
         let (s, gi) = (u / input.ng, u % input.ng);
-        let dc_unit = if let Some(cov) = input.coverage {
-            let span = cov.span(s, gi);
-            (span.start == s).then_some(span.unit)
-        } else {
-            (s % k == 0).then_some(s / k * input.ng + gi)
-        };
+        let dc_unit = (s % k == 0).then_some(s / k * input.ng + gi);
         if let Some(unit) = dc_unit {
             let target = (s * input.ng + gi) as u64;
             let mut body = Vec::new();
@@ -879,53 +593,33 @@ pub(in crate::lossy) fn assemble_v4_payload(input: DirectV4Input<'_>) -> Result<
             ordinal += 1;
         }
         let packed;
-        let (model, transient, compact, entropy) = if input.model_references {
-            sources.select(1, ordinal, &ac_ref_bytes[u])?
-        } else if input.local_ans {
-            let (model, compact, bytes) = local_ans::split(st)?;
-            (
-                model.map(|bytes| SourceModel {
-                    role: 1,
-                    bank: 0,
-                    bytes,
-                }),
-                true,
-                compact,
-                bytes,
-            )
-        } else if input.compact_states {
-            packed = compact::pack(st, input.stripes[u].bw.min(NL))?;
-            (None, false, true, &packed[..])
+        let (model, needs_raw_tag, entropy) = if input.model_references {
+            let (model, bytes) = sources.select(1, ordinal, &ac_ref_bytes[u])?;
+            (model, false, bytes)
+        } else if input.pre_tagged {
+            (None, false, &st[..])
+        } else if input.params.entropy == LossyEntropy::RunLevel {
+            if input.compact_states {
+                packed = compact::pack(st, input.stripes[u].bw.min(NL))?;
+                (None, false, &packed[..])
+            } else {
+                (None, true, &st[..])
+            }
         } else {
-            (None, false, false, &st[..])
+            (None, false, &st[..])
         };
-        let selected = model.map_or(Ok(0), |model| {
-            models.define(&mut writer, model, transient.then_some(u as u64))
-        })?;
-        let settings = if let (Some(defaults), Some((_, maps))) = (&defaults, input.default_maps) {
-            scoped_settings_body(
-                defaults,
-                input.stripes[u].nby,
-                input.stripes[u].bw,
-                &maps[u],
-            )?
-        } else if input.map_kind == MapKind::None && input.adaptive_mask == 0 {
+        let selected = model.map_or(Ok(0), |model| models.define(&mut writer, model))?;
+        let settings = if input.map_kind == MapKind::None {
             Vec::new()
         } else {
-            encoder_settings_with_bypass(
-                &input.stripes[u],
-                &input.layouts,
-                input.any_merge,
-                input.exact.is_some(),
-                input.skip_on,
-            )?
+            encoder_settings_with_bypass(&input.stripes[u], input.any_merge)?
         };
         let mut body = Vec::new();
         number(&mut body, u as u64);
         blob(&mut body, &settings);
         number(&mut body, selected);
-        if input.params.entropy == LossyEntropy::RunLevel {
-            number(&mut body, u64::from(compact));
+        if needs_raw_tag {
+            body.push(0);
         }
         blobless(&mut body, entropy, usize::MAX)?;
         writer.object(55, EntryKind::Unit, 1, u as u64, &body)?;
@@ -982,7 +676,7 @@ mod settings_tests {
         let encoded = encode(&cells, &Cell::default(), rows, cols).unwrap();
         assert_eq!(encoded[0], crate::v4::JOINT_SETTINGS);
         let session = DecodeSession::new(DecodePolicy::default());
-        let settings = crate::v4::LossySettings::read(&[0, 0], &session).unwrap();
+        let settings = crate::v4::LossySettings::read(&[0], &session).unwrap();
         let caps = Features::EMPTY
             .with(crate::Feature::SmallTransforms)
             .with(crate::Feature::Superblocks);
@@ -998,7 +692,6 @@ mod settings_tests {
                     let expected = cells[y as usize * cell_cols + x as usize];
                     assert_eq!(state.partition(), expected.partition);
                     assert_eq!(state.plane_plans(), expected.plans);
-                    assert_eq!(state.ac_codes(), expected.ac);
                     visited += 1;
                     Ok(())
                 },
@@ -1010,7 +703,7 @@ mod settings_tests {
     #[test]
     fn range_partitions_keep_sparse_edits_and_reject_invalid_maps_before_callbacks() {
         let session = DecodeSession::new(DecodePolicy::default());
-        let resolved = crate::v4::LossySettings::read(&[0, 0], &session).unwrap();
+        let resolved = crate::v4::LossySettings::read(&[0], &session).unwrap();
         let features = Features::EMPTY
             .with(crate::Feature::Superblocks)
             .with(crate::Feature::SmallTransforms);
@@ -1020,9 +713,12 @@ mod settings_tests {
                 ..Cell::default()
             })
             .collect();
+        let range_only = encode(&cells, &Cell::default(), 16, 16).unwrap();
+        assert_eq!(range_only[0], crate::v4::RANGE_PARTITIONS);
         cells[16].plans[0] = 1;
-        cells[16].ac = [32, 0, 64, 255];
-        let bytes = encode(&cells, &Cell::default(), 16, 16).unwrap();
+        let map = superblock::map::encode_v4_partitions(16, 16, |i| cells[i].partition).unwrap();
+        let bytes =
+            encode_settings(&cells, &Cell::default(), &Cell::default(), Some(&map)).unwrap();
         assert_eq!(bytes[0], crate::v4::RANGE_PARTITIONS);
         for _ in 0..2 {
             resolved
@@ -1030,7 +726,6 @@ mod settings_tests {
                     let cell = cells[(y * 8 + x) as usize];
                     assert_eq!(state.partition(), cell.partition);
                     assert_eq!(state.plane_plans(), cell.plans);
-                    assert_eq!(state.ac_codes(), cell.ac);
                     Ok(())
                 })
                 .unwrap();
@@ -1097,7 +792,7 @@ mod settings_tests {
         files.sort();
         assert_eq!(files.len(), 36);
         let session = DecodeSession::new(DecodePolicy::default());
-        let resolved = crate::v4::LossySettings::read(&[0, 0], &session).unwrap();
+        let resolved = crate::v4::LossySettings::read(&[0], &session).unwrap();
         let features = Features::EMPTY.with(crate::Feature::Superblocks);
         let framed = |len| crate::varint_len(len as u64) + len;
         for path in files {

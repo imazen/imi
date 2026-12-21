@@ -108,11 +108,9 @@ pub(crate) fn policy(
 /// precision does not matter here: the plan stays conservative.
 #[cfg(feature = "encode")]
 pub(crate) fn planned(cfg: &super::LossyConfig, info: &crate::ImageInfo) -> Option<Policy> {
-    let eligible =
-        !super::aq_on_cfg(cfg) && cfg.channel_layouts == [super::LossyChannelLayout::default(); 3];
     let mut full = crate::ImageInfo::new(info.width, info.height, info.channels, info.sample);
     full.cicp = info.cicp;
-    policy(cfg, &full, eligible)
+    policy(cfg, &full, true)
 }
 
 /// The exact-block mask (raster order) of 8-bit RGB(A) pixels (`bpp` bytes
@@ -558,7 +556,7 @@ pub(super) fn mark_from(stripes: &mut [StripeCoefs], mask: &[bool], by0: usize) 
                 }
             }
         }
-        sc.aq = mask[b0..b0 + sc.nby * sc.bw]
+        sc.bypass = mask[b0..b0 + sc.nby * sc.bw]
             .iter()
             .map(|&m| m as u8)
             .collect();
@@ -795,19 +793,18 @@ mod tests {
 
     #[test]
     fn exact_codes_other_than_zero_and_one_are_corrupt() {
-        // One block of an RGBA U16 DC image: DCs + code.
-        for (code, ok) in [(0u16, Some(1.0f32)), (1, Some(0.0)), (2, None), (64, None)] {
+        // One block of an RGBA U16 DC image: DCs + control code.
+        for (code, ok) in [(0u16, Some(0u8)), (1, Some(1)), (2, None), (64, None)] {
             let px: Vec<u8> = [32768u16, 32768, 32768, code]
                 .iter()
                 .flat_map(|v| v.to_ne_bytes())
                 .collect();
-            let (mut dc, mut sc) = (Vec::new(), Vec::new());
-            let r =
-                super::super::dc_values(crate::SampleType::U16, true, true, &px, &mut dc, &mut sc);
+            let (mut dc, mut skip) = (Vec::new(), Vec::new());
+            let r = super::super::dc_values(crate::SampleType::U16, true, &px, &mut dc, &mut skip);
             match ok {
                 Some(s) => {
                     r.unwrap();
-                    assert_eq!(sc, [s]);
+                    assert_eq!(skip, [s]);
                 }
                 None => assert!(matches!(r, Err(Error::Corrupt(_)))),
             }

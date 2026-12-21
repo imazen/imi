@@ -262,11 +262,6 @@ fn tiers_and_inputs_without_exact_blocks_are_unchanged() {
         .flat_map(|&v| (v as u16 * 257).to_ne_bytes())
         .collect();
     assert_eq!(enc(&wpx, &wide, &cfg), enc(&wpx, &wide, &off(&cfg)));
-    let mut aq = cfg.clone();
-    aq = aq.tune_lossy(|t| {
-        t.set_aq_gamma(0.5);
-    });
-    assert_eq!(enc(&px, &info, &aq), enc(&px, &info, &off(&aq)));
 }
 
 #[test]

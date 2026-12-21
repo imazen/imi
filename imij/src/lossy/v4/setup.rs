@@ -13,6 +13,7 @@ pub(in crate::lossy) struct Parameters {
     pub quantizer_present: u64,
     pub scale: [f32; 3],
     pub dq: [[f32; 64]; 3],
+    #[cfg(any(test, feature = "lab"))]
     pub steps: [[f32; 64]; 3],
     pub xfer16: Option<(Vec<f32>, f32)>,
     pub merged: Option<Box<superblock::Tables>>,
@@ -81,15 +82,7 @@ mod tests {
         ] {
             let mut info = ImageInfo::new(17, 19, Channels::Rgb, kind);
             info.cicp = cicp;
-            let p = parameters(
-                &info,
-                color,
-                &quantizer,
-                &[],
-                crate::Features::EMPTY.with(crate::Feature::DequantPresets),
-                &session,
-            )
-            .unwrap();
+            let p = parameters(&info, color, &quantizer, crate::Features::EMPTY, &session).unwrap();
             assert_eq!(
                 p.xfer16.is_none(),
                 table_free,
@@ -109,7 +102,6 @@ mod tests {
                 &info,
                 LossyColor::Xyb,
                 &quantizer,
-                &[],
                 crate::Features::EMPTY,
                 &session,
             )
@@ -123,7 +115,6 @@ mod tests {
                 &u32_srgb,
                 LossyColor::Xyb,
                 &quantizer,
-                &[],
                 crate::Features::EMPTY,
                 &session,
             )
@@ -138,15 +129,14 @@ mod tests {
                     &unk,
                     LossyColor::Xyb,
                     &quantizer,
-                    &[],
                     crate::Features::EMPTY,
                     &session,
                 ),
                 Err(Error::Corrupt(_))
             ));
         }
-        // Higher quantizer presence bits (6 and up) are Unsupported.
-        for bit in [1u64 << 6, 1u64 << 7] {
+        // Higher quantizer presence bits (5 and up) are Unsupported.
+        for bit in [1u64 << 5, 1u64 << 6, 1u64 << 7] {
             let mut bad = Vec::new();
             crate::put_varint(&mut bad, bit);
             bad.extend_from_slice(&1.0f32.to_le_bytes());
@@ -156,7 +146,6 @@ mod tests {
                     &info,
                     LossyColor::Xyb,
                     &bad,
-                    &[],
                     crate::Features::EMPTY,
                     &session,
                 ),
@@ -166,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn quantizer_defaults_and_explicit_records_retain_v4_steps_and_gates() {
+    fn quantizer_defaults_and_matrices_retain_v4_steps_and_gates() {
         let session = DecodeSession::new(DecodePolicy::default());
         for (color, sample) in [
             (LossyColor::Xyb, SampleType::U8),
@@ -178,7 +167,7 @@ mod tests {
             (LossyColor::QYbr, SampleType::U32),
         ] {
             let info = ImageInfo::new(17, 19, Channels::Rgb, sample);
-            for matrix in 0..=6 {
+            for matrix in 0..=1u8 {
                 let mut bytes = Vec::new();
                 crate::put_varint(
                     &mut bytes,
@@ -188,8 +177,8 @@ mod tests {
                 if matrix != envelope::default_matrix(color) {
                     crate::put_varint(&mut bytes, u64::from(matrix));
                 }
-                let declared = crate::Features::EMPTY.with(crate::Feature::DequantPresets);
-                let actual = parameters(&info, color, &bytes, &[], declared, &session).unwrap();
+                let actual =
+                    parameters(&info, color, &bytes, crate::Features::EMPTY, &session).unwrap();
                 let mut expected = QParams::from_quality(90.0, color, matrix);
                 expected.scale = 1.25;
                 assert_eq!(
@@ -200,70 +189,20 @@ mod tests {
                     actual.scale,
                     envelope::defaults(color, InputKind::of(&info).unwrap())
                 );
-                if matrix >= 3 {
-                    assert!(
-                        parameters(&info, color, &bytes, &[], crate::Features::EMPTY, &session)
-                            .is_err()
-                    );
-                }
+            }
+            // Unknown matrices (2 and up, including retired 63) fail closed.
+            for bad_matrix in [2u64, 5, 6, 63] {
+                let mut bytes = Vec::new();
+                crate::put_varint(&mut bytes, 1);
+                bytes.extend_from_slice(&1.25f32.to_le_bytes());
+                crate::put_varint(&mut bytes, bad_matrix);
+                assert!(matches!(
+                    parameters(&info, color, &bytes, crate::Features::EMPTY, &session),
+                    Err(Error::Unsupported(_))
+                ));
             }
         }
         let info = ImageInfo::new(17, 19, Channels::Rgb, SampleType::U8);
-        let mut quantizer = Vec::new();
-        crate::put_varint(&mut quantizer, 1);
-        quantizer.extend_from_slice(&1.25f32.to_le_bytes());
-        crate::put_varint(&mut quantizer, 63);
-        let tables = core::array::from_fn(|c| core::array::from_fn(|i| 1.0 + (c * 7 + i) as f32));
-        let mut table_bytes = Vec::new();
-        envelope::write_explicit(&mut table_bytes, &tables);
-        let mut records = Vec::new();
-        crate::parse::records::put_record(&mut records, H_EXPLICIT, &table_bytes);
-        let declared = crate::Features::EMPTY.with(crate::Feature::ExplicitTables);
-        let actual = parameters(
-            &info,
-            LossyColor::QYbr,
-            &quantizer,
-            &records,
-            declared,
-            &session,
-        )
-        .unwrap();
-        let mut expected = QParams::from_quality(90.0, LossyColor::QYbr, 63);
-        expected.scale = 1.25;
-        expected.explicit = Some(tables);
-        assert_eq!(
-            actual.steps.map(|p| p.map(f32::to_bits)),
-            expected.steps().map(|p| p.map(f32::to_bits))
-        );
-        assert!(parameters(&info, LossyColor::QYbr, &quantizer, &[], declared, &session).is_err());
-        let mut ordinary = Vec::new();
-        ordinary.push(0);
-        ordinary.extend_from_slice(&1f32.to_le_bytes());
-        assert!(matches!(
-            parameters(
-                &info,
-                LossyColor::QYbr,
-                &ordinary,
-                &records,
-                declared.with(crate::Feature::DequantPresets),
-                &session
-            ),
-            Err(Error::Corrupt("explicit tables without matrix 63"))
-        ));
-        // Retired record 17 (color transform) fails closed with Unsupported.
-        let mut retired_records = Vec::new();
-        crate::parse::records::put_record(&mut retired_records, 17, &[1]);
-        assert!(matches!(
-            parameters(
-                &info,
-                LossyColor::QYbr,
-                &ordinary,
-                &retired_records,
-                declared.with(crate::Feature::DequantPresets),
-                &session
-            ),
-            Err(Error::Unsupported("unknown V4 lossy setup record"))
-        ));
         for value in [f32::NAN, f32::INFINITY, -1.0, 65536.0] {
             let mut bytes = Vec::new();
             bytes.push(0);
@@ -273,8 +212,7 @@ mod tests {
                     &info,
                     LossyColor::QYbr,
                     &bytes,
-                    &[],
-                    crate::Features::EMPTY.with(crate::Feature::DequantPresets),
+                    crate::Features::EMPTY,
                     &session
                 )
                 .is_err()
@@ -287,7 +225,6 @@ pub(in crate::lossy) fn parameters<C: Fn() -> bool + Sync>(
     info: &ImageInfo,
     color: LossyColor,
     quantizer: &[u8],
-    records: &[u8],
     declared: crate::Features,
     session: &DecodeSession<C>,
 ) -> Result<Parameters, Error> {
@@ -302,7 +239,7 @@ pub(in crate::lossy) fn parameters<C: Fn() -> bool + Sync>(
     let transfer = transfer::Transfer::from_info(info);
     let mut r = ByteReader::new(quantizer);
     let present = r.varint()?;
-    let allowed_mask = 31 | qybr::QUANTIZER_BIT;
+    let allowed_mask = 15 | qybr::QUANTIZER_BIT;
     if present & !allowed_mask != 0 {
         return Err(Error::Unsupported("V4 quantizer field"));
     }
@@ -313,7 +250,7 @@ pub(in crate::lossy) fn parameters<C: Fn() -> bool + Sync>(
     let valid_color = color.supports_sample(info.sample)
         && (!color.uses_linear_light()
             || matches!(kind, InputKind::F16 | InputKind::F32)
-            || transfer.is_some());
+            || (transfer.is_some() && info.cicp.full_range && info.cicp.matrix_coefficients == 0));
     if !valid_color
         || ((info.has_custom_precision() || kind == InputKind::U32)
             && (!info.cicp.full_range || info.cicp.matrix_coefficients != 0))
@@ -330,35 +267,24 @@ pub(in crate::lossy) fn parameters<C: Fn() -> bool + Sync>(
         qp.matrix =
             u8::try_from(r.varint()?).map_err(|_| Error::Unsupported("quantization matrix"))?;
     }
-    let gate = match qp.matrix {
-        0..=2 => None,
-        m if envelope::MATRIX_PRESETS.contains(&m) => Some(Feature::DequantPresets),
-        envelope::MATRIX_EXPLICIT => Some(Feature::ExplicitTables),
-        _ => return Err(Error::Unsupported("unknown quantization matrix")),
-    };
-    if gate.is_some_and(|f| !declared.contains(f)) {
-        return Err(Error::Corrupt("quantization matrix without its feature"));
+    if qp.matrix > 1 {
+        return Err(Error::Unsupported("unknown quantization matrix"));
     }
-    // Channel-multiplier defaults depend on the resolved matrix, as in V3.
     qp.mul = QParams::from_quality(90.0, color, qp.matrix).mul;
     if present & 2 != 0 {
         for d in &mut qp.dc {
-            *d = u8::try_from(r.varint()?)
-                .ok()
-                .filter(|&v| v != 0)
-                .ok_or(Error::Corrupt("V4 DC step multiplier"))?;
+            let v = r.u8()?;
+            if v == 0 {
+                return Err(Error::Corrupt("V4 DC step multiplier"));
+            }
+            *d = v;
         }
     }
     if present & 4 != 0 {
         qp.floor = float(&mut r)?;
     }
-    let mut scale = envelope::defaults(color, kind);
+    let scale = envelope::defaults(color, kind);
     if present & 8 != 0 {
-        for s in &mut scale {
-            *s = float(&mut r)?;
-        }
-    }
-    if present & 16 != 0 {
         for m in &mut qp.mul {
             *m = float(&mut r)?;
         }
@@ -376,38 +302,6 @@ pub(in crate::lossy) fn parameters<C: Fn() -> bool + Sync>(
     };
     if r.remaining() != 0 {
         return Err(Error::Corrupt("V4 quantizer trailing bytes"));
-    }
-    crate::parse::records::head_records(records, |id, bytes| {
-        session.adapter_work(bytes.len() as u128 + 1)?;
-        let mut r = ByteReader::new(bytes);
-        let feature = match id {
-            H_EXPLICIT => Some(crate::Feature::ExplicitTables),
-            // These meanings were replaced by mandatory V4 setup fields.
-            1 | 3 | 9 | 10 | 11 | 12 | 21 | 23 | 27 | 37 | 39 | 41 | 43 | 45 => {
-                return Err(Error::Corrupt("replaced V3 record in V4 lossy setup"));
-            }
-            _ if id & 1 != 0 => return Err(Error::Unsupported("unknown V4 lossy setup record")),
-            _ => None,
-        };
-        if feature.is_some_and(|f| !declared.contains(f)) {
-            return Err(Error::Corrupt("lossy setup record without its feature"));
-        }
-        match id {
-            H_EXPLICIT => {
-                if qp.matrix != envelope::MATRIX_EXPLICIT {
-                    return Err(Error::Corrupt("explicit tables without matrix 63"));
-                }
-                qp.explicit = Some(envelope::read_explicit(&mut r)?);
-            }
-            _ => return Ok(()),
-        }
-        if r.remaining() != 0 {
-            return Err(Error::Corrupt("V4 lossy setup record trailing bytes"));
-        }
-        Ok(())
-    })?;
-    if qp.matrix == envelope::MATRIX_EXPLICIT && qp.explicit.is_none() {
-        return Err(Error::Corrupt("explicit tables without their record"));
     }
     if !scale.iter().all(|s| s.is_finite() && *s > 1e-6 && *s < 1e9) || !qp.valid() {
         return Err(Error::Corrupt("bad V4 quantization parameters"));
@@ -436,6 +330,7 @@ pub(in crate::lossy) fn parameters<C: Fn() -> bool + Sync>(
         quantizer_present: present,
         scale,
         dq: steps.map(|s| dct::dequant_factors(&s)),
+        #[cfg(any(test, feature = "lab"))]
         steps,
         xfer16,
         merged: declared
@@ -483,15 +378,15 @@ impl LossySetup {
             ObjectIntegrity::try_from(crate::trace::tf!("object integrity", r, r.varint()?))?;
         let coder = match crate::trace::tf!("AC coder", r, r.varint()?) {
             0 => LossyEntropy::RunLevel,
-            3 => LossyEntropy::SplitHuf,
+            1 => LossyEntropy::SplitHuf,
             _ => return Err(Error::Unsupported("V4 AC coder")),
         };
         let quantizer = blob(&mut r, "V4:2.2", "quantizer parameters")?;
         let control = u8::try_from(crate::trace::tf!("block control", r, r.varint()?))
             .ok()
-            .filter(|&v| v <= 4)
+            .filter(|&v| v <= 2)
             .ok_or(Error::Unsupported("V4 block control"))?;
-        if control == 2
+        if control == 1
             && (!matches!(info.channels, Channels::Rgb | Channels::Rgba)
                 || info.sample != SampleType::U8
                 || !declared.contains(crate::Feature::ExactBlocks))
@@ -508,17 +403,9 @@ impl LossySetup {
         if storage == 1 && !cfg!(feature = "extended") && session.v4_decodes() {
             return Err(Error::Unsupported("32-bit samples (extended tier)"));
         }
-        let settings = LossySettings::read(
-            blob(&mut r, "V4:3", "image defaults and reusable settings")?,
-            session,
-        )?;
-        let coverage = crate::v4::coverage::DcCoverage::read(
-            blob(&mut r, "V4:5", "DC coverage")?,
-            stripes,
-            groups,
-            tile_rows,
-            session,
-        )?;
+        let settings = LossySettings::read(blob(&mut r, "V4:3", "image defaults")?, session)?;
+        let dc_span = crate::trace::tf!("DC span", r, r.var_u32()?);
+        let coverage = crate::v4::coverage::DcCoverage::new(dc_span, stripes, groups, tile_rows)?;
         let count = crate::trace::tf!("declared seed banks", r, r.var_usize()?);
         if count > r.remaining() {
             return Err(Error::Corrupt("V4 declared bank count"));
@@ -543,14 +430,14 @@ impl LossySetup {
             previous = id;
             banks.push(id);
         }
-        let expected = 1 + usize::from(info.channels.has_alpha()) + usize::from(control == 2);
+        let expected = 1 + usize::from(info.channels.has_alpha()) + usize::from(control == 1);
         if crate::trace::tf!("numeric plane descriptors", r, r.var_usize()?) != expected {
             return Err(Error::Corrupt("V4 numeric plane descriptors"));
         }
         let mut numeric = [None, None, None, None];
         let mut exact = None;
         for role in [0, 2, 3] {
-            if role == 2 && !info.channels.has_alpha() || role == 3 && control != 2 {
+            if role == 2 && !info.channels.has_alpha() || role == 3 && control != 1 {
                 continue;
             }
             if crate::trace::tf!("numeric plane role", r, r.varint()?) != role {
@@ -638,10 +525,9 @@ impl LossySetup {
             };
             numeric[role as usize] = Some(NumericGeometry::new(plane, lanes, hs, cols)?);
         }
-        let records = blob(&mut r, "V4:2.2", "remaining parameter records")?;
         let remaining = r.remaining();
         let checks = crate::v4::OwnedChecks::read_tail(r.bytes(remaining)?, session)?;
-        let parameters = parameters(&info, color, quantizer, records, declared, session)?;
+        let parameters = parameters(&info, color, quantizer, declared, session)?;
         if let Some(profile) = session.v4_profile() {
             profile.check_image(&info, crate::Coding::Lossy)?;
             profile.check_lossy_control(control, storage)?;
@@ -769,12 +655,11 @@ impl LossySetup {
             session.adapter_work(128)?;
             write!(
                 out,
-                "{}[{}, {}, {:?}, {:?}]",
+                "{}[{}, {}, {:?}]",
                 if *first { "" } else { "," },
                 count,
                 state.partition(),
-                state.plane_plans(),
-                state.ac_codes()
+                state.plane_plans()
             )
             .map_err(|_| Error::TooLarge)?;
             *first = false;

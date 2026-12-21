@@ -24,9 +24,9 @@ use crate::Error;
 use crate::bits::{BitReader, get_gamma};
 #[cfg(feature = "encode")]
 use crate::bits::{BitWriter, put_gamma};
+use crate::rans::{LOG_M, M, read_weights, weights_to_freq};
 #[cfg(feature = "encode")]
-use crate::rans::write_weights;
-use crate::rans::{LOG_M, M, choose_table, read_weights, weights_to_freq};
+use crate::rans::{choose_table, write_weights};
 
 pub(crate) const ZIGZAG: [u8; 64] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
@@ -73,17 +73,15 @@ pub enum LossyEntropy {
     RunLevel = 0,
     /// Split with the counts and widths in static Huffman codes (contexts
     /// that follow from the counts alone; see `huf`): no per-symbol state
-    /// machine; 1.6-3.7% larger files than the retired split rANS mode
-    /// (photo 1407 at XYB / YCoCg q50-q95), 8-19% faster to decode on one
-    /// thread (Zen 4).
-    SplitHuf = 3,
+    /// machine; faster to decode on one thread.
+    SplitHuf = 1,
 }
 
 impl LossyEntropy {
     pub(crate) fn from_u8(v: u8) -> Option<LossyEntropy> {
         match v {
             0 => Some(LossyEntropy::RunLevel),
-            3 => Some(LossyEntropy::SplitHuf),
+            1 => Some(LossyEntropy::SplitHuf),
             _ => None,
         }
     }
@@ -230,14 +228,18 @@ pub(crate) struct Tables {
     pub ctx_map: Vec<u8>,
     pub n_eob: usize,
     pub freq: Vec<Vec<u32>>,
+    #[cfg(feature = "encode")]
     weights: Vec<Vec<u32>>,
+    #[cfg(feature = "encode")]
     prec: Vec<u32>,
     /// With selectors (seed bank): each table's seed, `None` = explicit.
+    #[cfg(feature = "encode")]
     pub seeds: Option<(&'static crate::seeds::Bank, Vec<Option<u8>>)>,
 }
 
 /// Cross-entropy (bits) of the sparse histogram `c` ((symbol, count)
 /// pairs) under the log-probabilities `logp`.
+#[cfg(feature = "encode")]
 fn xent(c: &[(usize, u64)], logp: &[f64]) -> f64 {
     c.iter().map(|&(s, n)| -(n as f64) * logp[s]).sum()
 }
@@ -245,6 +247,7 @@ fn xent(c: &[(usize, u64)], logp: &[f64]) -> f64 {
 /// Log-probabilities of `c` under its own total, written to `out` (which
 /// may be any recycled buffer). Symbols `c` does not contain share one
 /// value: they are filled with it, not logged each.
+#[cfg(feature = "encode")]
 fn log_probs_into(c: &[u64], out: &mut Vec<f64>) {
     let tot: f64 = c.iter().sum::<u64>() as f64 + 0.5 * c.len() as f64;
     out.clear();
@@ -261,6 +264,7 @@ fn log_probs_into(c: &[u64], out: &mut Vec<f64>) {
 /// farthest-point center sequence. The sequence for `k` centers is the
 /// prefix of the sequence for any larger count, so a search over several
 /// `k` extends it lazily instead of rebuilding it per count.
+#[cfg(feature = "encode")]
 pub(crate) struct ClusterSet<'a> {
     hist: &'a [Vec<u64>],
     /// Nonzero (symbol, count) pairs per context.
@@ -283,6 +287,7 @@ pub(crate) struct ClusterSet<'a> {
     next: Vec<Vec<u64>>,
 }
 
+#[cfg(feature = "encode")]
 impl<'a> ClusterSet<'a> {
     pub(crate) fn new(hist: &'a [Vec<u64>]) -> Self {
         let sparse: Vec<Vec<(usize, u64)>> = (0..hist.len())
@@ -416,29 +421,31 @@ pub(crate) fn cluster(hist: &[Vec<u64>], k: usize, passes: usize) -> Vec<usize> 
 }
 
 impl Tables {
-    /// No rANS tables (modes that code everything elsewhere): one table per
-    /// group, every context mapped to it.
-    pub(crate) fn placeholder(mode: LossyEntropy) -> Tables {
-        let mut ctx_map = vec![1u8; mode.nraw()];
-        ctx_map[..EOB_CTX].fill(0);
-        let mut f = vec![0u32; ALPHA];
-        f[0] = M;
+    /// Synthetic tables for CPU kernel selection (`kernel_choice`).
+    #[cfg(all(feature = "std", target_arch = "x86_64"))]
+    pub(crate) fn from_freqs(
+        mode: LossyEntropy,
+        ctx_map: Vec<u8>,
+        n_eob: usize,
+        freq: Vec<Vec<u32>>,
+    ) -> Tables {
         Tables {
             mode,
             ctx_map,
-            n_eob: 1,
-            freq: vec![f.clone(), f],
+            n_eob,
+            freq,
+            #[cfg(feature = "encode")]
             weights: Vec::new(),
+            #[cfg(feature = "encode")]
             prec: Vec::new(),
+            #[cfg(feature = "encode")]
             seeds: None,
         }
     }
 
     /// Builds tables from raw-context histograms (`hist[ctx][sym]`).
-    #[cfg_attr(
-        any(not(target_arch = "x86_64"), not(feature = "std")),
-        allow(dead_code)
-    )]
+    #[cfg(feature = "encode")]
+    #[allow(dead_code)]
     pub(crate) fn build(
         hist: &[Vec<u64>],
         max_eob: usize,
@@ -454,6 +461,7 @@ impl Tables {
         )
     }
 
+    #[cfg(feature = "encode")]
     pub(crate) fn build_with_effort(
         hist: &[Vec<u64>],
         max_eob: usize,
@@ -523,6 +531,7 @@ impl Tables {
     /// [`Self::build_seeded`]; `written`: the file's own tables (not an
     /// estimate's), whose counts may be chosen by coded size; `k_mode`: the lab
     /// table-count override ([`crate::lossy::table_k_mode`]).
+    #[cfg(feature = "encode")]
     fn build_tables(
         hist: &[Vec<u64>],
         max_eob: usize,
@@ -675,6 +684,7 @@ impl Tables {
 
     /// [`Self::apply_seeds`] over tables the table-count search priced
     /// (`KTable::price` computes the same numbers in the same order).
+    #[cfg(feature = "encode")]
     fn apply_seeds_priced(&mut self, priced: &[&KTable], bank: &'static crate::seeds::Bank) {
         if self.mode != LossyEntropy::RunLevel {
             return;
@@ -708,6 +718,7 @@ impl Tables {
     /// (estimated coded bits), when the blob saves at least
     /// [`MIN_GAIN_BITS`](crate::seeds::MIN_GAIN_BITS) overall. `counts[t]` are
     /// the symbol counts table `t` codes. Run-level only.
+    #[cfg(feature = "encode")]
     pub(crate) fn apply_seeds(&mut self, counts: &[Vec<u64>], bank: &'static crate::seeds::Bank) {
         if self.mode != LossyEntropy::RunLevel {
             return;
@@ -826,17 +837,21 @@ impl Tables {
             }
         }
         let mut freq = Vec::with_capacity(n);
+        #[cfg(feature = "encode")]
         let mut weights = Vec::with_capacity(n);
+        #[cfg(feature = "encode")]
         let mut prec = Vec::with_capacity(n);
+        #[cfg(feature = "encode")]
         let mut sel = Vec::new();
         for t in 0..n {
             // With selectors, a seed stands in for the explicit table; both
             // pass the same checks.
-            let (wt, p) = match bank {
+            let (wt, _p) = match bank {
                 Some(bank) => {
                     let kind = crate::seeds::Kind::of_lossy(mode, t < n_eob);
                     let ks = kind.and_then(|k| bank.kind(k, [0; 3]));
                     let seed = crate::seeds::read_selector(r, ks)?;
+                    #[cfg(feature = "encode")]
                     sel.push(seed.map(|i| i as u8));
                     match (seed, ks) {
                         (Some(i), Some(ks)) => ks.weights(i, ALPHA)?,
@@ -857,8 +872,11 @@ impl Tables {
                 return Err(Error::Corrupt("symbol out of range"));
             }
             freq.push(weights_to_freq(&wt).ok_or(Error::Corrupt("empty table"))?);
-            weights.push(wt);
-            prec.push(p);
+            #[cfg(feature = "encode")]
+            {
+                weights.push(wt);
+                prec.push(_p);
+            }
         }
         if r.overrun() {
             return Err(Error::Corrupt("truncated tables"));
@@ -868,8 +886,11 @@ impl Tables {
             ctx_map,
             n_eob,
             freq,
+            #[cfg(feature = "encode")]
             weights,
+            #[cfg(feature = "encode")]
             prec,
+            #[cfg(feature = "encode")]
             seeds: bank.map(|b| (b, sel)),
         })
     }
@@ -917,6 +938,7 @@ impl Tables {
 /// imazen-26 VALIDATE the file-level share at 5% keeps 3.18% of the 3.19%
 /// projected saving of searching every file at effort 7.5 and searches 8% of
 /// the 1024 px files).
+#[cfg(feature = "encode")]
 pub(crate) const K_SEARCH_MIN_SHARE: f64 = 0.05;
 
 /// The table-count search's `min_share` for an encode at `effort` (`None`:
@@ -925,6 +947,7 @@ pub(crate) const K_SEARCH_MIN_SHARE: f64 = 0.05;
 /// (`production`: run-level ANS, split-Huffman), else none. LAB: `k_mode`
 /// ([`crate::lossy::table_k_mode`]) overrides it for every coder (0 and 1 the
 /// budgets, 2 every file, 3 [`K_SEARCH_MIN_SHARE`]; `u8::MAX` no override).
+#[cfg(feature = "encode")]
 #[cfg_attr(not(feature = "lab"), allow(unused_variables))]
 pub(crate) fn k_search_share(
     effort: crate::effort::Effort,
@@ -943,6 +966,7 @@ pub(crate) fn k_search_share(
 
 /// The candidate that costs least by `cost`; ties keep the first (lowest)
 /// candidate — the `best` default is only a fallback for a `f64::MAX` cost.
+#[cfg(feature = "encode")]
 pub(crate) fn k_pick(cands: &[usize], cost: &mut dyn FnMut(usize) -> f64) -> usize {
     let mut best = (f64::MAX, cands[cands.len() - 1]);
     for &k in cands {
@@ -957,6 +981,7 @@ pub(crate) fn k_pick(cands: &[usize], cost: &mut dyn FnMut(usize) -> f64) -> usi
 /// A merged table priced as [`Tables::build_tables`] and
 /// [`Tables::apply_seeds`] handle it: the table [`choose_table`] picks,
 /// its written size and data bits, and the seed that beats it, if any.
+#[cfg(feature = "encode")]
 struct KTable {
     weights: Vec<u32>,
     freq: Vec<u32>,
@@ -972,6 +997,7 @@ struct KTable {
 /// A seed that beats a table's explicit coding: its index, the gain
 /// [`Tables::apply_seeds`] accumulates (`explicit - estimated - selector
 /// bits`) and the decoded seed table.
+#[cfg(feature = "encode")]
 struct KSeed {
     index: usize,
     gain: f64,
@@ -980,6 +1006,7 @@ struct KSeed {
     data: Option<f64>,
 }
 
+#[cfg(feature = "encode")]
 impl KTable {
     /// Prices `counts` (already carrying the all-zero table's symbol-0
     /// fix) exactly as `build_tables` + `apply_seeds` do.
@@ -1015,6 +1042,7 @@ impl KTable {
 /// first-use context map (unused contexts keep 0, as the writers' dense
 /// renumber leaves them), the merged histograms (an all-zero one counts
 /// symbol 0 once, as the writer path fixes it) and each table's price.
+#[cfg(feature = "encode")]
 struct KGroup {
     /// Dense cluster of each context.
     map: Vec<usize>,
@@ -1025,6 +1053,7 @@ struct KGroup {
     index_bits: u32,
 }
 
+#[cfg(feature = "encode")]
 impl KGroup {
     /// `assign`'s dense map and merged histograms, priced; `sparse` is the
     /// clustering's nonzero (symbol, count) rows.
@@ -1099,6 +1128,7 @@ impl KGroup {
 /// and every `(ke, ka)` pair costed. A pair's groups are built and priced
 /// once even when several pairs share them (the search's AC counts at the
 /// EOB budget, the budget groups' gate probe and the final build).
+#[cfg(feature = "encode")]
 struct KSearch<'a> {
     hist: &'a [Vec<u64>],
     nraw: usize,
@@ -1113,6 +1143,7 @@ struct KSearch<'a> {
     priced: Vec<((usize, usize), (f64, f64))>,
 }
 
+#[cfg(feature = "encode")]
 impl<'a> KSearch<'a> {
     fn new(
         hist: &'a [Vec<u64>],

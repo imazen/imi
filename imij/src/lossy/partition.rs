@@ -1,5 +1,5 @@
-//! Superblock merge and 4x4 small-transform selection stage, exact-block AQ
-//! code polarity helpers, and whole-image two-pass empirical pilot learning.
+//! Superblock merge and 4x4 small-transform selection stage and whole-image
+//! two-pass empirical pilot learning.
 
 use alloc::vec::Vec;
 use how_far::Stop;
@@ -8,8 +8,8 @@ use super::entropy_encode::{TokenHistogram, split_units};
 #[cfg(feature = "lab")]
 use super::small_lab;
 use super::{
-    Geom, LossyChannelLayout, LossyConfig, LossyEntropy, RowPlanes, StripeCoefs, adaptive_enabled,
-    adaptive_rdo, lossy_group_cols, small, superblock, trellis,
+    Geom, LossyConfig, LossyEntropy, RowPlanes, StripeCoefs, adaptive_enabled, adaptive_rdo,
+    lossy_group_cols, small, superblock, trellis,
 };
 use crate::{Error, ImageInfo};
 
@@ -74,27 +74,6 @@ pub(in crate::lossy) fn small_on(
         || (cfg.decode_speed == Some(crate::DecodeSpeed::Compact)
             && effort.trellis_passes() >= 1
             && info.width.max(info.height) >= SUPERBLOCK_MIN_SIDE)
-}
-
-/// Translates exact-block wire codes (`0 = lossy, 1 = exact`) into selector /
-/// trellis internal AQ codes (`64 = ordinary 1.0x quant, 0 = bypass/exact`).
-pub(in crate::lossy) fn exact_aq_to_selector(stripes: &mut [StripeCoefs]) {
-    for sc in stripes {
-        for code in &mut sc.aq {
-            *code = if *code == 0 { 64 } else { 0 };
-        }
-    }
-}
-
-/// Restores internal selector / trellis AQ codes (`0 = exact, 64 = lossy`)
-/// back to exact-block wire codes (`1 = exact, 0 = lossy`) matching the DC
-/// image.
-pub(in crate::lossy) fn exact_aq_to_wire(stripes: &mut [StripeCoefs]) {
-    for sc in stripes {
-        for code in &mut sc.aq {
-            *code = u8::from(*code == 0);
-        }
-    }
 }
 
 /// Builds the superblock / 4x4 selector options shared by whole-image and
@@ -168,18 +147,15 @@ pub(super) fn select_partitions(
     xyb: bool,
     steps: &[[f32; 64]; 3],
     round: f32,
-    layouts: [LossyChannelLayout; 3],
     skip_on: bool,
-    has_exact: bool,
     trellis: Option<(trellis::LossyTrellis, bool)>,
     trellis_aq: &[f32],
     rows: RowPlanes<'_>,
     stop: &dyn Stop,
 ) -> Result<(Vec<StripeCoefs>, bool, Vec<f32>), Error> {
-    let default_layouts = layouts == [LossyChannelLayout::default(); 3];
     let entropy_allows = cfg.decode_speed.is_some()
         || matches!(cfg.entropy, LossyEntropy::RunLevel | LossyEntropy::SplitHuf);
-    let base_eligible = !skip_on && default_layouts && entropy_allows;
+    let base_eligible = !skip_on && entropy_allows;
     #[cfg(feature = "lab")]
     let base_eligible = base_eligible && cfg.rdoq_lambda == 0.0 && cfg.lf_pred == 0;
 
@@ -208,14 +184,10 @@ pub(super) fn select_partitions(
         return Ok((stripes, sb_on, open_lambda_map));
     }
 
-    let mut stripes = stripes;
-    if has_exact {
-        exact_aq_to_selector(&mut stripes);
-    }
     let sel_opts = build_selector_opts(cfg, plan, sb_on, small_on, trellis_active);
     let gbw = lossy_group_cols(cfg, g.w) / 8;
 
-    let mut stripes = if plan.two_pass_pilot {
+    let stripes = if plan.two_pass_pilot {
         run_two_pass_pilot(
             stripes,
             cfg,
@@ -251,9 +223,6 @@ pub(super) fn select_partitions(
         )?
     };
 
-    if has_exact {
-        exact_aq_to_wire(&mut stripes);
-    }
     Ok((stripes, sb_on, open_lambda_map))
 }
 

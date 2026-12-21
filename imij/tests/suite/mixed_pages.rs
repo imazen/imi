@@ -12,7 +12,7 @@ use crate::common;
 use common::feature::SAMPLES_32;
 #[cfg(not(feature = "extended"))]
 use common::feature::WIDE_SAMPLES;
-use common::feature::{DEQUANT_PRESETS, EXACT_BLOCKS, LOSSY, MIXED_PAGES, SEED_BANK_1};
+use common::feature::{EXACT_BLOCKS, LOSSY, MIXED_PAGES, SEED_BANK_1};
 use common::{anim_of, feature_mask, put_varint, varint, with_anim, with_feature_mask};
 
 fn lossless() -> ImiEncoderConfig {
@@ -311,11 +311,10 @@ fn outer_mask_covers_every_page() {
     let (a, b) = anim_of(&file);
     // kind 3, loop 0, 6 pages, 0/1 s: no summary (SPEC 1.3).
     assert_eq!(&file[a..b], [3, 0, 6, 0, 1]);
-    // The outer mask covers the seed bank declared by the lossy pages and the
-    // YCoCg page's default dequantizer preset. Their headers imply `lossy`;
-    // the first page's header does not.
+    // The outer mask covers the seed bank declared by the lossy pages.
+    // Their headers imply `lossy`; the first page's header does not.
     let outer = feature_mask(&file);
-    assert_eq!(outer, MIXED_PAGES | SEED_BANK_1 | DEQUANT_PRESETS | LOSSY);
+    assert_eq!(outer, MIXED_PAGES | SEED_BANK_1 | LOSSY);
     for i in 0..pages.len() - 1 {
         let own = feature_mask(nested_page(&file, i));
         assert_eq!(own & !outer, 0, "page {}", i + 2);

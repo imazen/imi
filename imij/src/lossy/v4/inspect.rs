@@ -64,15 +64,8 @@ pub(crate) fn quantized(data: &[u8]) -> Result<(usize, usize, Vec<i32>, usize, u
         Ok(())
     })?;
     let (info, pixels, _) = dc_image(data)?;
-    let (mut values, mut scales) = (Vec::new(), Vec::new());
-    super::super::dc_values(
-        info.sample,
-        control != 0,
-        control == 2,
-        &pixels,
-        &mut values,
-        &mut scales,
-    )?;
+    let (mut values, mut skip) = (Vec::new(), Vec::new());
+    super::super::dc_values(info.sample, control != 0, &pixels, &mut values, &mut skip)?;
     if values.len() != bw * bh * 3 {
         return Err(Error::Corrupt("V4 coefficient inspection DC count"));
     }

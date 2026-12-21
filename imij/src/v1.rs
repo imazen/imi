@@ -1029,31 +1029,6 @@ pub(crate) fn encode_parts_seeded_with_progress(
     )
 }
 
-/// Numeric coding with explicit DC rectangles, already checked against geometry.
-#[cfg(feature = "encode")]
-pub(crate) fn encode_dc_rectangles(
-    pixels: &[u8],
-    stride: usize,
-    info: &ImageInfo,
-    cfg: &EncodeConfig,
-    seeds: Option<(&'static crate::seeds::Bank, bool)>,
-    rectangles: &[(usize, usize, usize)],
-    pulse: &dyn Pulse,
-) -> Result<Parts, Error> {
-    encode_parts_ref_with_progress(
-        pixels,
-        stride,
-        info,
-        cfg,
-        None,
-        seeds,
-        false,
-        false,
-        pulse,
-        Some(rectangles),
-    )
-}
-
 /// A coded lossless payload: head, stripe records, and with seed tables the
 /// same payload coded with explicit tables (head, records).
 #[cfg(feature = "encode")]

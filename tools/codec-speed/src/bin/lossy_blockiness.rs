@@ -17,8 +17,8 @@
 //!                                          crop (origin X0,Y0 in the full image)
 //!                                          with the published index's decoded hashes
 use imij::{
-    Channels, DecodeSpeed, ImageInfo, ImiEncoderConfig, LossyAqField, LossyColor, LossyQuality,
-    Metadata, SampleType,
+    Channels, DecodeSpeed, ImageInfo, ImiEncoderConfig, LossyColor, LossyQuality, Metadata,
+    SampleType,
 };
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
@@ -72,8 +72,6 @@ struct Setting {
     fdct_dense: bool,
     /// DC step multipliers in 1/64 units, luma then chroma (default XYB 48/48).
     dc_step: Option<[u8; 2]>,
-    aq_gamma: f32,
-    aq_field: Option<LossyAqField>,
 }
 impl Setting {
     /// The configuration `nasa_pyramid` uses for explorer tiles.
@@ -90,8 +88,6 @@ impl Setting {
             dc_nearest: None,
             fdct_dense: false,
             dc_step: None,
-            aq_gamma: 0.0,
-            aq_field: None,
         }
     }
     fn named(mut self, id: &str) -> Self {
@@ -112,12 +108,6 @@ impl Setting {
         cfg = cfg.tune_lossy(|t| t.lab.switches.dering = self.dering);
         cfg = cfg.tune_lossy(|t| t.lab.switches.dc_nearest = self.dc_nearest);
         cfg = cfg.tune_lossy(|t| t.lab.switches.dc_step = self.dc_step);
-        cfg = cfg.tune_lossy(|t| {
-            t.set_aq_gamma(self.aq_gamma);
-        });
-        cfg = cfg.tune_lossy(|t| {
-            t.lab.aq_field = self.aq_field;
-        });
         cfg
     }
 }
@@ -179,13 +169,6 @@ fn settings(set: &str) -> Result<Vec<Setting>> {
         // Encoder-side candidates against block steps on flat areas, each at three
         // qualities so they can be compared with the production curve at matched rate.
         "cand" => {
-            let field = |strength: f32| LossyAqField {
-                strength,
-                levels: 4,
-                cell: 1,
-                relative: true,
-                fade: true,
-            };
             for q in [60.0, 70.0, 80.0] {
                 for (name, f) in [
                     (
@@ -193,17 +176,10 @@ fn settings(set: &str) -> Result<Vec<Setting>> {
                         (|s: &mut Setting| s.dc_step = Some([32, 32])) as fn(&mut Setting),
                     ),
                     ("dc16", |s| s.dc_step = Some([16, 16])),
-                    ("aqact0.5", |s| s.aq_gamma = 0.5),
-                    ("aqact1.0", |s| s.aq_gamma = 1.0),
                 ] {
                     let mut x = p(q, true);
                     f(&mut x);
                     v.push(x.named(&format!("cand-{name}-q{q:.0}")));
-                }
-                for strength in [0.5, 1.0] {
-                    let mut x = p(q, true);
-                    x.aq_field = Some(field(strength));
-                    v.push(x.named(&format!("cand-aqfield{strength}-q{q:.0}")));
                 }
             }
         }

@@ -65,10 +65,7 @@ mod tests {
         let info = ImageInfo::new(41, 31, Channels::Rgb, SampleType::U8);
         for feature in [
             crate::Feature::UnitOrdinals,
-            crate::Feature::LocalAnsContexts,
             crate::Feature::SeedBankIds,
-            crate::Feature::CodingDefaults,
-            crate::Feature::DcCoverage,
             crate::Feature::ModelReferences,
         ] {
             let mut body = Vec::new();

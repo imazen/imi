@@ -1,20 +1,17 @@
-//! Encoder candidate learning shared with the retained placement study.
-//! Production framing lives in `model_refs`; the sentinel carrier below is
-//! compiled only for the retained study's decoder tests. Candidate budgets
-//! are encoder policies, not limits on the native model-reference grammar.
+//! Encoder candidate learning for persistent V4 model references.
+//! Production framing lives in `model_refs`; candidate budgets are encoder
+//! policies, not limits on the native model-reference grammar.
 use super::*;
 use alloc::boxed::Box;
 
 pub(super) const HEAD: u64 = 0x3fff_ffff;
 const MAX_MODELS: usize = 16;
-const MAX_MODEL_BYTES: usize = 65536;
 
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mode {
     Global,
     RootCandidates,
-    Inline,
     Catalog,
     Mixed,
 }
@@ -34,11 +31,16 @@ impl Settings {
     }
 }
 
+enum EncodingModelKind {
+    Ans(Tables),
+    Huffman(huf::HufTables),
+}
+
 struct EncodingModel {
-    tables: Tables,
-    huf: Option<huf::HufTables>,
+    kind: EncodingModelKind,
     bytes: Vec<u8>,
 }
+
 enum Symbols {
     Ans(Box<[Vec<Sym>; NL]>),
     Huffman(HuffmanStripe),
@@ -132,8 +134,7 @@ fn train(
         }
         tables.write(&mut writer);
         EncodingModel {
-            tables,
-            huf: None,
+            kind: EncodingModelKind::Ans(tables),
             bytes: writer.finish(),
         }
     } else {
@@ -154,8 +155,7 @@ fn train(
         }
         ht.write(&mut writer);
         EncodingModel {
-            tables: Tables::placeholder(mode),
-            huf: Some(ht),
+            kind: EncodingModelKind::Huffman(ht),
             bytes: writer.finish(),
         }
     }
@@ -167,32 +167,27 @@ enum Encoder<'a> {
 }
 impl EncodingModel {
     fn encoder(&self) -> Encoder<'_> {
-        match &self.huf {
-            Some(h) => Encoder::Huffman(h.encoder()),
-            None => Encoder::Ans(EncodeTables::new(&self.tables.freq, &self.tables.ctx_map)),
+        match &self.kind {
+            EncodingModelKind::Huffman(h) => Encoder::Huffman(h.encoder()),
+            EncodingModelKind::Ans(t) => Encoder::Ans(EncodeTables::new(&t.freq, &t.ctx_map)),
         }
     }
 }
 
 impl Encoder<'_> {
-    fn price(&self, symbols: &Symbols, active: usize, compact: bool) -> Option<(usize, bool)> {
+    fn price(&self, symbols: &Symbols, active: usize, compact: bool) -> Option<usize> {
         match (self, symbols) {
             (Self::Ans(e), Symbols::Ans(s)) => {
                 let (states, raw) = e.encoded_size(s, active)?;
-                let initial: Vec<u8> = states[..active]
-                    .iter()
-                    .flat_map(|s| s.to_le_bytes())
-                    .collect();
-                let packed = if compact {
-                    raw - 4 * active + compact::packed_len(&initial, active).ok()?
+                if compact {
+                    let initial: Vec<u8> = states[..active]
+                        .iter()
+                        .flat_map(|s| s.to_le_bytes())
+                        .collect();
+                    Some(raw - 4 * active + compact::packed_len(&initial, active).ok()?)
                 } else {
-                    usize::MAX
-                };
-                Some(if packed < raw {
-                    (packed, true)
-                } else {
-                    (raw, false)
-                })
+                    Some(1 + raw)
+                }
             }
             (Self::Huffman(e), Symbols::Huffman(s)) => {
                 let tables = e.tables_for_lab();
@@ -205,12 +200,11 @@ impl Encoder<'_> {
                     let n = e.section_len(syms, map)?;
                     len += crate::varint_len(n as u64) + n;
                 }
-                Some((
+                Some(
                     len + crate::varint_len(s.magnitudes.len() as u64)
                         + s.magnitudes.len()
                         + s.signs.len(),
-                    false,
-                ))
+                )
             }
             _ => None,
         }
@@ -219,9 +213,14 @@ impl Encoder<'_> {
         let mut out = Vec::new();
         match (self, symbols) {
             (Self::Ans(e), Symbols::Ans(s)) => {
-                encode_lanes_tables(e, s, active, &mut out);
+                let mut raw = Vec::new();
+                encode_lanes_tables(e, s, active, &mut raw);
                 if compact {
-                    out = compact::pack(&out, active)?;
+                    out = compact::pack(&raw, active)?;
+                } else {
+                    out.reserve(1 + raw.len());
+                    out.push(0);
+                    out.extend_from_slice(&raw);
                 }
             }
             (Self::Huffman(e), Symbols::Huffman(s)) => {
@@ -249,12 +248,7 @@ impl Encoder<'_> {
 #[derive(Clone, Copy)]
 struct Choice {
     model: usize,
-    inline: bool,
-    packed: bool,
     length: usize,
-}
-fn control(reference: usize, inline: bool, packed: bool) -> u64 {
-    (reference as u64) * 4 + u64::from(inline) * 2 + u64::from(packed)
 }
 
 fn code(
@@ -297,53 +291,23 @@ fn code(
             models.push(train(&h, mode, cfg, effort, bank, settings.fast_training));
         }
     }
-    let inline = if matches!(settings.mode, Mode::Inline | Mode::Mixed) {
-        crate::par::par_map(symbols.iter().collect(), cfg.threads, |_, s| {
-            let mut h = empty_hist(mode);
-            s.histogram(&mut h, false);
-            train(&h, mode, cfg, effort, bank, settings.fast_training)
-        })
-    } else {
-        Vec::new()
-    };
     let encoders: Vec<_> = models.iter().map(EncodingModel::encoder).collect();
-    let inline_encoders: Vec<_> = inline.iter().map(EncodingModel::encoder).collect();
     let prices: Vec<Vec<Choice>> = crate::par::par_map(
-        symbols.iter().zip(stripes).enumerate().collect(),
+        symbols.iter().zip(stripes).collect(),
         cfg.threads,
-        |_, (u, (s, sc))| {
+        |_, (s, sc)| {
             let mut choices = Vec::new();
             for (model, e) in encoders.iter().enumerate() {
-                if let Some((n, packed)) = e.price(
-                    s,
-                    sc.bw.min(NL),
-                    cfg.compact_streams && settings.uses_envelope(),
-                ) {
+                if let Some(n) = e.price(s, sc.bw.min(NL), cfg.compact_streams) {
                     choices.push(Choice {
                         model,
-                        inline: false,
-                        packed,
                         length: n + if settings.uses_envelope() {
-                            crate::varint_len(control(model, false, packed))
+                            crate::varint_len(model as u64)
                         } else {
                             0
                         },
                     });
                 }
-            }
-            if let Some(m) = inline.get(u)
-                && m.bytes.len() <= MAX_MODEL_BYTES
-                && let Some((n, packed)) =
-                    inline_encoders[u].price(s, sc.bw.min(NL), cfg.compact_streams)
-            {
-                choices.push(Choice {
-                    model: 0,
-                    inline: true,
-                    packed,
-                    length: n
-                        + m.bytes.len()
-                        + crate::varint_len(control(m.bytes.len(), true, packed)),
-                });
             }
             choices
         },
@@ -369,7 +333,7 @@ fn code(
                 .map(|c| {
                     let n = c
                         .iter()
-                        .filter(|c| c.inline || active.contains(&c.model))
+                        .filter(|c| active.contains(&c.model))
                         .map(|c| c.length)
                         .min()
                         .expect("global model covers symbols");
@@ -377,9 +341,6 @@ fn code(
                 })
                 .sum::<usize>()
     };
-    // Scope does not prescribe training: any candidate may supply the image's
-    // root model. Retaining the whole-image learner unconditionally would give
-    // it free activation while charging every alternative, biasing the study.
     let mut active = vec![0];
     for root in 0..models.len() {
         let mut trial = vec![root];
@@ -416,17 +377,13 @@ fn code(
             cfg.threads,
             |_, (s, sc)| {
                 pulse.check().map_err(|_| Error::Cancelled)?;
-                // Ordinary assembly prices one common compact-state mode from
-                // these raw payloads. This arm adds no private selector/head.
-                encoders[root].emit(s, sc.bw.min(NL), false)
+                encoders[root].emit(s, sc.bw.min(NL), cfg.compact_streams)
             },
         )
         .into_iter()
         .collect::<Result<Vec<_>, Error>>()?;
         return Ok((models[root].bytes.clone(), records));
     }
-    // Encoder-internal bundle only. Assembly writes the ordinary model blob
-    // and the catalog as separate, length-bounded native head records.
     let mut tb = Vec::new();
     put_varint(&mut tb, models[active[0]].bytes.len() as u64);
     tb.extend_from_slice(&models[active[0]].bytes);
@@ -442,41 +399,18 @@ fn code(
         cfg.threads,
         |_, (u, (s, sc))| -> Result<Vec<u8>, Error> {
             pulse.check().map_err(|_| Error::Cancelled)?;
-            let forced_inline = settings.witness
-                && matches!(settings.mode, Mode::Inline | Mode::Mixed)
-                && (settings.mode == Mode::Inline || u.is_multiple_of(3));
             let forced_model = active[u % active.len()];
             let choice = *prices[u]
                 .iter()
-                .filter(|c| {
-                    !settings.witness
-                        || if forced_inline {
-                            c.inline
-                        } else {
-                            !c.inline && c.model == forced_model
-                        }
-                })
-                .filter(|c| c.inline || active.contains(&c.model))
-                .min_by_key(|c| (c.length, c.inline, c.model))
+                .filter(|c| !settings.witness || c.model == forced_model)
+                .filter(|c| active.contains(&c.model))
+                .min_by_key(|c| (c.length, c.model))
                 .expect("priced choice");
-            let encoder = if choice.inline {
-                &inline_encoders[u]
-            } else {
-                &encoders[choice.model]
-            };
-            let body = encoder.emit(s, sc.bw.min(NL), choice.packed)?;
+            let body = encoders[choice.model].emit(s, sc.bw.min(NL), cfg.compact_streams)?;
             let mut out = Vec::new();
-            let reference = if choice.inline {
-                inline[u].bytes.len()
-            } else {
-                active.iter().position(|&m| m == choice.model).unwrap()
-            };
-            put_varint(&mut out, control(reference, choice.inline, choice.packed));
-            if choice.inline {
-                out.extend_from_slice(&inline[u].bytes);
-            }
+            let reference = active.iter().position(|&m| m == choice.model).unwrap();
+            put_varint(&mut out, reference as u64);
             out.extend_from_slice(&body);
-            debug_assert_eq!(out.len(), choice.length);
             Ok(out)
         },
     )

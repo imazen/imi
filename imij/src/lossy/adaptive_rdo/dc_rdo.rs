@@ -430,7 +430,7 @@ pub(in crate::lossy) struct DcStripeRdoAcc {
     base_lock: Vec<bool>,
     ext_lock: Vec<bool>,
     lambda: Vec<f32>,
-    aq_code: Vec<i32>,
+    bypass: Vec<i32>,
     rows_acc: usize,
     planes: Vec<f32>,
     extremes: Vec<(u64, bool)>,
@@ -445,7 +445,7 @@ impl DcStripeRdoAcc {
             base_lock: Vec::new(),
             ext_lock: Vec::new(),
             lambda: Vec::new(),
-            aq_code: Vec::new(),
+            bypass: Vec::new(),
             rows_acc: 0,
             planes: Vec::new(),
             extremes: Vec::new(),
@@ -470,7 +470,7 @@ impl DcStripeRdoAcc {
         reserve_exact_cap(&mut self.base_lock, cap)?;
         reserve_exact_cap(&mut self.ext_lock, cap)?;
         reserve_exact_cap(&mut self.lambda, cap)?;
-        reserve_exact_cap(&mut self.aq_code, cap)?;
+        reserve_exact_cap(&mut self.bypass, cap)?;
         let plane_len = NCH
             .checked_mul(8)
             .and_then(|v| v.checked_mul(pw))
@@ -497,7 +497,7 @@ impl DcStripeRdoAcc {
         self.base_lock.clear();
         self.ext_lock.clear();
         self.lambda.clear();
-        self.aq_code.clear();
+        self.bypass.clear();
         self.rows_acc = 0;
     }
 
@@ -513,8 +513,6 @@ impl DcStripeRdoAcc {
         by1: usize,
         steps: &[[f32; 64]; NCH],
         band_open_lambda: &[f32],
-        has_exact: bool,
-        skip_on: bool,
         stop: &dyn how_far::Stop,
     ) -> Result<(), Error> {
         let nr = by1 - by0;
@@ -539,8 +537,8 @@ impl DcStripeRdoAcc {
         } else {
             self.lambda.resize(new_len, 1.0);
         }
-        reserve_exact_cap(&mut self.aq_code, new_len)?;
-        self.aq_code.resize(new_len, 0);
+        reserve_exact_cap(&mut self.bypass, new_len)?;
+        self.bypass.resize(new_len, 0);
 
         for sc in stripes {
             for r in 0..sc.nby {
@@ -548,16 +546,10 @@ impl DcStripeRdoAcc {
                     let b = r * sc.bw + bx;
                     let idx = old_len + (sc.by0 + r - by0) * bw + bx;
                     let merged = sc.modes.get(b).is_some_and(|&m| m != 0);
-                    let bypassed = if has_exact {
-                        sc.aq.get(b) == Some(&1)
-                    } else if skip_on {
-                        sc.aq.get(b) == Some(&0)
-                    } else {
-                        false
-                    };
+                    let bypassed = sc.bypass.get(b) == Some(&1);
                     self.base_lock[idx] = merged || bypassed;
-                    if !sc.aq.is_empty() {
-                        self.aq_code[idx] = sc.aq[b] as i32;
+                    if !sc.bypass.is_empty() {
+                        self.bypass[idx] = sc.bypass[b] as i32;
                     }
                     for ch in 0..NCH {
                         self.q[ch][idx] = sc.q[(b * NCH + ch) * 64];
@@ -670,7 +662,7 @@ impl DcStripeRdoAcc {
                 }
             }
             if codes {
-                let v = self.aq_code[i];
+                let v = self.bypass[i];
                 let o = o0 + 3 * dcs;
                 if fits16 {
                     out[o..o + 2].copy_from_slice(&(v as u16).to_ne_bytes());
@@ -697,8 +689,6 @@ pub(in crate::lossy) fn optimize_dc(
     gbw: usize,
     steps: &[[f32; 64]; NCH],
     lambda_map: &[f32],
-    has_exact: bool,
-    skip_on: bool,
     cfg: DcRdoConfig,
     threads: usize,
     stop: &dyn how_far::Stop,
@@ -724,13 +714,7 @@ pub(in crate::lossy) fn optimize_dc(
                 let b = r * sc.bw + bx;
                 let gi = (sc.by0 + r) * bw + bx;
                 let merged = sc.modes.get(b).is_some_and(|&m| m != 0);
-                let bypassed = if has_exact {
-                    sc.aq.get(b) == Some(&1)
-                } else if skip_on {
-                    sc.aq.get(b) == Some(&0)
-                } else {
-                    false
-                };
+                let bypassed = sc.bypass.get(b) == Some(&1);
                 base_lock[gi] = merged || bypassed;
                 for ch in 0..NCH {
                     q_all[ch][gi] = sc.q[(b * NCH + ch) * 64];

@@ -61,7 +61,6 @@ pub(crate) use checks::{OwnedChecks, TilePixelCheck, tile_pixel_rect};
 pub(crate) mod object;
 pub(crate) mod read_at;
 mod settings;
-pub(crate) use settings::PreparedUnit;
 mod storage;
 mod tile;
 #[cfg(feature = "std")]

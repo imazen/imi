@@ -2,10 +2,49 @@
 
 use alloc::vec::Vec;
 
-use super::{AcModelView, Geom, Group, LossyEntropy, NCH, decode_coefficient_unit, local_ans};
+use super::{Geom, Group, LossyEntropy, NCH, RansTables, Tables, decode_coefficient_unit, huf};
 use crate::Error;
+use crate::bits::BitReader;
 use crate::decode_resources::DecodeSession;
 use crate::parse::limits::Admission;
+
+const MAX_TABLE_BYTES: usize = 64 * 1024;
+
+#[allow(clippy::large_enum_variant)]
+pub(in crate::lossy) enum DecodedAc {
+    RunLevel(Tables, RansTables),
+    SplitHuf(huf::HufTables, huf::Dec, huf::WidRows),
+}
+
+impl DecodedAc {
+    fn read(
+        bytes: &[u8],
+        mode: LossyEntropy,
+        bank: Option<&'static crate::seeds::Bank>,
+    ) -> Result<Self, Error> {
+        if bytes.is_empty() || bytes.len() > MAX_TABLE_BYTES {
+            return Err(Error::TooLarge);
+        }
+        let mut bits = BitReader::new(bytes);
+        let model = if mode == LossyEntropy::RunLevel {
+            let tables = Tables::read(&mut bits, mode, bank)?;
+            let rans = RansTables::new(&tables);
+            Self::RunLevel(tables, rans)
+        } else {
+            let ht = huf::HufTables::read(&mut bits, bank)?;
+            let dec = ht.dec();
+            let rows = huf::WidRows::new(&ht);
+            Self::SplitHuf(ht, dec, rows)
+        };
+        let used = bits.bits_read() as usize;
+        if used.div_ceil(8) != bytes.len()
+            || (!used.is_multiple_of(8) && bytes[used / 8] >> (used % 8) != 0)
+        {
+            return Err(Error::Corrupt("catalog model padding or trailing bytes"));
+        }
+        Ok(model)
+    }
+}
 
 #[cfg(feature = "encode")]
 pub(crate) mod convert;
@@ -52,7 +91,7 @@ mod tests;
 /// This is a coefficient component, not a lossy file/pixel decoder. The owning
 /// driver admits its framed input, declared bank and definition lifetime.
 pub struct AcModel {
-    model: local_ans::DecodedModel,
+    model: DecodedAc,
     coder: LossyEntropy,
     _charge: crate::decode_resources::V4Retained,
 }
@@ -68,9 +107,6 @@ impl AcModel {
         session: &DecodeSession<C>,
     ) -> Result<Self, Error> {
         let scope = session.v4_model_scope();
-        if !matches!(coder, LossyEntropy::RunLevel | LossyEntropy::SplitHuf) {
-            return Err(Error::Unsupported("V4 AC entropy coder"));
-        }
         let bank = if bank_id == 0 {
             None
         } else {
@@ -81,7 +117,7 @@ impl AcModel {
         session
             .v4_models()
             .hint(core::mem::size_of::<Self>() + 2 * core::mem::size_of::<usize>())?;
-        let model = local_ans::DecodedModel::read(definition, coder, bank)?;
+        let model = DecodedAc::read(definition, coder, bank)?;
         Ok(Self {
             model,
             coder,
@@ -103,7 +139,6 @@ impl AcModel {
         &self,
         width: u32,
         height: u32,
-        compact: bool,
         entropy: &[u8],
         output: &mut [i32],
         row_stride: usize,
@@ -111,9 +146,6 @@ impl AcModel {
     ) -> Result<(), Error> {
         if width == 0 || height == 0 {
             return Err(Error::Corrupt("V4 AC group geometry"));
-        }
-        if compact && self.coder != LossyEntropy::RunLevel {
-            return Err(Error::Corrupt("compact restart on V4 Huffman unit"));
         }
         let cols = (width as usize).div_ceil(8);
         let rows = (height as usize).div_ceil(8);
@@ -150,7 +182,7 @@ impl AcModel {
         );
         let mut wid = Vec::new();
         let mut huf = super::huf::Scratch::default();
-        self.decode_quantized(&g, compact, entropy, &mut q, &mut eobs, &mut wid, &mut huf)?;
+        self.decode_quantized(&g, entropy, &mut q, &mut eobs, &mut wid, &mut huf)?;
         for y in 0..rows {
             session.adapter_work(1)?;
             output[y * row_stride..y * row_stride + row]
@@ -165,26 +197,24 @@ impl AcModel {
     fn decode_quantized(
         &self,
         g: &Geom,
-        compact: bool,
         entropy: &[u8],
         q: &mut Vec<i32>,
         eobs: &mut Vec<u8>,
         wid: &mut Vec<u8>,
         huf: &mut super::huf::Scratch,
     ) -> Result<(), Error> {
-        let unit = local_ans::Unit {
-            shared: Some(&self.model),
-            inline: None,
-            body: entropy,
-            compact,
-        };
-        let root = AcModelView {
-            tables: &self.model.tables,
-            rans: self.model.rans.as_ref(),
-            huf: self.model.huf.as_ref(),
-        };
-        let (consumed, available) =
-            decode_coefficient_unit(g, 0, &unit, root, Group::ALL, true, q, eobs, wid, huf)?;
+        let (consumed, available) = decode_coefficient_unit(
+            g,
+            0,
+            &self.model,
+            entropy,
+            Group::ALL,
+            true,
+            q,
+            eobs,
+            wid,
+            huf,
+        )?;
         if consumed > available {
             return Err(Error::Corrupt("V4 coefficient lane overrun"));
         }
@@ -197,19 +227,15 @@ impl AcModel {
     fn decode_split_side<'a>(
         &self,
         g: &Geom,
-        compact: bool,
         entropy: &'a [u8],
         eobs: &mut Vec<u8>,
         wid: &mut Vec<u8>,
         huf: &mut super::huf::Scratch,
     ) -> Result<Option<(&'a [u8], &'a [u8])>, Error> {
-        let Some(huf_model) = self.model.huf.as_ref() else {
+        let DecodedAc::SplitHuf(ht, d, rows) = &self.model else {
             return Ok(None);
         };
-        if compact {
-            return Err(Error::Corrupt("compact restart on V4 Huffman unit"));
-        }
-        super::decode_split_side(g, 0, entropy, huf_model, eobs, wid, huf).map(Some)
+        super::decode_split_side(g, 0, entropy, (ht, d, rows), eobs, wid, huf).map(Some)
     }
 }
 
@@ -253,7 +279,6 @@ mod ac_tests {
             .tune_lossy(|t| {
                 t.color = LossyColor::QYbr;
                 t.entropy = coder;
-                t.aq_gamma = 0.0;
                 t.stripe_block_rows = 2;
                 t.compact_streams = compact;
                 t.exact_blocks = Some(0.0);
@@ -340,7 +365,6 @@ mod ac_tests {
                                     model.decode_into(
                                         rect.width(),
                                         rect.height(),
-                                        work.inspection_compact(),
                                         work.inspection_ac_slice()?,
                                         &mut output,
                                         stride,
@@ -360,8 +384,7 @@ mod ac_tests {
                                                     assert_eq!(
                                                         output[dst],
                                                         if k == 0 { 0 } else { expected[src] },
-                                                        "{coder:?} bank={actual_bank} compact={} id={} ({r},{bx},{c},{k})",
-                                                        work.inspection_compact(),
+                                                        "{coder:?} bank={actual_bank} compact={compact} id={} ({r},{bx},{c},{k})",
                                                         work.id(),
                                                     );
                                                 }
@@ -402,14 +425,14 @@ mod ac_tests {
         let mut output = [i32::MIN; NCH * 64];
         assert!(
             model
-                .decode_into(8, 8, false, &[], &mut output, NCH * 64 - 1, &session)
+                .decode_into(8, 8, &[], &mut output, NCH * 64 - 1, &session)
                 .is_err()
         );
         assert!(output.iter().all(|&v| v == i32::MIN));
         let session = DecodeSession::with_cancel(DecodePolicy::default(), || true);
         assert!(
             model
-                .decode_into(8, 8, false, &[], &mut output, NCH * 64, &session)
+                .decode_into(8, 8, &[], &mut output, NCH * 64, &session)
                 .is_err()
         );
     }

@@ -687,9 +687,8 @@
 <a href="#v4-3-1-joint-partition-and-4-4-range-form" data-terms="" class="level-3">3.1 Joint partition and 4×4 range form</a>
 <a href="#v4-uniform-ac-scaling-encoder-guidance" data-terms="" class="level-3">Uniform AC scaling (encoder guidance)</a>
 <a href="#imi-transform-arithmetic" data-terms="" class="level-1">Transform arithmetic</a>
-<a href="#imi-2-8-lossy-quantization-and-matrix-5" data-terms="" class="level-3">2.8 Lossy quantization and Matrix 5</a>
-<a href="#imi-2-8-1-matrix-5-jpegli-s-distance-dependent-tables" data-terms="" class="level-4">2.8.1 Matrix 5: jpegli&#x27;s distance-dependent tables</a>
-<a href="#imi-2-8-2-matrix-6-chroma-capped-distance-dependent-tables-4-4-4-qybr-default" data-terms="" class="level-4">2.8.2 Matrix 6: chroma-capped distance-dependent tables (4:4:4 QYbr default)</a>
+<a href="#imi-2-8-lossy-quantization-and-matrix-1" data-terms="" class="level-3">2.8 Lossy quantization and Matrix 1</a>
+<a href="#imi-2-8-1-matrix-1-chroma-capped-distance-dependent-tables-qybr-default" data-terms="" class="level-4">2.8.1 Matrix 1: chroma-capped distance-dependent tables (QYbr default)</a>
 <a href="#imi-2-9-superblocks-feature-superblocks" data-terms="" class="level-3">2.9 Superblocks (feature superblocks)</a>
 <a href="#imi-2-9-1-units-and-transform-cells" data-terms="" class="level-4">2.9.1 Units and transform cells</a>
 <a href="#imi-2-9-2-the-partition-map" data-terms="" class="level-4">2.9.2 The partition map</a>
@@ -1977,7 +1976,7 @@ payload
 </table></div>
 <p>The table lists public <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunk</a> spellings across the supported versions. Version and container rules determine which chunks may appear together. Archive magic, inner numeric <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> kinds and V4 scoped check suites have separate registries.</p>
 <p><code>iCCP</code>, <code>eXIf</code>, <code>xMPp</code>, <code>mDCv</code>, <code>cLLI</code>, <code>dWHI</code>, <code><a class="term" href="#imi-1-2-gain-map-gmap" title="1.2 Gain map (gMAP)">gMAP</a></code>, <code><a class="term" href="#imi-1-3-frames-and-pages-anim-fram" title="1.3 Frames and pages (aNIM, fRAM)">aNIM</a></code>, <code><a class="term" href="#imi-1-4-file-checksum-csum" title="1.4 File checksum (cSUM)">cSUM</a></code>, <code><a class="term" href="#v4-6-one-index-schema-including-model-definitions" title="6. One index schema, including model definitions">uIDX</a></code> and <code><a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a></code> occur at most once. A reader that disables checksum verification still rejects a repeated <code>cSUM</code> <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunk</a>. V4 rejects historical four-byte <code>cLLI</code> payloads. Any other ancillary tag carries application data (libraries return it as is). Writers place metadata a streaming decoder needs early (<code>iCCP</code>, <code>gMAP</code>, <code>pRVW</code>) before <code>DATA</code>; anything may follow <code>DATA</code>, and a trailing unit index comes last.</p>
-<p>Readers also accept the legacy 4-byte <code>cLLI</code>: two u16 big-endian whole-nit values. They multiply each by 10,000 when returning metadata. Writers emit only the 8-byte form; other lengths are <code>Corrupt</code>. Older implementations that accept only 4 bytes reject the new form. A metadata-only remux may retain an existing legacy <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> unchanged. No pixel values depend on this record; renderers may use it for tone mapping. See <a href="https://github.com/imazen/imi/blob/main/docs/PNG_IMPORT.md">PNG import and HDR metadata</a> for the source-format mapping.</p>
+<p><code>cLLI</code> payloads are always 8 bytes (two u32 big-endian values in 0.0001 cd/m² units); other lengths are <code>Corrupt</code>. No pixel values depend on this <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a>; renderers may use it for tone mapping. See <a href="https://github.com/imazen/imi/blob/main/docs/PNG_IMPORT.md">PNG import and HDR metadata</a> for the source-format mapping.</p>
 <p><code>dWHI</code> is an explicit absolute-luminance anchor: the luminance represented by relative-linear white (1.0), independent of peak content or display luminance. It does not rescale stored samples or redefine an absolute PQ EOTF. Preserve its exact bits, including positive subnormal values. Other lengths, zero (either sign), negative values, infinities and NaNs are <code>Corrupt</code>. Absence means no explicit anchor; it is not equivalent to a stored zero. For authoritative <a class="term" href="#term-cicp" title="Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range.">CICP</a> PQ or HLG without an explicit anchor, the shared pixel adapter reports the 203 cd/m² HDR reference-white convention from <a href="https://www.itu.int/dms_pub/itu-r/opb/rep/R-REP-BT.2408-6-2023-PDF-E.pdf">ITU-R BT.2408 section 2.1</a> (the HLG reference display is 1000 cd/m²), even if an ancillary <code>iCCP</code> <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunk</a> is attached. This is a rendering convention, not a claim of measured mastering luminance. The native metadata retains absence. With authoritative ICC (explicit <code>Cicp::UNSPECIFIED</code> <code>2/2/0/1</code> without <code><a class="term" href="#v4-parametric-cicp" title="Parametric CICP">HEADER_PARAMETRIC_CICP</a></code>) or another transfer, no implicit anchor is reported. An explicit <code>dWHI</code> anchor takes precedence in all cases. This ancillary chunk requires no new coding feature; old readers can retain it opaquely.</p>
 <p><strong>Authoritative <a class="term" href="#term-cicp" title="Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range.">CICP</a> rule.</strong> Header CICP (including omitted <code>F_CICP</code>, which defaults to sRGB <code>1/13/0/1</code> for RGB/Gray) is always authoritative over <code>iCCP</code>. An <code>iCCP</code> <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunk</a> defines the active color space only when header CICP is explicitly <code>2/2/0/1</code> (<code>Cicp::UNSPECIFIED</code>) with no <code><a class="term" href="#v4-parametric-cicp" title="Parametric CICP">HEADER_PARAMETRIC_CICP</a></code> <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> (for example ICC-defined RGB/Gray or CMYK). Encoders writing an ICC-authoritative RGB or Gray image MUST explicitly emit <code>F_CICP = (2, 2, 0, 1)</code> so decoders determine authority in <code>O(1)</code> at header parse without scanning chunks. When CICP is specified, any attached <code>iCCP</code> chunk is strictly ancillary and preserved in metadata without overriding CICP primaries, transfer, range, or HDR diffuse-white defaults. Native <code>Oklab</code>/<code>OklabAlpha</code>, <code>Perceptual</code>/ <code>PerceptualAlpha</code>, and <code>Scalar</code> <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">models</a> retain their native identity and are never overridden by <code>iCCP</code>.</p>
 <p>HDR content is signaled with <a class="term" href="#term-cicp" title="Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range.">CICP</a> (for example 9/16/0/1 for BT.2100 PQ, 9/18/0/1 for HLG) plus optional <code>mDCv</code> / <code>cLLI</code>. Samples are always R, G, B(, A) or Gray(, A); YCbCr is out of scope.</p>
@@ -2094,18 +2093,6 @@ image        rest      the gain map image: a complete nested IMI file (any
 <td>the kind-3 page grammar (1.3)</td>
 </tr>
 <tr>
-<td>7</td>
-<td><code>dequant_presets</code></td>
-<td>the lossy matrix id is 3, 4, 5 or 6</td>
-<td>those matrix ids (2.8)</td>
-</tr>
-<tr>
-<td>8</td>
-<td><code>explicit_tables</code></td>
-<td>the lossy matrix id is 63</td>
-<td>that id and lossy head <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 13</td>
-</tr>
-<tr>
 <td>11</td>
 <td><code>offset_map</code></td>
 <td>a coded channel uses map mode 7</td>
@@ -2122,12 +2109,6 @@ image        rest      the gain map image: a complete nested IMI file (any
 <td><code>bilevel</code></td>
 <td>a lossless payload has bilevel <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripes</a></td>
 <td>lossless head <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 25 and stripe layout bytes 0x81 and 0x82 (2.10)</td>
-</tr>
-<tr>
-<td>14</td>
-<td><code>channel_layouts</code></td>
-<td>the lossy payload has channel layouts</td>
-<td><a href="#v4-3-one-settings-grammar">plane plans</a> and per-plane sampling</td>
 </tr>
 <tr>
 <td>15</td>
@@ -2196,32 +2177,14 @@ image        rest      the gain map image: a complete nested IMI file (any
 <td>Reject as <code>Corrupt</code>.</td>
 </tr>
 <tr>
-<td>27</td>
-<td><code>local_ans_contexts</code></td>
-<td>Reserved. Must be zero.</td>
-<td>Reject as <code>Corrupt</code>.</td>
-</tr>
-<tr>
 <td>28</td>
 <td><code>seed_bank_ids</code></td>
 <td>Reserved. Must be zero.</td>
 <td>Reject as <code>Corrupt</code>.</td>
 </tr>
 <tr>
-<td>29</td>
-<td><code>coding_defaults</code></td>
-<td>Reserved. Must be zero.</td>
-<td>Reject as <code>Corrupt</code>.</td>
-</tr>
-<tr>
 <td>30</td>
 <td><code>model_references</code></td>
-<td>Reserved. Must be zero.</td>
-<td>Reject as <code>Corrupt</code>.</td>
-</tr>
-<tr>
-<td>31</td>
-<td><code>dc_coverage</code></td>
 <td>Reserved. Must be zero.</td>
 <td>Reject as <code>Corrupt</code>.</td>
 </tr>
@@ -2289,10 +2252,10 @@ image        rest      the gain map image: a complete nested IMI file (any
 <p>Feature ids are frozen once shipped; a changed meaning gets a new id. Ids 0-6 fit in one mask byte, 7-13 in two, 14-20 in three; the mask has no length limit (1.0), so ids never run out. <code>samples_32</code> and <code>lossy</code> sit in a mask only for lossy files above quality 100 and for documents with frames or pages.</p>
 </li>
 <li>
-<p>Lossy 0.4: features 7 and 8 are implemented (matrix presets 3, 4, 5, and 6 with matrix 5's normative procedure in 2.8.1 and matrix 6's chroma cap in 2.8.2, plus explicit tables). Feature bits 9 (<code>recon_bias</code>) and 10 (<code>color_transform</code>) and lossy head <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">records</a> 15 and 17 were retired pre-freeze and fail closed with <code>Unsupported</code>. <code>QYbr</code> defaults to matrix 6 with channel multipliers 1.0, 1.4, 1.4; Annex K (matrix 0) stays a valid option and XYB keeps matrix 2.</p>
+<p>Quantization matrices: V4 defines two normative matrices with no extra feature gate: matrix <code>0</code> (XYB default) and matrix <code>1</code> (QYbr default, with jpegli's nonlinear distance law and 7.0 chroma cap, multipliers <code>1.0, 1.4, 1.4</code>). Feature bits 7 (<code>dequant_presets</code>), 8 (<code>explicit_tables</code>), 9 (<code>recon_bias</code>), 10 (<code>color_transform</code>), and 14 (<code>channel_layouts</code>) were retired pre-freeze and fail closed with <code>Unsupported</code>.</p>
 </li>
 <li>
-<p>Feature ids 26–31 are reserved (required zero in V4; <a href="#v4-1-version-boundary-and-unchanged-parts">SPEC_V4 §1</a>). Bits 9 and 10 are retired and bit 18 is unassigned.</p>
+<p>Feature ids 26, 28, and 30 are reserved (required zero in V4; <a href="#v4-1-version-boundary-and-unchanged-parts">SPEC_V4 §1</a>). Bits 7–10, 14, 18, 27, 29, and 31 are retired/unassigned.</p>
 </li>
 </ul>
 <h4 id="imi-0-2-profiles">0.2 Profiles <a class="permalink" aria-label="Link to this section" href="#imi-0-2-profiles">#</a></h4>
@@ -2525,14 +2488,6 @@ record        <span class="syn-op">:=</span> id <span class="syn-type">varint</s
 <td>HEADER_CHECKSUM</td>
 </tr>
 <tr>
-<td>4</td>
-<td>header</td>
-<td><a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a> locator</td>
-<td>ignorable</td>
-<td>none</td>
-<td>HEADER_LOCATOR</td>
-</tr>
-<tr>
 <td>6</td>
 <td>header</td>
 <td>V4 float sample guarantees</td>
@@ -2589,14 +2544,6 @@ record        <span class="syn-op">:=</span> id <span class="syn-type">varint</s
 <td>HEAD_EXACT</td>
 </tr>
 <tr>
-<td>7</td>
-<td>lossy head</td>
-<td><a class="term" href="#term-aq" title="Adaptive quantization changes the AC step size for each block according to a code in the DC image.">AQ</a> block codes</td>
-<td>critical</td>
-<td>lossy</td>
-<td>HEAD_AQ</td>
-</tr>
-<tr>
 <td>9</td>
 <td>lossy head</td>
 <td>keep blocks</td>
@@ -2611,14 +2558,6 @@ record        <span class="syn-op">:=</span> id <span class="syn-type">varint</s
 <td>critical</td>
 <td>samples_32</td>
 <td>HEAD_DC32</td>
-</tr>
-<tr>
-<td>13</td>
-<td>lossy head</td>
-<td>explicit quantization tables</td>
-<td>critical</td>
-<td>explicit_tables</td>
-<td>HEAD_EXPLICIT</td>
 </tr>
 <tr>
 <td>19</td>
@@ -2669,44 +2608,12 @@ record        <span class="syn-op">:=</span> id <span class="syn-type">varint</s
 <td>HEAD_UNIT_ORDINALS</td>
 </tr>
 <tr>
-<td>39</td>
-<td>lossy head</td>
-<td>independent <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> unit ANS <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">models</a></td>
-<td>critical</td>
-<td>local_ans_contexts</td>
-<td>HEAD_LOCAL_ANS</td>
-</tr>
-<tr>
-<td>41</td>
-<td>lossy head</td>
-<td>scoped coding defaults</td>
-<td>critical</td>
-<td>coding_defaults</td>
-<td>HEAD_CODING_DEFAULTS</td>
-</tr>
-<tr>
 <td>43</td>
 <td>lossy head</td>
 <td>typed independent <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> and <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> references</td>
 <td>critical</td>
 <td>model_references</td>
 <td>HEAD_MODEL_REFERENCES</td>
-</tr>
-<tr>
-<td>45</td>
-<td>lossy head</td>
-<td>consecutive <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> coverage</td>
-<td>critical</td>
-<td>dc_coverage</td>
-<td>HEAD_DC_COVERAGE</td>
-</tr>
-<tr>
-<td>27</td>
-<td>lossy head</td>
-<td>channel layouts</td>
-<td>critical</td>
-<td>channel_layouts</td>
-<td>HEAD_LAYOUTS</td>
 </tr>
 <tr>
 <td>111</td>
@@ -2900,7 +2807,7 @@ record        <span class="syn-op">:=</span> id <span class="syn-type">varint</s
 </tr>
 <tr>
 <td><code>fixed-8x8-photo</code></td>
-<td>RGB8 <a class="term" href="#term-dct" title="A discrete cosine transform expresses a block of samples as DC and AC coefficients.">DCT</a> with exact biased-U16 three-component <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> (constant components can omit a <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a>), control 0, and ordinary 8×8 plans and partition zero after resolving settings. <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> scale may come from the <a class="term" href="#term-quantizer" title="Sets the step size used to turn a transform coefficient into an integer code.">quantizer</a>, inherited settings or a per-parent override. Both AC coders are available.</td>
+<td>RGB8 <a class="term" href="#term-dct" title="A discrete cosine transform expresses a block of samples as DC and AC coefficients.">DCT</a> with exact biased-U16 three-component <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> (constant components can omit a <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a>), control 0, and ordinary 8×8 plans and partition zero after resolving settings. Both <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> coders are available.</td>
 </tr>
 <tr>
 <td><code>exact-numeric</code></td>
@@ -3002,23 +2909,21 @@ record        <span class="syn-op">:=</span> id <span class="syn-type">varint</s
 </figure><p>Critical <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> <strong>63</strong> is a typed <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> definition, with the same payload wherever it appears in <a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a>. Definitions may occur before the first unit or between units. There is no separate catalog encoding, first-use selector, local-ANS sentinel or reference to a defining record ordinal.</p>
 <pre><code>plane_role       <span class="syn-type">uvarint</span>   <span class="syn-number">0</span> DC, <span class="syn-number">1</span> AC, <span class="syn-number">2</span> alpha, <span class="syn-number">3</span> exact
 model_id         <span class="syn-type">uvarint</span>   <span class="syn-number">0</span> is this plane&#x27;s root
-lifetime         <span class="syn-type">uvarint</span>   <span class="syn-number">0</span> payload, <span class="syn-number">1</span> next unit
-target_unit      <span class="syn-type">uvarint</span>   only <span class="syn-keyword">for</span> lifetime <span class="syn-number">1</span>
 bank_id          <span class="syn-type">uvarint</span>   <span class="syn-number">0</span> explicit; otherwise a declared immutable bank
 definition_len   <span class="syn-type">uvarint</span>
 definition       exactly definition_len <span class="syn-type">bytes</span>
 </code></pre>
-<p>Each active <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> has exactly one root, lifetime 0, before the first main unit. Subsequent <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> IDs strictly increase <strong>within that plane</strong>, with gaps allowed. Root 0 cannot be redefined. One high-water ID per plane detects reuse without a bitmap indexed by ID magnitude. Definitions are immutable. Numeric models use ANS; <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> uses the setup's coder. Role, coder and seed scope are inferred from the plane, not redundantly repeated at each use.</p>
+<p>Each active <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> has exactly one root (<code>model_id = 0</code>) before the first main unit. Subsequent <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> IDs strictly increase <strong>within that plane</strong>, with gaps allowed. Root 0 cannot be redefined. One high-water ID per plane detects reuse without a bitmap indexed by ID magnitude. Definitions are immutable and payload-lifetime: they may be reused by any later unit of the same plane within this <a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a> payload. Numeric models use ANS; <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> uses the setup's coder. Role, coder and seed scope are inferred from the plane, not redundantly repeated at each use.</p>
 <p>An <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> definition is the existing coefficient-table <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a>. A numeric definition contains <code>present</code>, <a class="term" href="#term-channel-map" title="The rule that translates a channel’s stored samples into coded values and back.">channel maps</a>, <code>models_len, <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">models</a></code>, and the optional head <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> list in <a href="#imi-2-data-chunk">DATA order</a>, with <strong><a class="term" href="#term-lane" title="One of the parallel streams within a stripe.">lanes</a>, stripe_rows and group_cols removed</strong>. <code>present</code> allows only palette bit 0 and head-record bit 1. Numeric maps, predictions, table encodings and the existing nested-plane restrictions are unchanged. Geometry, numeric precision and lane count come from setup. Each model may have its own maps. No definition contains other model IDs.</p>
 <p>For a bank-backed definition, its <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> supplies the existing seed role (<a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a>, <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> or alpha); exact has no bank-backed form in this version. Bank meaning never depends on decoder software version. Unknown bank/coder is Unsupported; wrong role, malformed body, geometry fields or trailing bytes are Corrupt.</p>
-<p>Every unit names exactly one <code>model_id</code>, including zero for the root. Only definitions physically preceding that unit can be used. A lifetime-1 definition must target and be used by the immediately following main unit of the same role; the next main <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> must have that role and target ID. It expires after that unit, even if its ID is retained in an index. A later reference is Corrupt. Payload-lifetime definitions may be reused throughout this <a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a> payload.</p>
-<pre><code>definition (AC, <span class="syn-number">0</span>, payload)       root
-definition (AC, <span class="syn-number">17</span>, payload)     once, before use
-AC unit <span class="syn-number">0</span>: model_id<span class="syn-op">=</span><span class="syn-number">17</span>           fresh entropy states
-AC unit <span class="syn-number">1</span>: model_id<span class="syn-op">=</span><span class="syn-number">0</span>            fresh entropy states
-AC unit <span class="syn-number">2</span>: model_id<span class="syn-op">=</span><span class="syn-number">17</span>           same immutable tables, fresh states
+<p>Every unit names exactly one <code>model_id</code>, including zero for the root. Only definitions physically preceding that unit can be used.</p>
+<pre><code>definition (AC, <span class="syn-number">0</span>)                root
+definition (AC, <span class="syn-number">17</span>)               once, before use
+AC unit <span class="syn-number">0</span>: model_id<span class="syn-op">=</span><span class="syn-number">17</span>            fresh entropy states
+AC unit <span class="syn-number">1</span>: model_id<span class="syn-op">=</span><span class="syn-number">0</span>             fresh entropy states
+AC unit <span class="syn-number">2</span>: model_id<span class="syn-op">=</span><span class="syn-number">17</span>            same immutable tables, fresh states
 </code></pre>
-<p>There are no forward references, chains, cross-payload references, predictor-row inheritance or carried entropy states. An ANS <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> unit carries restart 0 full or 1 compact after its <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> ID. Numeric units use the existing full restart; Huffman has no restart field. No redundant numeric restart selector is stored.</p>
+<p>There are no forward references, chains, cross-payload references, predictor-row inheritance or carried entropy states. A RunLevel <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> unit's entropy bytes always begin with the one-byte compact-restart tag (<code>0</code> raw u32 states, <code>1</code> implicit <code>RANS_L</code>, <code>2</code> shared common u32 state); SplitHuf and numeric units carry no separate restart selector.</p>
 <h3 id="v4-5-one-authority-for-dc-geometry-and-unit-identity">5. One authority for DC geometry and unit identity <a class="permalink" aria-label="Link to this section" href="#v4-5-one-authority-for-dc-geometry-and-unit-identity">#</a></h3>
 <figure class="wire-box b-file wire-layout" aria-label="Unit identity and geometry">
 <figcaption class="wire-label">Unit identity and geometry</figcaption>
@@ -3027,16 +2932,8 @@ AC unit <span class="syn-number">2</span>: model_id<span class="syn-op">=</span>
 <div class="wire-field b-feat"><span class="f-label">Object identity</span><span class="f-size">select grid position</span></div>
 <div class="wire-field b-data"><span class="f-label"><a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> and component <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">groups</a></span><span class="f-size">validate role + extent</span></div>
 </div>
-</figure><p><code>coverage</code> begins with a form:</p>
-<ul>
-<li>0: one positive uniform span length, counted in <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripes</a>. Repeat within each <a class="term" href="#term-spatial-tile" title="A rectangle whose groups sit together on disk. One range read can supply several workers.">spatial tile</a>'s stripe range, clipping its final span. Apply it to every column <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a>. No uniform span crosses a spatial tile-row boundary.</li>
-<li>1: list count 1 or NG, then each list's span count and positive coverage counts. Each list sums exactly to the actual <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> count.</li>
-</ul>
-<p>There is no nested <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> height to reconcile with this declaration. Derive the maximum DC rectangle from the admitted counts. Numeric tables cannot change geometry. Counts must fit the <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> geometry and enclosing bytes before allocation.</p>
-<pre><code>AC stripe:    <span class="syn-number">0</span>    <span class="syn-number">1</span>    <span class="syn-number">2</span>    <span class="syn-number">3</span>    <span class="syn-number">4</span>    <span class="syn-number">5</span>
-DC coverage: [<span class="syn-number">1</span>]  [------ <span class="syn-number">3</span> ------]  [-- <span class="syn-number">2</span> --]
-DC start:     D0   D1                 D2
-</code></pre>
+</figure><p>Setup carries <code>dc_span</code>, a single positive uniform span length counted in <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripes</a>. Repeat it within each <a class="term" href="#term-spatial-tile" title="A rectangle whose groups sit together on disk. One range read can supply several workers.">spatial tile</a>'s stripe range, clipping its final span, and apply it to every column <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a>. No span crosses a spatial tile-row boundary.</p>
+<p>There is no nested <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> height to reconcile with this declaration. Derive the maximum DC rectangle from <code>dc_span</code>. Numeric tables cannot change geometry. Counts must fit the <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> geometry and enclosing bytes before allocation.</p>
 <p>Within each <a class="term" href="#term-spatial-tile" title="A rectangle whose groups sit together on disk. One range read can supply several workers.">spatial tile</a> traverse its <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripes</a>, then its column <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">groups</a>. Emit <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> when its span starts, then alpha when present, AC, then each exact stripe whose first block belongs to that AC group. <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">Model</a> definitions may precede any main unit. Existing main <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> kinds retain their roles: 51 DC, 53 alpha, 55 AC and 57 exact. Standalone numeric/Quick uses kind 59. Each main body starts with its <strong>plane-local unit ID</strong>:</p>
 <ul>
 <li><a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> and alpha: <code><a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> * NG + <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a></code>.</li>
@@ -3044,7 +2941,7 @@ DC start:     D0   D1                 D2
 <li>Exact: packed-stripe ordinal within the current <a class="term" href="#term-spatial-tile" title="A rectangle whose groups sit together on disk. One range read can supply several workers.">spatial tile</a>; its index identity also includes the spatial tile ID.</li>
 </ul>
 <p>Walking decoders check this identity against geometry. Indexed decoders check it when fetching the unit. There is no optional ordinal capability or global main-record ordinal affected by inserted <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> definitions.</p>
-<p>An <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> body is <code>unit_id, settings_len, settings, model_id</code>, then ANS restart when applicable and the existing entropy bytes. Numeric <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a>/alpha bodies are <code>unit_id, model_id, existing numeric entropy bytes</code>. Exact has the same prefix before its existing packed-stripe body. Counts and packing follow setup.</p>
+<p>An <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> body is <code>unit_id, settings_len, settings, model_id, entropy_bytes</code>. Numeric <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a>/alpha bodies are <code>unit_id, model_id, existing numeric entropy bytes</code>. Exact has the same prefix before its existing packed-stripe body. Counts and packing follow setup.</p>
 <h4 id="v4-5-1-spatial-tiles-and-physical-order">5.1 Spatial tiles and physical order <a class="permalink" aria-label="Link to this section" href="#v4-5-1-spatial-tiles-and-physical-order">#</a></h4>
 <figure class="wire-box b-file wire-layout" aria-label="Spatial tile · one stored range">
 <figcaption class="wire-label"><a class="term" href="#term-spatial-tile" title="A rectangle whose groups sit together on disk. One range read can supply several workers.">Spatial tile</a> · one stored range</figcaption>
@@ -3108,9 +3005,8 @@ DC start:     D0   D1                 D2
 <p>A payload has at most one directory. None forbids a directory <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunk</a>; tail requires one at the actual file end with the locator described below; front forbids a trailing directory. Readers never combine competing indexes. Front placement preserves sparse access for embedded/DATA-only <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a> and containers whose footer occupies the end. Numeric nested-plane definitions carry no placement/index of their own.</p>
 <p>For every open <a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a> <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunk</a>, the end marker of the last geometry-declared tile ends DATA. A forward reader can therefore return to outer chunk framing without reading ahead for another object. No objects may follow that marker inside open DATA. A present directory must end at that same marker. Bounded DATA uses its checked declared/indexed extent, including any permitted ignorable objects after its last tile. Completing the last <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> does not finalize its tile or the image: trailing integrity and metadata still apply.</p>
 <p>The index has <code>entry_count</code>, then entries in increasing physical offset order:</p>
-<pre><code>kind             <span class="syn-type">uvarint</span>   <span class="syn-number">0</span> main unit, <span class="syn-number">1</span> payload-lifetime model,
-                          <span class="syn-number">2</span> tile begin, <span class="syn-number">3</span> tile end, <span class="syn-number">4</span> ignorable object,
-                          <span class="syn-number">5</span> next-main model
+<pre><code>kind             <span class="syn-type">uvarint</span>   <span class="syn-number">0</span> main unit, <span class="syn-number">1</span> model definition,
+                          <span class="syn-number">2</span> tile begin, <span class="syn-number">3</span> tile end, <span class="syn-number">4</span> ignorable object
 plane_role       <span class="syn-type">uvarint</span>   <span class="syn-number">0</span>..<span class="syn-number">3</span>; zero <span class="syn-keyword">for</span> tile/ignorable objects
 id               <span class="syn-type">uvarint</span>   unit/model/tile ID; zero-based global ordinal
                           among ignorable objects
@@ -3118,10 +3014,8 @@ record_len       <span class="syn-type">uvarint</span>   complete framed length,
 </code></pre>
 <p>Both placements append <code>objects_len:u64</code> after entries. It counts only the framed object stream, excluding setup and placement/reservation. The trailing <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunk</a> then appends the existing <code>chunk_len:u64</code> and <code>uIDX</code> end-locator tag; front index_body has no locator or padding. The actual <a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a> extent must independently agree with its setup/placement plus this object extent. Offsets are prefix sums from the first object after setup/placement/reservation. Entries cover every object exactly once, including tile markers and ignorable objects; there are no unaccounted byte gaps. Count, extent, overlap, duplicate keys and expected geometry are checked before use. A fetched <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a>'s kind, role, ID and length must agree with its entry. The existing DATA extent/chunk-locator validation remains required: a matching tail tag alone is not proof of an index. Begin/end entries determine each contiguous tile extent. Unit keys include their tile ID; <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> keys remain <code>(model, plane_role, model_id)</code>. Exact <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> IDs are local to their tile.</p>
 <p>The directory is authoritative for indexed boundaries and identity. A forward reader can walk framed objects before the tail arrives, but must reconcile its complete observed entry stream before validated file completion. Caller-owned scratch is allowed; no count-sized in-memory observation vector is required.</p>
-<p><a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">Model</a> entry kinds 1 and 5 share the same <code>(plane_role, model_id)</code> namespace; changing lifetime never permits ID reuse. Their codes each occupy one byte, so the distinction adds no field or byte to an entry. Kind 5 binds to the immediately following main entry, across intervening definitions, ignorable objects and tile markers. Only one such binding may be pending globally; the following main must have the definition's role. Its encoded model selector must choose that model. A fetched definition's lifetime and target ID must match its directory kind and derived next-main identity. Root 0 always uses payload lifetime and precedes every main. A definition must have a later main before image completion.</p>
-<p>This metadata lets a sparse reader locate and enforce a next-main binding without reading unrelated definition headers or prior unit prefixes/entropy. It does not prove unfetched definition bodies agree with the directory; full physical reconciliation retains that separate obligation. Unreleased V4 prototypes that labelled transient definitions as kind 1 must be regenerated.</p>
 <p>An indexed query validates the complete directory structure, identity and tile schedule, then the prefixes/integrity of fetched objects and their dependencies. This is <strong>fetched-object validation</strong>, not validation of unread bodies. Prefix sums alone do not establish that unread physical prefixes match the directory. Full structural validation additionally reconciles every physical prefix; full pixel validation decodes all required entropy. APIs expose that scope.</p>
-<p>An <a class="term" href="#term-roi" title="Region of interest. A crop reader needs only the groups covering that region and their dependencies.">ROI</a> can locate <code>(<a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a>, <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a>, 17)</code> directly. It reads the definition <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a>, not an earlier AC unit prefix or entropy. It also verifies the definition precedes the dependent unit and checks transient target/lifetime rules. Checksum coverage can require additional encoded bytes; that does not make the earlier entropy a decode dependency.</p>
+<p>An <a class="term" href="#term-roi" title="Region of interest. A crop reader needs only the groups covering that region and their dependencies.">ROI</a> can locate <code>(<a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a>, <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a>, 17)</code> directly. It reads the definition <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a>, not an earlier AC unit prefix or entropy. It also verifies the definition precedes the dependent unit. Checksum coverage can require additional encoded bytes; that does not make the earlier entropy a decode dependency.</p>
 <p>Numeric-only lossless <a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a> uses the <a href="#imi-2-data-chunk">shared head and stripe arithmetic</a>. Its main <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">records</a> use role 0 and stripe-major plane-local unit IDs; its V4 index uses this same schema and common placement. Legacy head records 10, 12 and 37 are invalid; no index control is hidden inside the numeric <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> head. A standalone lossless main body is <code>unit_id</code> followed by the existing <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> bytes; its head supplies the fixed root model. This proposal does not introduce standalone lossless local model switching or change Quick's algorithms.</p>
 <p>See <a href="#v4-group-and-tile-checks">group and tile checks</a> for the integrity suffixes. For a forward writer, see <a href="#imi-writing-an-image-index">directory placement</a>.</p>
 <h3 id="v4-7-decoder-structure-and-resource-contract">7. Decoder structure and resource contract <a class="permalink" aria-label="Link to this section" href="#v4-7-decoder-structure-and-resource-contract">#</a></h3>
@@ -3133,12 +3027,11 @@ record_len       <span class="syn-type">uvarint</span>   complete framed length,
 <div class="wire-field b-data"><span class="f-label">Decode / publish</span><span class="f-size">verify required checks</span></div>
 </div>
 </figure><p>Each version parser produces the same checked descriptions: image setup, numeric interpretations, immutable <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> handles, and <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> work. Before a group's entropy loop, resolve its rectangle, partition/<a class="term" href="#term-plane-plan" title="The transform or sampling layout selected for one color plane of an 8 × 8 parent block.">plane plans</a>, <a class="term" href="#term-quantizer" title="Sets the step size used to turn a transform coefficient into an integer code.">quantizer</a> codes and model handles once. Whole-image, row/feed and <a class="term" href="#term-roi" title="Region of interest. A crop reader needs only the groups covering that region and their dependencies.">ROI</a> drivers use that description. A live reader does this as each group arrives, not by constructing an image-wide decoded plan or waiting for the tail index.</p>
-<p>Admit serialized bytes, counts, decoded <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> tables, retained definitions, current work and output before allocation. A payload-lifetime definition may be kept compressed and expanded lazily within the same cumulative budget. Expiring a transient permits reclamation; it never permits ID reuse. Sparse IDs are map keys. Model sharing never authorizes unbounded retained memory.</p>
+<p>Admit serialized bytes, counts, decoded <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> tables, retained definitions, current work and output before allocation. A model definition may be kept compressed and expanded lazily within the same cumulative budget. Sparse IDs are map keys. Model sharing never authorizes unbounded retained memory.</p>
 <h4 id="v4-decoder-checkpoints">Decoder checkpoints <a class="permalink" aria-label="Link to this section" href="#v4-decoder-checkpoints">#</a></h4>
 <ul>
 <li>Verify that each indexed definition starts at an actual <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> boundary. For a complete structural check, walk all headers and lengths or prove equivalent coverage. A crop alone cannot establish that unread bytes match.</li>
-<li>Only one transient definition may be pending across all <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a>.</li>
-<li>Resolve structural declarations first. Decode <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> before resolving adaptive quantization, exact blocks and keep controls. Check their interactions with the partition and <a class="term" href="#term-plane-plan" title="The transform or sampling layout selected for one color plane of an 8 × 8 parent block.">plane plans</a> before decoding <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a>.</li>
+<li>Resolve structural declarations first. Decode <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> before resolving exact blocks and keep controls. Check their interactions with the partition and <a class="term" href="#term-plane-plan" title="The transform or sampling layout selected for one color plane of an 8 × 8 parent block.">plane plans</a> before decoding <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a>.</li>
 </ul>
 </article><article data-source="docs/spec/streaming.md"><h2 id="imi-writing-an-image-index">Writing an image index <a class="permalink" aria-label="Link to this section" href="#imi-writing-an-image-index">#</a></h2>
 <p><a href="#guide-reading-imi-images-and-archives">Format guide</a></p>
@@ -3196,7 +3089,7 @@ record_len       <span class="syn-type">uvarint</span>   complete framed length,
 </tr>
 <tr>
 <td><code>coding_byte</code></td>
-<td>Any otherwise valid coding except 2 (QYbr).</td>
+<td>Any valid coding (0 lossless, 1 XYB lossy, 2 QYbr lossy).</td>
 </tr>
 <tr>
 <td><code>F_ALPHA</code></td>
@@ -5197,7 +5090,7 @@ temp_span8_delta_body <span class="syn-op">:=</span> row_flags[ceil(h / <span cl
 </tr>
 <tr>
 <td><code>ac_coder</code></td>
-<td>0 run-level ANS or 3 split-Huffman. Other values are Unsupported.</td>
+<td>0 run-level ANS or 1 split-Huffman. Other values are Unsupported.</td>
 </tr>
 <tr>
 <td><code>quantizer_len, <a class="term" href="#term-quantizer" title="Sets the step size used to turn a transform coefficient into an integer code.">quantizer</a></code></td>
@@ -5205,7 +5098,7 @@ temp_span8_delta_body <span class="syn-op">:=</span> row_flags[ceil(h / <span cl
 </tr>
 <tr>
 <td><code>block_control</code></td>
-<td>0 ordinary, 1 <a class="term" href="#term-aq" title="Adaptive quantization changes the AC step size for each block according to a code in the DC image.">AQ</a>, 2 exact (8-bit RGB/RGBA), 3 keep (all lossy channel layouts), 4 AQ+keep (all lossy channel layouts); other values Unsupported.</td>
+<td>0 ordinary, 1 exact (8-bit RGB/RGBA), 2 keep (all lossy channel layouts); other values Unsupported. Both 1 and 2 use a 4th <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> control channel with unified polarity <code>0 = coded, 1 = bypass</code> (<code>Corrupt</code> otherwise).</td>
 </tr>
 <tr>
 <td><code>dc_storage</code></td>
@@ -5213,11 +5106,11 @@ temp_span8_delta_body <span class="syn-op">:=</span> row_flags[ceil(h / <span cl
 </tr>
 <tr>
 <td><code>settings_len, settings</code></td>
-<td>Image delta and reusable settings sets, <a class="term" href="#v4-3-one-settings-grammar" title="3. One settings grammar">section 3</a>.</td>
+<td>Image delta, <a class="term" href="#v4-3-one-settings-grammar" title="3. One settings grammar">section 3</a>.</td>
 </tr>
 <tr>
-<td><code>coverage_len, coverage</code></td>
-<td>Complete <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> coverage declaration, <a class="term" href="#v4-5-one-authority-for-dc-geometry-and-unit-identity" title="5. One authority for DC geometry and unit identity">section 5</a>.</td>
+<td><code>dc_span</code></td>
+<td>Positive uniform <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> <a class="term" href="#term-stripe" title="A band of sample rows coded together. A stripe splits work into lanes.">stripe</a> span in <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> stripes, <a class="term" href="#v4-5-one-authority-for-dc-geometry-and-unit-identity" title="5. One authority for DC geometry and unit identity">section 5</a>.</td>
 </tr>
 <tr>
 <td><code>bank_count, bank_ids</code></td>
@@ -5228,17 +5121,13 @@ temp_span8_delta_body <span class="syn-op">:=</span> row_flags[ceil(h / <span cl
 <td>Descriptors below, in role order.</td>
 </tr>
 <tr>
-<td><code>records_len, <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">records</a></code></td>
-<td>Sorted extension records. Use only the meanings defined for this setup.</td>
-</tr>
-<tr>
 <td><code><a class="term" href="#v4-6-2-counted-scoped-checks" title="6.2 Counted scoped checks">scoped_checks</a></code></td>
 <td>Optional final counted integrity suffix, section 6.2.</td>
 </tr>
 </tbody>
 </table></div>
 <p>The outer setup length is a <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">uvarint</a> byte count. Every inner length must fit inside it; bytes after the optional integrity suffix are Corrupt. Unknown required fields/versions are Unsupported, not guessed from remaining bytes. Unknown declared banks are Unsupported before any pixels. A later definition may only name bank 0 or a bank in this declaration; bank 0 means explicitly serialized unseeded tables.</p>
-<p><code><a class="term" href="#term-quantizer" title="Sets the step size used to turn a transform coefficient into an integer code.">quantizer</a></code> contains <code>present</code>, <code>quant_scale:f32</code>, then present fields in bit order: bit 0 matrix:<a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">uvarint</a>, bit 1 three nonzero <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> multipliers:uvarint, bit 2 floor:f32, bit 3 three color scales:f32, bit 4 three channel multipliers:f32. Bit 5 carries explicit <code>QYbr</code> parameters (<code>g1, g2, k0, k2, alpha</code>: five little-endian <code>f32</code>, 20 bytes) and is valid only for <code>coding == 2</code> (<code>QYbr</code>); when bit 5 is clear on <code>QYbr</code>, the default sRGB/BT.709 parameter set applies. Defaults, bounds, matrix code points and operation order follow <a href="#imi-2-8-lossy-quantization-and-matrix-5">the quantization rules</a> and <a href="https://github.com/imazen/imi/blob/main/docs/LOSSY.md">LOSSY.md</a>. DC multipliers remain 1..255. Higher presence bits (bit 6 and up) are Unsupported. Extension <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 13 retains explicit tables; records 15 (<code>recon_bias</code>) and 17 (<code>color_transform</code>) are retired pre-freeze and fail closed with <code>Unsupported</code>. There is no packed seed field, global restart field or AC-table <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> in this setup.</p>
+<p><code><a class="term" href="#term-quantizer" title="Sets the step size used to turn a transform coefficient into an integer code.">quantizer</a></code> contains <code>present</code>, <code>quant_scale:f32</code>, then present fields in bit order: bit 0 matrix:<a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">uvarint</a> (<code>0</code> XYB default or <code>1</code> QYbr default; <code>&gt;= 2</code> Unsupported), bit 1 three nonzero <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> multipliers: 3 raw <code>u8</code> bytes (<code>1..=255</code>), bit 2 floor:f32, bit 3 three channel multipliers:f32. Bit 4 (<code>1 &lt;&lt; 4</code>) carries explicit <code>QYbr</code> parameters (<code>g1, g2, k0, k2, alpha</code>: five little-endian <code>f32</code>, 20 bytes) and is valid only for <code>coding == 2</code> (<code>QYbr</code>); when bit 4 is clear on <code>QYbr</code>, the default sRGB/BT.709 parameter set applies. Defaults, bounds, matrix code points and operation order follow <a href="#imi-2-8-lossy-quantization-and-matrix-1">the quantization rules</a> and <a href="https://github.com/imazen/imi/blob/main/docs/LOSSY.md">LOSSY.md</a>. Higher presence bits (bit 5 and up) are Unsupported. Color scales are always derived from the color space and sample type. There is no setup extension-record <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a>, packed seed field, global restart field or AC-table blob in this setup.</p>
 <h5 id="v4-unified-lossy-color-space-matrix">Unified Lossy Color Space Matrix <a class="permalink" aria-label="Link to this section" href="#v4-unified-lossy-color-space-matrix">#</a></h5>
 <p>Both lossy color spaces share the same <a class="term" href="#term-dct" title="A discrete cosine transform expresses a block of samples as DC and AC coefficients.">DCT</a>, quantization, <a class="term" href="#term-superblock" title="A larger transform made by merging adjacent 8 × 8 parent blocks.">superblock</a>, small-transform, entropy, and alpha pipeline; they differ only in the header <code>coding</code> byte, default <a class="term" href="#term-quantizer" title="Sets the step size used to turn a transform coefficient into an integer code.">quantizer</a> parameters, and the color-to-sample stage:</p>
 <div class="table-wrap"><table>
@@ -5267,8 +5156,8 @@ temp_span8_delta_body <span class="syn-op">:=</span> row_flags[ceil(h / <span cl
 </tr>
 <tr>
 <td>Default wire matrix (bit 0 clear)</td>
-<td><code>2</code> (jpegli XYB)</td>
-<td><code>6</code> (chroma-capped jpegli distance law)</td>
+<td><code>0</code> (jpegli XYB)</td>
+<td><code>1</code> (chroma-capped jpegli distance law)</td>
 </tr>
 <tr>
 <td>Default <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> step codes (<code>dc / 64</code>)</td>
@@ -5277,16 +5166,16 @@ temp_span8_delta_body <span class="syn-op">:=</span> row_flags[ceil(h / <span cl
 </tr>
 <tr>
 <td>Default channel multipliers</td>
-<td><code>[1.0, 1.0, 1.4]</code> (<code>[1, 1, 1]</code> on matrix <code>1</code>)</td>
+<td><code>[1.0, 1.0, 1.4]</code></td>
 <td><code>[1.0, 1.4, 1.4]</code></td>
 </tr>
 <tr>
-<td>Default color scales (U8 / U16)</td>
+<td>Fixed color scales (U8 / U16)</td>
 <td><code>[300, 2400, 300]</code> / same</td>
 <td><code>[1, 0.5389094, 0.5]</code> / <code>÷ 257</code></td>
 </tr>
 <tr>
-<td><a class="term" href="#term-quantizer" title="Sets the step size used to turn a transform coefficient into an integer code.">Quantizer</a> bit 5 (<code>1 &lt;&lt; 5</code>)</td>
+<td><a class="term" href="#term-quantizer" title="Sets the step size used to turn a transform coefficient into an integer code.">Quantizer</a> bit 4 (<code>1 &lt;&lt; 4</code>)</td>
 <td>Reserved (must be 0)</td>
 <td>Explicit 20 B <code>QYbrParams</code> (omitted when <code>SRGB</code>)</td>
 </tr>
@@ -5353,7 +5242,7 @@ code <span class="syn-op">=</span> p03 + (p46 * a)
 <li>For U32 with channel maximum <code>max_c</code>, widen <code>code</code> to binary64, compute <code>u = clamp(f64(code) / 65535.0, 0.0, 1.0)</code>, multiply by <code>f64(max_c)</code>, and round once half-to-even (<code>unit_to_u32</code>). The normative source file is <code>imij/src/lossy/xyb_power.rs</code> in the <a href="#imi-conformance-artifacts">normative bundle</a>.</li>
 </ul>
 <h5 id="v4-qybr-quadratic-constant-luminance-opponent-color-coding-2"><code>QYbr</code> quadratic constant-luminance opponent color (<code>coding == 2</code>) <a class="permalink" aria-label="Link to this section" href="#v4-qybr-quadratic-constant-luminance-opponent-color-coding-2">#</a></h5>
-<p><code>coding == 2</code> selects <code>QYbr</code>, valid for unsigned integer samples (U8, U16, or U32) across any <a class="term" href="#term-cicp" title="Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range.">CICP</a> primaries, transfer characteristics, and <code>ParametricCicp</code> declarations; float samples (<code>F16</code>, <code>F32</code>) and <code><a class="term" href="#v4-planar-images" title="Planar images">HEADER_PLANAR</a></code> are Corrupt.</p>
+<p><code>coding == 2</code> selects <code>QYbr</code>, valid for unsigned integer samples (U8, U16, or U32) across any <a class="term" href="#term-cicp" title="Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range.">CICP</a> primaries, transfer characteristics, and <code>ParametricCicp</code> declarations, including planar <code><a class="term" href="#v4-planar-images" title="Planar images">HEADER_PLANAR</a></code> images; float samples (<code>F16</code>, <code>F32</code>) are Corrupt.</p>
 <p>Defaults when their <a class="term" href="#term-quantizer" title="Sets the step size used to turn a transform coefficient into an integer code.">quantizer</a> presence bits are clear:</p>
 <div class="table-wrap"><table>
 <thead>
@@ -5365,7 +5254,7 @@ code <span class="syn-op">=</span> p03 + (p46 * a)
 <tbody>
 <tr>
 <td>Base matrix (bit 0)</td>
-<td>Matrix 6 (requires feature <code>dequant_presets</code>)</td>
+<td>Matrix 1 (core, no extra feature bit)</td>
 </tr>
 <tr>
 <td><a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> step multipliers (bit 1)</td>
@@ -5376,20 +5265,17 @@ code <span class="syn-op">=</span> p03 + (p46 * a)
 <td><code>1.0</code></td>
 </tr>
 <tr>
-<td>Color scales (bit 3)</td>
-<td>U8 / U32: <code>[1.0, 0.5389094, 0.5]</code>; U16: <code>[1.0 / 257.0, 0.5389094 / 257.0, 0.5 / 257.0]</code></td>
-</tr>
-<tr>
-<td>Channel multipliers (bit 4)</td>
+<td>Channel multipliers (bit 3)</td>
 <td><code>[1.0, 1.4, 1.4]</code></td>
 </tr>
 <tr>
-<td><code>QYbrParams</code> (bit 5)</td>
+<td><code>QYbrParams</code> (bit 4)</td>
 <td><code>SRGB</code>: <code>g1 = 0.22914636</code>, <code>g2 = 0.07781849</code>, <code>k0 = 0.447567</code>, <code>k2 = 0.265320</code>, <code>alpha = 0.9</code></td>
 </tr>
 </tbody>
 </table></div>
-<p>When <a class="term" href="#term-quantizer" title="Sets the step size used to turn a transform coefficient into an integer code.">quantizer</a> bit 5 is set on <code>QYbr</code>, read five little-endian binary32 floats <code>(g1, g2, k0, k2, alpha)</code> in order. Reject non-finite values or values outside <code>g1, g2 in [0, 1]</code>, <code>k0, k2 in [0, 4]</code>, <code>alpha in [0, 2]</code> as Corrupt. Setting bit 5 on any coding other than <code>QYbr</code> is Corrupt. Encoders derive <code>(g1, g2)</code> from the declared primaries (including <code>ParametricCicp</code> custom primaries) and <code>(k0, k2, alpha)</code> analytically via 27-point RGB-cube least squares for custom <code>ParametricCicp</code> gamma or <code>tc = 5</code> (Gamma 2.8) when not using a preset.</p>
+<p>Color scales are fixed by sample type: U8 / U32 use <code>[1.0, 0.5389094, 0.5]</code>; U16 uses <code>[1.0 / 257.0, 0.5389094 / 257.0, 0.5 / 257.0]</code>.</p>
+<p>When <a class="term" href="#term-quantizer" title="Sets the step size used to turn a transform coefficient into an integer code.">quantizer</a> bit 4 is set on <code>QYbr</code>, read five little-endian binary32 floats <code>(g1, g2, k0, k2, alpha)</code> in order. Reject non-finite values or values outside <code>g1, g2 in [0, 1]</code>, <code>k0, k2 in [0, 4]</code>, <code>alpha in [0, 2]</code> as Corrupt. Setting bit 4 on any coding other than <code>QYbr</code> is Corrupt. Encoders derive <code>(g1, g2)</code> from the declared primaries (including <code>ParametricCicp</code> custom primaries) and <code>(k0, k2, alpha)</code> analytically via 27-point RGB-cube least squares for custom <code>ParametricCicp</code> gamma or <code>tc = 5</code> (Gamma 2.8) when not using a preset.</p>
 <p>For each reconstructed pixel <code>(p0, p1, p2)</code> with reciprocal <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> scales <code>(i0, i1, i2)</code> and <code>full = 255.0</code> (U8 and U32) or <code>65535.0</code> (U16), evaluate the following non-FMA IEEE binary32 graph (nearest-even rounding, no contraction):</p>
 <pre><code class="language-text">s_cl  <span class="syn-op">=</span> clamp(p0 * i0, <span class="syn-number">0</span>, full * <span class="syn-number">1.2</span>)
 by    <span class="syn-op">=</span> clamp(p1 * i1, -full * <span class="syn-number">2.0</span>, full * <span class="syn-number">2.0</span>)
@@ -5414,7 +5300,7 @@ r     <span class="syn-op">=</span> clamp(g_raw + rg, <span class="syn-number">0
 <div class="wire-field b-feat"><span class="f-label"><a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">Group</a> overrides</span><span class="f-size">local</span></div>
 <div class="wire-field b-feat"><span class="f-label">Cell overrides</span><span class="f-size">local</span></div>
 </div>
-</figure><p><code>settings</code> contains <code>set_count</code>, sorted pairs <code>(nonzero set_id, delta)</code>, then the image <code>delta</code>. A delta is a field mask followed by fields in bit order:</p>
+</figure><p><code>settings</code> contains the image <code>delta</code>. A delta is a field mask (bits <code>0..=1</code>; higher bits are <code>Unsupported</code>) followed by fields in bit order:</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -5434,20 +5320,14 @@ r     <span class="syn-op">=</span> clamp(g_raw + rg, <span class="syn-number">0
 <td><a class="term" href="#term-plane-plan" title="The transform or sampling layout selected for one color plane of an 8 × 8 parent block.">Plane plans</a></td>
 <td>A 12-bit edit mask, then one plan per set bit, parent-major then color-plane order.</td>
 </tr>
-<tr>
-<td>2</td>
-<td><a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> multiplier</td>
-<td>0 ordinary numeric <a class="term" href="#term-aq" title="Adaptive quantization changes the AC step size for each block according to a code in the DC image.">AQ</a>, 1..255 an explicit a/64, or 256 followed by four parent codes 0..255.</td>
-</tr>
 </tbody>
 </table></div>
-<p>The built-in state is partition 0, twelve <a class="term" href="#term-plane-plan" title="The transform or sampling layout selected for one color plane of an 8 × 8 parent block.">plane plans</a> 0, and <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> multiplier 0. Absent fields inherit. Plane-plan edits affect only their named positions. Sets contain deltas, never references to other sets. No recursive resolution exists. Plane plans are:</p>
+<p>The built-in state is partition 0 and twelve <a class="term" href="#term-plane-plan" title="The transform or sampling layout selected for one color plane of an 8 × 8 parent block.">plane plans</a> 0. Absent fields inherit. Plane-plan edits affect only their named positions. Plane plans are:</p>
 <ul>
-<li>0: the existing ordinary full-resolution 8×8 path.</li>
+<li>0: the ordinary full-resolution 8×8 path.</li>
 <li>1: the <a href="#imi-2-11-small-transforms-feature-small-transforms">four 4×4 transforms</a>.</li>
-<li><code>2 + layout</code>: the existing channel-layout algorithm and byte code from <a href="https://github.com/imazen/imi/blob/main/imij/src/lossy/subblock.rs">subblock.rs</a>. The valid layout bytes are 0..11, except 8: full 8×8 is represented only by plan 0. The arithmetic and coefficient arrangement of the selected path remain distinct and unchanged.</li>
 </ul>
-<p>Unrecognized plan codes are Unsupported. Existing capability requirements still apply. A merged parent must have plan 0 on its affected color <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a>; merging missing edge parents, or selecting an incompatible plan, is Corrupt. <a class="term" href="#term-plane-plan" title="The transform or sampling layout selected for one color plane of an 8 × 8 parent block.">Plane plans</a> for absent edge parents create no samples; only present parents are reconstructed. No new transform, sampling scheme or rounding rule is introduced.</p>
+<p>Unrecognized plan codes (<code>&gt;= 2</code>) are Unsupported. Existing capability requirements still apply. A merged parent must have plan 0 on its affected color <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a>; merging missing edge parents, or selecting an incompatible plan, is Corrupt. <a class="term" href="#term-plane-plan" title="The transform or sampling layout selected for one color plane of an 8 × 8 parent block.">Plane plans</a> for absent edge parents create no samples; only present parents are reconstructed.</p>
 <p>An <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> unit's <code>settings</code> is empty to inherit the image throughout. The nonempty forms are:</p>
 <pre><code>sparse  <span class="syn-op">=</span> group_selection, override_count, overrides...
 range   <span class="syn-op">=</span> <span class="syn-number">3</span>, group_selection, partition_byte_count, partition_bytes,
@@ -5455,21 +5335,14 @@ range   <span class="syn-op">=</span> <span class="syn-number">3</span>, group_s
 joint   <span class="syn-op">=</span> <span class="syn-number">4</span>, joint_range_bytes
 override <span class="syn-op">=</span> position_gap, cell_selection
 </code></pre>
-<p>A selection is 0 inherit, 1 inline delta, or 2 followed by a defined set ID. Markers 3 and 4 are single bytes and occur only at the beginning of their respective forms. Counts and positions are <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">varints</a>. Read positions in raster order. Start <code>next</code> at zero. For each override, compute <code>position = next + position_gap</code> using checked arithmetic. Reject a position outside the <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a>. Apply the override at that position and set <code>next = position + 1</code>. For example, gaps 2, 0 and 3 select cells 2, 3 and 7.</p>
-<p>After resolving the <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> selection, the range form replaces its partition field with the decoded partition at each <a class="term" href="#term-transform-cell" title="A 16 × 16 region where the decoder resolves partition and transform settings.">transform cell</a>. Any sparse override then applies to that cell's state. <a class="term" href="#term-plane-plan" title="The transform or sampling layout selected for one color plane of an 8 × 8 parent block.">Plane plans</a> and <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> scales inherit from the group and can still be overridden. Every transform cell resolves independently. Each <strong>transform cell</strong> covers 16×16 pixels. A <a class="term" href="#term-spatial-tile" title="A rectangle whose groups sit together on disk. One range read can supply several workers.">spatial tile</a> is the larger disk layout unit of <a class="term" href="#v4-5-1-spatial-tiles-and-physical-order" title="5.1 Spatial tiles and physical order">section 5.1</a>. These forms are the V4 partition and plane-plan prefixes.</p>
+<p>A selection is 0 inherit or 1 inline delta (<code>&gt;= 2</code> is Unsupported). Markers 3 and 4 are single bytes and occur only at the beginning of their respective forms. Counts and positions are <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">varints</a>. Read positions in raster order. Start <code>next</code> at zero. For each override, compute <code>position = next + position_gap</code> using checked arithmetic. Reject a position outside the <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a>. Apply the override at that position and set <code>next = position + 1</code>. For example, gaps 2, 0 and 3 select cells 2, 3 and 7.</p>
+<p>After resolving the <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> selection, the range form replaces its partition field with the decoded partition at each <a class="term" href="#term-transform-cell" title="A 16 × 16 region where the decoder resolves partition and transform settings.">transform cell</a>. Any sparse override then applies to that cell's state. <a class="term" href="#term-plane-plan" title="The transform or sampling layout selected for one color plane of an 8 × 8 parent block.">Plane plans</a> inherit from the group and can still be overridden. Every transform cell resolves independently. Each <strong>transform cell</strong> covers 16×16 pixels. A <a class="term" href="#term-spatial-tile" title="A rectangle whose groups sit together on disk. One range read can supply several workers.">spatial tile</a> is the larger disk layout unit of <a class="term" href="#v4-5-1-spatial-tiles-and-physical-order" title="5.1 Spatial tiles and physical order">section 5.1</a>. These forms are the V4 partition and plane-plan prefixes.</p>
 <p>The range form uses the probability <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a>, raster traversal, symbols, neighbor classes and range arithmetic of the <a href="#imi-2-9-2-the-partition-map">partition map</a>. The coder and all contexts start fresh for each <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a>. An odd bottom-right singleton cell has partition zero and consumes no bits. Every coded symbol must fit its cell's available parents before sparse overrides. The range form requires <code><a class="term" href="#term-superblock" title="A larger transform made by merging adjacent 8 × 8 parent blocks.">Superblocks</a></code> and at least one nonzero map symbol.</p>
 <p>The map uses strict termination. The encoder emits the lower endpoint of the final interval with the existing five-byte carry flush, discards the leading carry byte, and retains all remaining bytes including terminal zero bytes. The decoder takes four initial bytes and one additional byte per renormalization. It must consume exactly <code>partition_byte_count</code> bytes and finish with <code>code = 0</code>. Missing bytes, unread bytes, an invalid symbol, or a nonzero final code are Corrupt. The length must be between 4 and <code>4 * cell_count + 4</code> inclusive. Range state never crosses an <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> boundary. Group and spatial-tile index entries and publication order follow the existing framing.</p>
-<p>For a transformed parent, <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> code 0 restores ordinary numeric <a class="term" href="#term-aq" title="Adaptive quantization changes the AC step size for each block according to a code in the DC image.">AQ</a>, or 64 when AQ is absent. A positive code replaces that multiplier. It does not multiply an already applied AQ value. Exact and keep decisions are evaluated first; settings never turn bypassed parents into transformed parents. <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> steps stay unchanged. The a/64 multiply uses the existing operation order.</p>
+<p>Exact and keep decisions are evaluated first; settings never turn bypassed parents into transformed parents.</p>
 <p>Examples, bytes excluding the enclosing length:</p>
-<pre><code>image settings: <span class="syn-number">00</span> <span class="syn-number">01</span> <span class="syn-number">01</span>   <span class="syn-comment"># no sets; image delta mask=1, partition=16×16</span>
+<pre><code>image settings: <span class="syn-number">01</span> <span class="syn-number">01</span>     <span class="syn-comment"># image delta mask=1, partition=16×16</span>
 uniform AC unit: <span class="syn-number">00</span>       <span class="syn-comment"># settings_len=0; no tile selectors</span>
-
-group settings: <span class="syn-number">01</span> <span class="syn-number">04</span> <span class="syn-number">20</span> <span class="syn-number">00</span>
-                │  │  │  └─ zero tile overrides
-                │  │  └──── AC code <span class="syn-number">32</span> <span class="syn-op">=</span> <span class="syn-number">0.5</span>
-                │  └─────── delta mask bit <span class="syn-number">2</span>
-                └────────── inline group delta
-AC prefix:      <span class="syn-number">04</span> <span class="syn-number">01</span> <span class="syn-number">04</span> <span class="syn-number">20</span> <span class="syn-number">00</span>  <span class="syn-comment"># settings_len=4, then those settings</span>
 
 range body:     <span class="syn-number">03</span> <span class="syn-number">00</span> <span class="syn-number">04</span> 7f ff <span class="syn-type">f8</span> <span class="syn-number">00</span> <span class="syn-number">00</span>
                 <span class="syn-comment"># inherit group, one fully present cell with partition 1,</span>
@@ -5489,14 +5362,13 @@ range body:     <span class="syn-number">03</span> <span class="syn-number">00</
 <li>Continue the same range stream over present unmerged 8×8 parents in parent raster order. Read a bit under one of four probabilities indexed by <code>2 * (left_mask != 0) + (upper_mask != 0)</code>. Zero gives mask 0. Outside the <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> and in merged parents, neighboring masks are zero.</li>
 <li>For a nonzero mask, read flags in color-plane order. The <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> probability index is <code>8 * plane + 4 * left_flag + 2 * upper_flag + luma_flag</code>. The luma term is zero for plane 0 and otherwise this parent's plane 0 flag. If the first two flags are zero, infer one for plane 2 and consume no bit for it. Each set flag gives <a class="term" href="#term-plane-plan" title="The transform or sampling layout selected for one color plane of an 8 × 8 parent block.">plane plan</a> 1. Other present planes use plan 0.</li>
 </ol>
-<p>At least one <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> flag must be set. <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> multipliers inherit numeric <a class="term" href="#term-aq" title="Adaptive quantization changes the AC step size for each block according to a code in the DC image.">AQ</a> throughout. The joint form has no <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> delta, override list or nested stream length. Its one range endpoint consumes exactly the bytes after marker 4 and <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaves</a> a zero decoder remainder. The stream has at least four bytes and at most <code>4 * (cells + parents) + 5</code> bytes, using the whole group geometry. Readers validate the map before delivering resolved settings. Group and tile boundaries, <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> references and coefficient syntax follow the same rules for all settings forms.</p>
+<p>At least one <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> flag must be set. The joint form has no <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> delta, override list or nested stream length. Its one range endpoint consumes exactly the bytes after marker 4 and <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaves</a> a zero decoder remainder. The stream has at least four bytes and at most <code>4 * (cells + parents) + 5</code> bytes, using the whole group geometry. Readers validate the map before delivering resolved settings. Group and tile boundaries, <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> references and coefficient syntax follow the same rules for all settings forms.</p>
 <p>A one-parent <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> with an ordinary partition and only <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> 0 using four 4×4 transforms has settings bytes <code>04 5f ff f8 00</code>.</p>
 <h4 id="v4-uniform-ac-scaling-encoder-guidance">Uniform AC scaling (encoder guidance) <a class="permalink" aria-label="Link to this section" href="#v4-uniform-ac-scaling-encoder-guidance">#</a></h4>
 <p>For an image-wide factor <code>a</code>, multiply each channel multiplier by <code>a</code> and divide its <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> multiplier by <code>a</code>. Admit the request only when the compensated DC codes are exact integers 1..255, all existing step bounds hold, DC step bits are unchanged and every <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> step equals the original multiplied by <code>a</code> in the specified f32 order. Refuse unrepresentable compensation; do not clamp or round it. V4 stores the resulting ordinary <a class="term" href="#term-quantizer" title="Sets the step size used to turn a transform coefficient into an integer code.">quantizer</a> values, not <code>a</code>.</p>
-<p>For <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> settings, apply the multiplier in <code>a/64</code> order to the resolved image <a class="term" href="#term-quantizer" title="Sets the step size used to turn a transform coefficient into an integer code.">quantizer</a>. Folding it into the image multiplier can change rounding. An omitted field inherits the image setting. Codes 16, 32 and 128 mean 0.25, 0.5 and 2 respectively. Never approximate 4 by 255/64.</p>
 </article><article data-source="docs/spec/transforms.md"><h2 id="imi-transform-arithmetic">Transform arithmetic <a class="permalink" aria-label="Link to this section" href="#imi-transform-arithmetic">#</a></h2>
 <p><a href="#guide-reading-imi-images-and-archives">Format guide</a></p>
-<h4 id="imi-2-8-lossy-quantization-and-matrix-5">2.8 Lossy quantization and Matrix 5 <a class="permalink" aria-label="Link to this section" href="#imi-2-8-lossy-quantization-and-matrix-5">#</a></h4>
+<h4 id="imi-2-8-lossy-quantization-and-matrix-1">2.8 Lossy quantization and Matrix 1 <a class="permalink" aria-label="Link to this section" href="#imi-2-8-lossy-quantization-and-matrix-1">#</a></h4>
 
 <div class="wire-box b-data-outer b-lossy-outer" style="margin:16px 0 24px">
   <div class="wire-label"><a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a> <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">Chunk</a> &mdash; Lossy</div>
@@ -5560,21 +5432,21 @@ range body:     <span class="syn-number">03</span> <span class="syn-number">00</
 </div>
 <p>V4 lossy payload setup, settings inheritance, <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> definitions, and unit framing are specified in <a href="#v4-2-2-lossy-setup">SPEC_V4 §§2.2–6</a>. The shared lossy semantics below apply to V4 lossy payloads:</p>
 <ul>
-<li><strong>Entropy modes:</strong> <code>0</code> = run-level, <code>3</code> = split-Huffman (<code>1</code> and <code>2</code> are retired/Unsupported).</li>
-<li><strong>Base matrices:</strong> <code>0</code> = Annex K, <code>1</code>/<code>2</code> = jpegli XYB, <code>3</code>/<code>4</code>/<code>5</code>/<code>6</code> = presets (<code>dequant_presets</code>; <code>5</code> is §2.8.1 and <code>6</code> is §2.8.2 below), <code>63</code> = explicit tables (<code>explicit_tables</code>).</li>
-<li><strong><a class="term" href="#term-aq" title="Adaptive quantization changes the AC step size for each block according to a code in the DC image.">AQ</a> block codes:</strong> the fourth raw DC-image sample, without the <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> offset, clamped to <code>0..255</code> before computing <code>a/64</code>. It multiplies <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> dequantization steps (<code>1..63</code>), not the DC step.</li>
+<li><strong>Entropy modes:</strong> <code>0</code> = run-level, <code>1</code> = split-Huffman (other values are Unsupported).</li>
+<li><strong>Base matrices:</strong> <code>0</code> = jpegli XYB (XYB default), <code>1</code> = chroma-capped jpegli distance-dependent tables (QYbr default, §2.8.1 below). Other values are Unsupported.</li>
 <li><strong><a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> value clamping:</strong> a block's DC value (<code>u16 - 32768</code>, or <code>i32</code> for 32-bit DC) is clamped to <code>[-2^22, 2^22]</code> before dequantization in 8x8 and merged blocks alike.</li>
 </ul>
-<h5 id="imi-2-8-1-matrix-5-jpegli-s-distance-dependent-tables">2.8.1 Matrix 5: jpegli's distance-dependent tables <a class="permalink" aria-label="Link to this section" href="#imi-2-8-1-matrix-5-jpegli-s-distance-dependent-tables">#</a></h5>
-<p>Matrix id 5 (feature <code>dequant_presets</code>) computes its base tables from the file's own <code>quant_scale</code>, following jpegli's nonlinear distance law (<a href="https://github.com/google/jpegli">jpegli</a>; the constants are jpegli's <code>kBaseQuantMatrixYCbCr</code> and <code>kFrequencyExponent</code>, the same values as zenjpeg's <code>BASE_QUANT_MATRIX_YCBCR</code> and <code>FREQUENCY_EXPONENT</code>). Every implementation must produce the same f32 values; this section fixes the constants and the operation order.</p>
+<h5 id="imi-2-8-1-matrix-1-chroma-capped-distance-dependent-tables-qybr-default">2.8.1 Matrix 1: chroma-capped distance-dependent tables (<code>QYbr</code> default) <a class="permalink" aria-label="Link to this section" href="#imi-2-8-1-matrix-1-chroma-capped-distance-dependent-tables-qybr-default">#</a></h5>
+<p>Matrix id 1 (core, no extra feature bit) computes its base tables from the file's own <code>quant_scale</code>, following jpegli's nonlinear distance law (<a href="https://github.com/google/jpegli">jpegli</a>; the constants are jpegli's <code>kBaseQuantMatrixYCbCr</code> and <code>kFrequencyExponent</code>, the same values as zenjpeg's <code>BASE_QUANT_MATRIX_YCBCR</code> and <code>FREQUENCY_EXPONENT</code>), with chroma base entries (<code>c &gt; 0</code>) capped at <code>7.0</code> (<code>0x40E00000</code>) before multiplying by <code>F</code>. Every implementation must produce the same f32 values; this section fixes the constants and the operation order.</p>
 <p>All arithmetic is IEEE: f32 operations and f64 operations each rounded to nearest, ties to even, one operation at a time in the order written (no fused multiply-add, no reassociation). <code>B_c[i]</code>, <code>F</code> and <code>e[i]</code> are the f32 values nearest the decimals listed below (<code>F = 8.6983005</code> is <code>0x410B2C3D</code>, <code>e = 0.51</code> is <code>0x3F028F5C</code>). With <code>s</code> the file's <code>quant_scale</code> (f32), the channel's base table <code>t_c</code> (raster order) is:</p>
-<pre><code>d <span class="syn-op">=</span> max(<span class="syn-number">5</span> * s, <span class="syn-number">0.1</span>)            <span class="syn-type">f32</span> multiply; <span class="syn-number">0.1</span> is the <span class="syn-type">f32</span> <span class="syn-number">0x3DCCCCCD</span>
-t_c[<span class="syn-number">0</span>] <span class="syn-op">=</span> <span class="syn-number">16</span> (Y) or <span class="syn-number">17</span> (Cb, Cr) Annex K&#x27;s DC entry
+<pre><code>d <span class="syn-op">=</span> max(<span class="syn-number">5</span> * s, <span class="syn-number">0.1</span>)                              <span class="syn-type">f32</span> multiply; <span class="syn-number">0.1</span> is the <span class="syn-type">f32</span> <span class="syn-number">0x3DCCCCCD</span>
+t_c[<span class="syn-number">0</span>] <span class="syn-op">=</span> <span class="syn-number">16</span> (Y) or <span class="syn-number">17</span> (Cb, Cr)                   Annex K&#x27;s DC entry
 <span class="syn-keyword">for</span> i <span class="syn-keyword">in</span> <span class="syn-number">1</span>..<span class="syn-op">=</span><span class="syn-number">63</span>:
-  b <span class="syn-op">=</span> B_c[i] * F               <span class="syn-type">f32</span> multiply
-  r <span class="syn-op">=</span> dts(d, i)                <span class="syn-type">f32</span> (below)
-  q <span class="syn-op">=</span> r / d                    <span class="syn-type">f32</span> divide (exactly <span class="syn-number">1</span> when d &lt; <span class="syn-number">1.5</span>)
-  t_c[i] <span class="syn-op">=</span> b * q               <span class="syn-type">f32</span> multiply
+  v <span class="syn-op">=</span> B_c[i] <span class="syn-keyword">if</span> c <span class="syn-op">==</span> <span class="syn-number">0</span> <span class="syn-keyword">else</span> min(B_c[i], <span class="syn-number">7.0</span>)     <span class="syn-number">7.0</span> is <span class="syn-number">0x40E00000</span>
+  b <span class="syn-op">=</span> v * F                                      <span class="syn-type">f32</span> multiply (<span class="syn-number">0x42738d6b</span> when capped)
+  r <span class="syn-op">=</span> dts(d, i)                                  <span class="syn-type">f32</span> (below)
+  q <span class="syn-op">=</span> r / d                                      <span class="syn-type">f32</span> divide (exactly <span class="syn-number">1</span> when d &lt; <span class="syn-number">1.5</span>)
+  t_c[i] <span class="syn-op">=</span> b * q                                 <span class="syn-type">f32</span> multiply
 </code></pre>
 <p>and the distance-to-scale <code>dts</code> of raster frequency <code>i</code> is, with <code>D</code> the f32 <code>d</code> and <code>E</code> the f32 <code>e[i]</code> both widened exactly to f64:</p>
 <pre><code>dts(d, i) <span class="syn-op">=</span> d                                when D &lt; <span class="syn-number">1.5</span>
@@ -5627,7 +5499,7 @@ t_c[<span class="syn-number">0</span>] <span class="syn-op">=</span> <span class
 <span class="syn-number">1.00</span>, <span class="syn-number">1.00</span>, <span class="syn-number">1.00</span>, <span class="syn-number">0.91</span>, <span class="syn-number">1.00</span>, <span class="syn-number">1.00</span>, <span class="syn-number">1.00</span>, <span class="syn-number">1.00</span>,
 <span class="syn-number">1.00</span>, <span class="syn-number">1.00</span>, <span class="syn-number">1.00</span>, <span class="syn-number">1.00</span>, <span class="syn-number">1.00</span>, <span class="syn-number">1.00</span>, <span class="syn-number">1.00</span>, <span class="syn-number">1.00</span>,
 </code></pre>
-<p>Conformance vectors (the f32 bit patterns of <code>t_c[i]</code> and of the steps at <code>mul</code> 1, <code>floor</code> 1, <code>dc</code> 64; <code>0x41800000</code> is 16.0, <code>0x41880000</code> is 17.0):</p>
+<p>Conformance vectors (the f32 bit patterns of <code>t_c[i]</code> and of <code>step[2][63]</code> with <code>QYbr</code> default <code>mul = [1.0, 1.4, 1.4]</code>, <code>floor = 1</code>, <code>dc = [32, 32, 32]</code>; <code>0x41800000</code> is 16.0, <code>0x41880000</code> is 17.0):</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -5637,10 +5509,7 @@ t_c[<span class="syn-number">0</span>] <span class="syn-op">=</span> <span class
 <th><code>t[1]</code></th>
 <th><code>t[8]</code></th>
 <th><code>t[63]</code></th>
-<th>step <code>[0][0]</code></th>
-<th>step <code>[0][1]</code></th>
-<th>step <code>[1][1]</code></th>
-<th>step <code>[2][63]</code></th>
+<th><code>step[2][63]</code></th>
 </tr>
 </thead>
 <tbody>
@@ -5651,10 +5520,7 @@ t_c[<span class="syn-number">0</span>] <span class="syn-op">=</span> <span class
 <td>416fc12c</td>
 <td>416fc12c</td>
 <td>421851f5</td>
-<td>3f4ccccd</td>
-<td>403fcdbd</td>
-<td>41b4cda3</td>
-<td>43c7df81</td>
+<td>418863ad</td>
 </tr>
 <tr>
 <td>0.2 (q90)</td>
@@ -5662,10 +5528,7 @@ t_c[<span class="syn-number">0</span>] <span class="syn-op">=</span> <span class
 <td>41880000</td>
 <td>4262010c</td>
 <td>4262010c</td>
-<td>4473e70a</td>
-<td></td>
-<td></td>
-<td></td>
+<td>42738d6b</td>
 <td></td>
 </tr>
 <tr>
@@ -5674,10 +5537,7 @@ t_c[<span class="syn-number">0</span>] <span class="syn-op">=</span> <span class
 <td>41880000</td>
 <td>421c7d1d</td>
 <td>421c7d1d</td>
-<td>4479d761</td>
-<td></td>
-<td></td>
-<td></td>
+<td>42738d6b</td>
 <td></td>
 </tr>
 <tr>
@@ -5687,10 +5547,7 @@ t_c[<span class="syn-number">0</span>] <span class="syn-op">=</span> <span class
 <td>4104e8db</td>
 <td>4104e8db</td>
 <td>421851f5</td>
-<td>40800000</td>
-<td>4104e8db</td>
-<td>427a92e7</td>
-<td>44f9d761</td>
+<td>42aa7c98</td>
 </tr>
 <tr>
 <td>1.0 (q50)</td>
@@ -5698,10 +5555,7 @@ t_c[<span class="syn-number">0</span>] <span class="syn-op">=</span> <span class
 <td>41880000</td>
 <td>41fa92e7</td>
 <td>41fa92e7</td>
-<td>4473e70a</td>
-<td></td>
-<td></td>
-<td></td>
+<td>42738d6b</td>
 <td></td>
 </tr>
 <tr>
@@ -5710,10 +5564,7 @@ t_c[<span class="syn-number">0</span>] <span class="syn-op">=</span> <span class
 <td>41880000</td>
 <td>41ad804f</td>
 <td>41ad804f</td>
-<td>4479d761</td>
-<td></td>
-<td></td>
-<td></td>
+<td>42738d6b</td>
 <td></td>
 </tr>
 <tr>
@@ -5723,10 +5574,7 @@ t_c[<span class="syn-number">0</span>] <span class="syn-op">=</span> <span class
 <td>40efc12c</td>
 <td>40efc12c</td>
 <td>421851f5</td>
-<td>41a00000</td>
-<td>4215d8bc</td>
-<td>438d40a8</td>
-<td>461c269d</td>
+<td>43d51bbe</td>
 </tr>
 <tr>
 <td>5.0 (q10)</td>
@@ -5734,10 +5582,7 @@ t_c[<span class="syn-number">0</span>] <span class="syn-op">=</span> <span class
 <td>41880000</td>
 <td>41e2010c</td>
 <td>41e2010c</td>
-<td>4473e70a</td>
-<td></td>
-<td></td>
-<td></td>
+<td>42738d6b</td>
 <td></td>
 </tr>
 <tr>
@@ -5746,68 +5591,12 @@ t_c[<span class="syn-number">0</span>] <span class="syn-op">=</span> <span class
 <td>41880000</td>
 <td>419c7d1d</td>
 <td>419c7d1d</td>
-<td>4479d761</td>
-<td></td>
-<td></td>
-<td></td>
+<td>42738d6b</td>
 <td></td>
 </tr>
 </tbody>
 </table></div>
-<p>Operation-order vectors: entries where the grouping <code>(b * r) / d</code> would round differently (and the step at <code>mul</code> 1, <code>floor</code> 1 where the grouping changes it too; at scale 0.04 <code>d</code> is below 1.5 and <code>q</code> is exactly 1, so <code>t[i]</code> is <code>b</code> itself):</p>
-<div class="table-wrap"><table>
-<thead>
-<tr>
-<th>scale (quality)</th>
-<th>channel</th>
-<th><code>i</code></th>
-<th><code>t[i]</code></th>
-<th><code>(b * r) / d</code> instead</th>
-<th>step <code>[c][i]</code></th>
-<th>instead</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>0.04 (q98)</td>
-<td>Y</td>
-<td>5</td>
-<td>41f1050d</td>
-<td>41f1050c</td>
-<td>3f9a40ac</td>
-<td>3f9a40ab</td>
-</tr>
-<tr>
-<td>1.0 (q50)</td>
-<td>Cb</td>
-<td>1</td>
-<td>41fa92e7</td>
-<td>41fa92e6</td>
-<td></td>
-<td></td>
-</tr>
-<tr>
-<td>5.0 (q10)</td>
-<td>Y</td>
-<td>2</td>
-<td>414b46e7</td>
-<td>414b46e6</td>
-<td></td>
-<td></td>
-</tr>
-</tbody>
-</table></div>
-<p><code>imij/src/lossy/tests.rs::matrix_5_conformance_vectors</code> and <code>matrix_5_operation_order</code> pin these values.</p>
-<h5 id="imi-2-8-2-matrix-6-chroma-capped-distance-dependent-tables-4-4-4-qybr-default">2.8.2 Matrix 6: chroma-capped distance-dependent tables (4:4:4 <code>QYbr</code> default) <a class="permalink" aria-label="Link to this section" href="#imi-2-8-2-matrix-6-chroma-capped-distance-dependent-tables-4-4-4-qybr-default">#</a></h5>
-<p>Matrix id 6 (feature <code>dequant_presets</code>) uses the exact same constants, deterministic <code>dts(d, i)</code> function, and non-FMA IEEE binary32 operation order as Matrix 5 (§2.8.1), except that chroma base entries (<code>c &gt; 0</code>) are clamped to <code>7.0</code> (<code>0x40E00000</code>) before multiplying by <code>F</code>:</p>
-<pre><code><span class="syn-keyword">for</span> i <span class="syn-keyword">in</span> <span class="syn-number">1</span>..<span class="syn-op">=</span><span class="syn-number">63</span>:
-  v <span class="syn-op">=</span> B_c[i] <span class="syn-keyword">if</span> c <span class="syn-op">==</span> <span class="syn-number">0</span> <span class="syn-keyword">else</span> min(B_c[i], <span class="syn-number">7.0</span>)   <span class="syn-comment">// 7.0 is 0x40E00000</span>
-  b <span class="syn-op">=</span> v * F                                     <span class="syn-comment">// f32 multiply (60.888103 = 0x42738d6b when capped)</span>
-  r <span class="syn-op">=</span> dts(d, i)                                 <span class="syn-comment">// f32 (§2.8.1)</span>
-  q <span class="syn-op">=</span> r / d                                     <span class="syn-comment">// f32 divide</span>
-  t_c[i] <span class="syn-op">=</span> b * q                                <span class="syn-comment">// f32 multiply</span>
-</code></pre>
-<p>Channel 0 (<code>Y</code>), <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> entries (<code>t_c[0]</code>), and uncapped chroma entries (<code>B_c[i] &lt;= 7.0</code>, including <code>t_1[1]</code>, <code>t_1[8]</code>, <code>t_2[1]</code>, <code>t_2[8]</code>) are bit-identical to Matrix 5. All capped high-frequency chroma entries with <code>e[i] == 1.0</code> (including <code>t_1[63]</code> and <code>t_2[63]</code>) equal <code>0x42738d6b</code> across all scales; with <code>QYbr</code>'s default <code>mul = [1.0, 1.4, 1.4]</code>, <code>step[2][63]</code> is <code>0x418863ad</code> at <code>s = 0.2</code> (q90), <code>0x42aa7c98</code> at <code>s = 1.0</code> (q50), and <code>0x43d51bbe</code> at <code>s = 5.0</code> (q10), remaining below the 65536 step bound down to q1. <code>imij/src/lossy/tests.rs::matrix_6_follows_the_scale</code> and <code>matrix_6_conformance_vectors</code> pin these values.</p>
+<p><code>imij/src/lossy/tests.rs::matrix_1_follows_the_scale</code> and <code>matrix_1_conformance_vectors</code> pin these values.</p>
 <h4 id="imi-2-9-superblocks-feature-superblocks">2.9 Superblocks (feature <code>superblocks</code>) <a class="permalink" aria-label="Link to this section" href="#imi-2-9-superblocks-feature-superblocks">#</a></h4>
 <figure class="wire-box b-file wire-layout" aria-label="Superblock">
 <figcaption class="wire-label"><a class="term" href="#term-superblock" title="A larger transform made by merging adjacent 8 × 8 parent blocks.">Superblock</a></figcaption>
@@ -5881,7 +5670,7 @@ t_c[<span class="syn-number">0</span>] <span class="syn-op">=</span> <span class
 <span class="syn-keyword">while</span> range &lt; <span class="syn-number">2</span>^<span class="syn-number">24</span>: range &lt;<span class="syn-op">&lt;=</span> <span class="syn-number">8</span>; code <span class="syn-op">=</span> (code &lt;&lt; <span class="syn-number">8</span>) | next()
 </code></pre>
 <p>(u32 arithmetic; <code>bound</code> never overflows.) The context of a cell is <code>ctx = 3 class(left) + class(up)</code>, where <code>left</code> is the cell two parent columns to the left and <code>up</code> the cell two parent rows up in the same unit, and class is 0 when that cell is absent, has no symbol or has symbol 0, 1 for symbol 1, 2 for any other symbol. Per cell: <code>merged = bit(any[ctx])</code>; if 0 the symbol is 0; else <code>node = 1</code>, three times <code>node = 2 node + bit(tree[node][ctx])</code>, and the symbol is <code>node - 7</code> (node 15, tree value 7, is <code>Corrupt</code>). For the partition-only range form, require at least one merge. Apply the <a href="#v4-3-one-settings-grammar">termination and byte-count rules</a>. In the <a href="#v4-3-1-joint-partition-and-4-4-range-form">joint form</a>, continue with the split flags in the same range stream.</p>
-<p><strong>2.9.3 Block codes.</strong> With a fourth <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> channel for exact blocks or <a class="term" href="#term-aq" title="Adaptive quantization changes the AC step size for each block according to a code in the DC image.">AQ</a>, every parent of a merged block must have the same block multiplier (the AQ multiplier <code>min(max(a, 0), 255) / 64</code>; with exact blocks 1 for code 0), and with exact blocks none may be an exact block (code 1); anything else is <code>Corrupt</code>. A merged block's <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> multiplier is its parents' (1 without AQ); DCs are never scaled.</p>
+<p><strong>2.9.3 Block codes.</strong> With a fourth <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> channel (<code><a class="term" href="#v4-2-2-lossy-setup" title="2.2 Lossy setup">block_control</a></code> 1 exact or 2 keep), none of a merged block's parents may be bypassed (code 1); anything else is <code>Corrupt</code>.</p>
 <p><strong>2.9.4 Coefficients.</strong> A merged block of <code>W</code> x <code>H</code> pixels (<code>pw = W / 8</code>, <code>ph = H / 8</code> parents across and down) has coefficients <code>X[v][u]</code>, <code>v &lt; H</code>, <code>u &lt; W</code> (row = vertical frequency), filled per color <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> <code>c</code> as follows, in f32 (each operation one IEEE single-precision operation, rounded to nearest even, in the order written):</p>
 <ul>
 <li><em>Steps.</em> <code>T</code> is the <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a>'s 8x8 step table of 2.8 (raster, row = vertical frequency; the <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> entry includes the DC multiplier). Along a 16-point axis index <code>k</code> falls on entry <code>k / 2</code> when even, and between entries `a = (k -
@@ -5891,7 +5680,7 @@ t_c[<span class="syn-number">0</span>] <span class="syn-op">=</span> <span class
 </li>
 <li><em>Input scale.</em> <code>SV[v]</code> and <code>SH[u]</code> are <code>SC16</code> (a 16-point axis) or <code>SC8</code> (an 8-point axis) below; <code>SC[v][u] = SV[v] * SH[u]</code> and the dequantization factor <code>D[v][u] = S[v][u] * SC[v][u]</code>.</li>
 <li><em>LLF.</em> The parents' DCs come from the <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> image (<code>dc[py][px]</code> of parent (py, px): its DC value of 2.8, an i32 clamped to [-2^22, 2^22]): <code>d[py][px] = dc[py][px] * T[0][0]</code>. With <code>K = 1 / sqrt 2</code> (0x3F3504F3) and <code>R = 1 / (8 sqrt 2 sin(pi / 32))</code> (0x3F66DA05), first along a 16-point vertical axis, per column <code>x &lt; pw</code>: <code>a = (d[0][x] + d[1][x]) * K</code>, <code>b = (d[0][x] - d[1][x]) * K</code>, <code>d[0][x] = a</code>, <code>d[1][x] = b * R</code>; then along a 16-point horizontal axis, per row <code>y &lt; ph</code>: <code>a = (d[y][0] + d[y][1]) * K</code>, <code>b = (d[y][0] - d[y][1]) * K</code>, <code>d[y][0] = a</code>, <code>d[y][1] = b * R</code>. Then <code>X[v][u] = d[v][u] * SC[v][u]</code> for <code>v &lt; ph</code>, <code>u &lt; pw</code>.</li>
-<li><em><a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a>.</em> Parent (py, px) is unit <code>p = py pw + px</code>. Every other coefficient <code>(v, u)</code> is <code>X[v][u] = q * (D[v][u] * m)</code> with <code>m</code> the block's AC multiplier, where the quantized value <code>q</code> (an i32, exact in f32) is unit <code>(v / 8) pw + u / 8</code>'s raster <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> <code>8 (v % 8) + u % 8</code>, except that the quadrant origins <code>(8 py, 8 px)</code> of units <code>p &gt; 0</code> take unit 0's raster slot <code>8 py + px</code> (unit <code>p</code>'s slot 0 holds its <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a>). Every AC slot of every parent is used exactly once. (<code>m = 1</code> <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaves</a> <code>D</code> as it is.)</li>
+<li><em><a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a>.</em> Parent (py, px) is unit <code>p = py pw + px</code>. Every other coefficient <code>(v, u)</code> is <code>X[v][u] = q * D[v][u]</code>, where the quantized value <code>q</code> (an i32, exact in f32) is unit <code>(v / 8) pw + u / 8</code>'s raster <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> <code>8 (v % 8) + u % 8</code>, except that the quadrant origins <code>(8 py, 8 px)</code> of units <code>p &gt; 0</code> take unit 0's raster slot <code>8 py + px</code> (unit <code>p</code>'s slot 0 holds its <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a>). Every AC slot of every parent is used exactly once.</li>
 </ul>
 <p>The reference encoder computes the orthonormal 2D <a class="term" href="#term-dct" title="A discrete cosine transform expresses a block of samples as DC and AC coefficients.">DCT</a> of the merged block and quantizes coefficient (v, u) with step <code>S[v][u]</code> times the multiplier; its LLF coefficients map to the parents' DCs by the inverse of the LLF step, so a block whose parents are flat gives each parent its own mean.</p>
 <p><strong>2.9.5 Inverse transform.</strong> Separable: first a vertical pass down every column <code>u &lt; W</code> over <code>X[0..H][u]</code>, then a horizontal pass along every row <code>y &lt; H</code> over the vertical pass's outputs; each pass is the 8-point or the 16-point pass below for an axis of 8 or 16, on f32 values in place, single IEEE operations in the order written, no fused multiply-add. Pass output <code>x[n]</code> is sample <code>n</code> of the axis; after both passes <code>X[y][x]</code> is the pixel at row <code>y</code>, column <code>x</code> of the merged block, written to the <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> where its parents' 8x8 inverse outputs would go; color conversion, clamping and output are unchanged.</p>
@@ -6074,7 +5863,7 @@ IIV4(p0, p1, p2, p3):
 </tr>
 </tbody>
 </table></div>
-<p>(<code>v &gt;&gt; 1</code> and <code>u &gt;&gt; 1</code> are the tile frequencies; P folds the 4-point pass's input scales, 1/2 for even and <code>cos(pi/8) / sqrt 2</code> for odd frequencies, and the Haar's 1/2.) With an <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> multiplier <code>m</code> (2.9.3's block multiplier; 1 without <a class="term" href="#term-aq" title="Adaptive quantization changes the AC step size for each block according to a code in the DC image.">AQ</a>) the factor of every <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slot</a> but 0 is <code>F[i] * m</code>. The dequantized coefficient is <code>X[i] = q[i] * F'[i]</code>, <code>q[i]</code> the quantized value (exact in f32) and <code>F'</code> the factor after the multiplier. <code>F[0]</code> equals the 8x8 block's <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> factor <code>T[0] * (AAN[0] * AAN[0] * 0.125)</code>.</p>
+<p>(<code>v &gt;&gt; 1</code> and <code>u &gt;&gt; 1</code> are the tile frequencies; P folds the 4-point pass's input scales, 1/2 for even and <code>cos(pi/8) / sqrt 2</code> for odd frequencies, and the Haar's 1/2.) The dequantized coefficient is <code>X[i] = q[i] * F[i]</code>, <code>q[i]</code> the quantized value (exact in f32). <code>F[0]</code> equals the 8x8 block's <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a> factor <code>T[0] * (AAN[0] * AAN[0] * 0.125)</code>.</p>
 <p><strong>2.11.4 Inverse transform.</strong> On <code>X[0..64]</code>:</p>
 <pre><code>a <span class="syn-op">=</span> X0 + X8     b <span class="syn-op">=</span> X0 - X8     c <span class="syn-op">=</span> X1 + X9     d <span class="syn-op">=</span> X1 - X9
 X0 <span class="syn-op">=</span> a + c      X1 <span class="syn-op">=</span> a - c      X8 <span class="syn-op">=</span> b + d      X9 <span class="syn-op">=</span> b - d
@@ -6542,14 +6331,9 @@ canonical kind/length prefix || body || applicable pixel results
 <td>the method 1 seed (<a href="#pack-bounded-byte-packing">Bounded byte packing</a>)</td>
 </tr>
 <tr>
-<td><code>Transfer::Srgb.table()</code> (<code>imij/src/lossy/transfer.rs</code>, 5,633 f32)</td>
-<td>7ef8bcc45320ed55617ec35985612b59</td>
-<td>16-bit sRGB code values to and from linear light (LOSSY.md &quot;Input/output&quot;)</td>
-</tr>
-<tr>
-<td><code>Transfer::Pq.table()</code> (5,633 f32)</td>
+<td><code>Transfer::Pq.table()</code> (<code>imij/src/lossy/transfer.rs</code>, 5,633 f32)</td>
 <td>534bf144ab0c745a7aca9719dd578b35</td>
-<td>the same for PQ</td>
+<td>16-bit PQ code values to and from linear light (LOSSY.md &quot;Input/output&quot;)</td>
 </tr>
 <tr>
 <td><code>Transfer::Hlg.table()</code> (5,633 f32)</td>
@@ -6557,9 +6341,9 @@ canonical kind/length prefix || body || applicable pixel results
 <td>the same for HLG</td>
 </tr>
 <tr>
-<td><code>QParams::base</code>, matrices 0-4 (<code>imij/src/lossy/mod.rs</code>; 5 x 3 x 64 f32, matrix then channel, raster order)</td>
-<td>69f0d58b3c9129d9ac3223ef213f7fd2</td>
-<td>the base tables of matrix ids 0-4 (2.8; matrix 5 is 2.8.1)</td>
+<td><code>QParams::base</code>, matrices 0-1 (<code>imij/src/lossy/qparams.rs</code>; 2 x 3 x 64 f32, matrix then channel, raster order)</td>
+<td>9f58a9944fd414cc03d9dde829769b78</td>
+<td>the base tables of matrix ids 0-1 (2.8; matrix 1 is 2.8.1)</td>
 </tr>
 <tr>
 <td><code>imij/src/bits.rs</code></td>
@@ -6568,7 +6352,7 @@ canonical kind/length prefix || body || applicable pixel results
 </tr>
 <tr>
 <td><code>imij/src/lossy/coef.rs</code></td>
-<td>f9b3e12e2b9dc1368dbc8df63a342c32</td>
+<td>c1ddc4116207f0aecadbfd4f6144e760</td>
 <td>run-level tokens, their contexts and the <a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> table <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> (<code>ac_tables</code>, 2.8)</td>
 </tr>
 <tr>
@@ -6577,33 +6361,28 @@ canonical kind/length prefix || body || applicable pixel results
 <td>the split-Huffman layout (LOSSY.md &quot;<a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a>, split-Huffman&quot;)</td>
 </tr>
 <tr>
-<td><code>imij/src/lossy/subblock.rs</code></td>
-<td>5822feb36ac6fd2b145442b514b457c0</td>
-<td>channel-layout transforms, sampling and their constants (head <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 27; <a href="https://github.com/imazen/imi/blob/main/docs/SUBBLOCKS_AND_COMPACT_STREAMS.md">Subblocks</a>)</td>
-</tr>
-<tr>
 <td><code>imij/src/lossy/dct.rs</code></td>
 <td>85efaf8b02efcec2eda9fde00490e695</td>
 <td>the 8x8 dequantization factors and inverse (its pass is 2.9.5's 8-point pass, columns then rows)</td>
 </tr>
 <tr>
 <td><code>imij/src/lossy/color.rs</code></td>
-<td>411a0809c674c17ddbc85cfd2e908577</td>
+<td>52102ea5528496f29b7080ca310892db</td>
 <td>the inverse color conversions (XYB, QYbr dispatch) and output rounding</td>
 </tr>
 <tr>
 <td><code>imij/src/lossy/qybr.rs</code></td>
-<td>f2967e0f84a5907a73af99702cf97638</td>
-<td><code>QYbr</code> (<code>coding == 2</code>) 5-parameter quadratic constant-luminance opponent inverse and bit-5 parameter bounds</td>
+<td>81a5c5a0996216c35a8116b8de056e4c</td>
+<td><code>QYbr</code> (<code>coding == 2</code>) 5-parameter quadratic constant-luminance opponent inverse and bit-4 parameter bounds</td>
 </tr>
 <tr>
 <td><code>imij/src/lossy/xyb_power.rs</code></td>
-<td>15c7223a668424379aba689cd7da0e80</td>
+<td>ea9093ce81e9665f39a3241c59004d5c</td>
 <td>V4 XYB table-free unconditional sRGB reconstruction (<code>u8_dsqrt_d4</code>/<code>u16_dsqrt_d6</code>) and linear integer inverse</td>
 </tr>
 <tr>
 <td><code>imij/src/lossy/transfer.rs</code></td>
-<td>caf7bc23fba89a4998b734474e18433b</td>
+<td>960946f03877b71e1eab5ede9afb437e</td>
 <td>how the transfer tables are generated and interpolated</td>
 </tr>
 </tbody>
@@ -6773,7 +6552,7 @@ canonical kind/length prefix || body || applicable pixel results
             <div class="wire-field b-feat"><span class="f-label">present=0x01</span></div>
             <div class="wire-field b-cod"><span class="f-label">coding=2</span><span class="f-size">QYbr</span></div>
             <div class="wire-field b-geom"><span class="f-label">W H</span></div>
-            <div class="wire-field b-data" style="flex:1"><span class="f-label"><a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a>: <a href="#imi-2-8-lossy-quantization-and-matrix-5" class="wire-link" style="color:#bbf7d0">lossy head</a> + <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a>/<a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> units</span></div>
+            <div class="wire-field b-data" style="flex:1"><span class="f-label"><a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a>: <a href="#imi-2-8-lossy-quantization-and-matrix-1" class="wire-link" style="color:#bbf7d0">lossy head</a> + <a class="term" href="#term-dc" title="The constant component of a transform block. It carries the block’s overall level.">DC</a>/<a class="term" href="#term-ac" title="The remaining transform coefficients. They describe how values vary within the block.">AC</a> units</span></div>
           </div>
         </div>
       </div>
@@ -6853,7 +6632,7 @@ canonical kind/length prefix || body || applicable pixel results
   </div>
 
 </section>
-</article><article><h2 id="glossary">Glossary</h2><dl class="glossary"><div id="term-ac"><dt>AC</dt><dd>The remaining transform coefficients. They describe how values vary within the block. <a href="#v4-2-2-lossy-setup">2.2 Lossy setup</a></dd></div><div id="term-aq"><dt>AQ</dt><dd>Adaptive quantization changes the AC step size for each block according to a code in the DC image. <a href="#imi-2-8-lossy-quantization-and-matrix-5">2.8 Lossy quantization and Matrix 5</a></dd></div><div id="term-archive-attachment"><dt>Archive attachment</dt><dd>A separately stored blob linked to an entry. The index records its key, length and digest. <a href="#imi-binding-a-target">Binding a target</a></dd></div><div id="term-blob"><dt>Blob</dt><dd>One sequence of bytes stored under a key in an archive. It can be a complete image. <a href="#set-imij-set-version-2-experimental-not-frozen">IMIJ-set version 2 — experimental, not frozen</a></dd></div><div id="term-branch"><dt>Branch</dt><dd>An index page that routes a lookup to a child using each child’s largest key. <a href="#set-branch-child-descriptors">Branch child descriptors</a></dd></div><div id="term-byte-pack"><dt>Byte pack</dt><dd>A record containing a method, decoded length and payload. Its enclosing format limits which methods are valid. <a href="#pack-bounded-byte-packing">Bounded byte packing</a></dd></div><div id="term-channel-map"><dt>Channel map</dt><dd>The rule that translates a channel’s stored samples into coded values and back. <a href="#imi-2-1-channel-maps">2.1 Channel maps</a></dd></div><div id="term-chunk"><dt>Chunk</dt><dd>A part of the outer image file identified by a four-byte tag, such as DATA. <a href="#imi-1-1-chunks">1.1 Chunks</a></dd></div><div id="term-cicp"><dt>CICP</dt><dd>Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range. <a href="#imi-1-0-header">1.0 Header</a></dd></div><div id="term-dc"><dt>DC</dt><dd>The constant component of a transform block. It carries the block’s overall level. <a href="#v4-5-one-authority-for-dc-geometry-and-unit-identity">5. One authority for DC geometry and unit identity</a></dd></div><div id="term-dct"><dt>DCT</dt><dd>A discrete cosine transform expresses a block of samples as DC and AC coefficients. <a href="#imi-2-8-lossy-quantization-and-matrix-5">2.8 Lossy quantization and Matrix 5</a></dd></div><div id="term-digest"><dt>Digest</dt><dd>A value computed over specified bytes. The reader compares it with the stored value to check those bytes. <a href="#imi-1-4-2-digest-algorithms">1.4.2 Digest algorithms</a></dd></div><div id="term-fourcc"><dt>FourCC</dt><dd>A four-byte identifier. Capitalization matters. For example, fRAM marks a frame. <a href="#imi-1-1-chunks">1.1 Chunks</a></dd></div><div id="term-gain-map"><dt>Gain map</dt><dd>A second image that adjusts the brightness of a base image for a different display range. <a href="#imi-1-2-gain-map-gmap">1.2 Gain map (gMAP)</a></dd></div><div id="term-group"><dt>Group</dt><dd>A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream. <a href="#v4-5-one-authority-for-dc-geometry-and-unit-identity">5. One authority for DC geometry and unit identity</a></dd></div><div id="term-image-directory"><dt>Image directory</dt><dd>The image index. Its entries locate framed objects and spatial tiles. A writer can store it at the front or the end, or omit it. <a href="#v4-6-one-index-schema-including-model-definitions">6. One index schema, including model definitions</a></dd></div><div id="term-index-page"><dt>Index page</dt><dd>One independently addressable part of an archive index. A page can be a branch or a leaf. <a href="#set-index-pages">Index pages</a></dd></div><div id="term-lane"><dt>Lane</dt><dd>One of the parallel streams within a stripe. <a href="#imi-2-3-stripes-and-lanes">2.3 Stripes and lanes</a></dd></div><div id="term-leaf"><dt>Leaf</dt><dd>An index page that maps keys to blob offsets, lengths, digests and summaries. <a href="#set-leaf-columns">Leaf columns</a></dd></div><div id="term-med"><dt>MED</dt><dd>Median edge detector. It limits the gradient prediction to the range between the bytes immediately above and to the left. <a href="#v4-row-prediction">Row prediction</a></dd></div><div id="term-model"><dt>Model</dt><dd>Tables and parameters that tell the entropy decoder how to interpret a stream of symbols. <a href="#v4-4-one-model-definition-and-one-model-id-at-use">4. One model definition and one model ID at use</a></dd></div><div id="term-near-lossless"><dt>Near-lossless</dt><dd>Numeric coding that allows a declared maximum reconstruction error in the sample domain. <a href="#imi-2-6-near-lossless-images-feature-near-lossless">2.6 Near-lossless images (feature near_lossless)</a></dd></div><div id="term-parent-block"><dt>Parent block</dt><dd>An 8 × 8 block that may take part in a larger transform. <a href="#imi-2-9-superblocks-feature-superblocks">2.9 Superblocks (feature superblocks)</a></dd></div><div id="term-plane-plan"><dt>Plane plan</dt><dd>The transform or sampling layout selected for one color plane of an 8 × 8 parent block. <a href="#v4-3-one-settings-grammar">3. One settings grammar</a></dd></div><div id="term-plane-set"><dt>Plane set</dt><dd>A collection of named planes and levels stored alongside a primary image. <a href="#v4-1-1-plane-set-composition">1.1 Plane-set composition</a></dd></div><div id="term-plane"><dt>Plane</dt><dd>A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions. <a href="#v4-planar-images">Planar images</a></dd></div><div id="term-quantizer"><dt>Quantizer</dt><dd>Sets the step size used to turn a transform coefficient into an integer code. <a href="#imi-2-8-lossy-quantization-and-matrix-5">2.8 Lossy quantization and Matrix 5</a></dd></div><div id="term-rans"><dt>rANS</dt><dd>Range asymmetric numeral systems. The decoder recovers one symbol at a time from an integer state and a frequency table. <a href="#imi-3-entropy-coding-interleaved-rans">3. Entropy coding: interleaved rANS</a></dd></div><div id="term-record"><dt>Record</dt><dd>A numbered item with a length and a body. Where it occurs determines how to interpret the number. <a href="#imi-0-primitives-features-and-profiles">0. Primitives, features and profiles</a></dd></div><div id="term-roi"><dt>ROI</dt><dd>Region of interest. A crop reader needs only the groups covering that region and their dependencies. <a href="#v4-6-one-index-schema-including-model-definitions">6. One index schema, including model definitions</a></dd></div><div id="term-seed-bank"><dt>Seed bank</dt><dd>A built-in set of tables that a model can select by ID instead of storing every frequency. <a href="#imi-seed-tables-2026-10-07">Seed tables</a></dd></div><div id="term-segment"><dt>Segment</dt><dd>The entries, index and footer written together by one archive commit. <a href="#set-appending-and-scale">Appending and scale</a></dd></div><div id="term-slot"><dt>Slot</dt><dd>A position for a coded value after channel mapping. A constant channel can use no slot at all. <a href="#imi-2-2-slots">2.2 Slots</a></dd></div><div id="term-spatial-tile"><dt>Spatial tile</dt><dd>A rectangle whose groups sit together on disk. One range read can supply several workers. <a href="#v4-5-1-spatial-tiles-and-physical-order">5.1 Spatial tiles and physical order</a></dd></div><div id="term-stripe"><dt>Stripe</dt><dd>A band of sample rows coded together. A stripe splits work into lanes. <a href="#imi-2-3-stripes-and-lanes">2.3 Stripes and lanes</a></dd></div><div id="term-superblock"><dt>Superblock</dt><dd>A larger transform made by merging adjacent 8 × 8 parent blocks. <a href="#imi-2-9-superblocks-feature-superblocks">2.9 Superblocks (feature superblocks)</a></dd></div><div id="term-transform-cell"><dt>Transform cell</dt><dd>A 16 × 16 region where the decoder resolves partition and transform settings. <a href="#v4-3-one-settings-grammar">3. One settings grammar</a></dd></div><div id="term-unit-record"><dt>Unit record</dt><dd>A framed piece of image data. Its kind says whether it carries DC, alpha, AC, exact blocks or a numeric stripe. <a href="#imi-2-7-unit-records-v4-data-framing">2.7 Unit records (V4 DATA framing)</a></dd></div><div id="term-varint"><dt>Varint</dt><dd>An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding. <a href="#imi-0-primitives-features-and-profiles">0. Primitives, features and profiles</a></dd></div><div id="term-view"><dt>View</dt><dd>A named way to display an original, reduced image or preview backed by the primary image or a plane level. <a href="#v4-1-2-native-image-views">1.2 Native image views</a></dd></div></dl></article>
+</article><article><h2 id="glossary">Glossary</h2><dl class="glossary"><div id="term-ac"><dt>AC</dt><dd>The remaining transform coefficients. They describe how values vary within the block. <a href="#v4-2-2-lossy-setup">2.2 Lossy setup</a></dd></div><div id="term-aq"><dt>AQ</dt><dd>Adaptive quantization changes the AC step size for each block according to a code in the DC image. <a href="#imi-2-8-lossy-quantization-and-matrix-1">2.8 Lossy quantization and Matrix 1</a></dd></div><div id="term-archive-attachment"><dt>Archive attachment</dt><dd>A separately stored blob linked to an entry. The index records its key, length and digest. <a href="#imi-binding-a-target">Binding a target</a></dd></div><div id="term-blob"><dt>Blob</dt><dd>One sequence of bytes stored under a key in an archive. It can be a complete image. <a href="#set-imij-set-version-2-experimental-not-frozen">IMIJ-set version 2 — experimental, not frozen</a></dd></div><div id="term-branch"><dt>Branch</dt><dd>An index page that routes a lookup to a child using each child’s largest key. <a href="#set-branch-child-descriptors">Branch child descriptors</a></dd></div><div id="term-byte-pack"><dt>Byte pack</dt><dd>A record containing a method, decoded length and payload. Its enclosing format limits which methods are valid. <a href="#pack-bounded-byte-packing">Bounded byte packing</a></dd></div><div id="term-channel-map"><dt>Channel map</dt><dd>The rule that translates a channel’s stored samples into coded values and back. <a href="#imi-2-1-channel-maps">2.1 Channel maps</a></dd></div><div id="term-chunk"><dt>Chunk</dt><dd>A part of the outer image file identified by a four-byte tag, such as DATA. <a href="#imi-1-1-chunks">1.1 Chunks</a></dd></div><div id="term-cicp"><dt>CICP</dt><dd>Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range. <a href="#imi-1-0-header">1.0 Header</a></dd></div><div id="term-dc"><dt>DC</dt><dd>The constant component of a transform block. It carries the block’s overall level. <a href="#v4-5-one-authority-for-dc-geometry-and-unit-identity">5. One authority for DC geometry and unit identity</a></dd></div><div id="term-dct"><dt>DCT</dt><dd>A discrete cosine transform expresses a block of samples as DC and AC coefficients. <a href="#imi-2-8-lossy-quantization-and-matrix-1">2.8 Lossy quantization and Matrix 1</a></dd></div><div id="term-digest"><dt>Digest</dt><dd>A value computed over specified bytes. The reader compares it with the stored value to check those bytes. <a href="#imi-1-4-2-digest-algorithms">1.4.2 Digest algorithms</a></dd></div><div id="term-fourcc"><dt>FourCC</dt><dd>A four-byte identifier. Capitalization matters. For example, fRAM marks a frame. <a href="#imi-1-1-chunks">1.1 Chunks</a></dd></div><div id="term-gain-map"><dt>Gain map</dt><dd>A second image that adjusts the brightness of a base image for a different display range. <a href="#imi-1-2-gain-map-gmap">1.2 Gain map (gMAP)</a></dd></div><div id="term-group"><dt>Group</dt><dd>A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream. <a href="#v4-5-one-authority-for-dc-geometry-and-unit-identity">5. One authority for DC geometry and unit identity</a></dd></div><div id="term-image-directory"><dt>Image directory</dt><dd>The image index. Its entries locate framed objects and spatial tiles. A writer can store it at the front or the end, or omit it. <a href="#v4-6-one-index-schema-including-model-definitions">6. One index schema, including model definitions</a></dd></div><div id="term-index-page"><dt>Index page</dt><dd>One independently addressable part of an archive index. A page can be a branch or a leaf. <a href="#set-index-pages">Index pages</a></dd></div><div id="term-lane"><dt>Lane</dt><dd>One of the parallel streams within a stripe. <a href="#imi-2-3-stripes-and-lanes">2.3 Stripes and lanes</a></dd></div><div id="term-leaf"><dt>Leaf</dt><dd>An index page that maps keys to blob offsets, lengths, digests and summaries. <a href="#set-leaf-columns">Leaf columns</a></dd></div><div id="term-med"><dt>MED</dt><dd>Median edge detector. It limits the gradient prediction to the range between the bytes immediately above and to the left. <a href="#v4-row-prediction">Row prediction</a></dd></div><div id="term-model"><dt>Model</dt><dd>Tables and parameters that tell the entropy decoder how to interpret a stream of symbols. <a href="#v4-4-one-model-definition-and-one-model-id-at-use">4. One model definition and one model ID at use</a></dd></div><div id="term-near-lossless"><dt>Near-lossless</dt><dd>Numeric coding that allows a declared maximum reconstruction error in the sample domain. <a href="#imi-2-6-near-lossless-images-feature-near-lossless">2.6 Near-lossless images (feature near_lossless)</a></dd></div><div id="term-parent-block"><dt>Parent block</dt><dd>An 8 × 8 block that may take part in a larger transform. <a href="#imi-2-9-superblocks-feature-superblocks">2.9 Superblocks (feature superblocks)</a></dd></div><div id="term-plane-plan"><dt>Plane plan</dt><dd>The transform or sampling layout selected for one color plane of an 8 × 8 parent block. <a href="#v4-3-one-settings-grammar">3. One settings grammar</a></dd></div><div id="term-plane-set"><dt>Plane set</dt><dd>A collection of named planes and levels stored alongside a primary image. <a href="#v4-1-1-plane-set-composition">1.1 Plane-set composition</a></dd></div><div id="term-plane"><dt>Plane</dt><dd>A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions. <a href="#v4-planar-images">Planar images</a></dd></div><div id="term-quantizer"><dt>Quantizer</dt><dd>Sets the step size used to turn a transform coefficient into an integer code. <a href="#imi-2-8-lossy-quantization-and-matrix-1">2.8 Lossy quantization and Matrix 1</a></dd></div><div id="term-rans"><dt>rANS</dt><dd>Range asymmetric numeral systems. The decoder recovers one symbol at a time from an integer state and a frequency table. <a href="#imi-3-entropy-coding-interleaved-rans">3. Entropy coding: interleaved rANS</a></dd></div><div id="term-record"><dt>Record</dt><dd>A numbered item with a length and a body. Where it occurs determines how to interpret the number. <a href="#imi-0-primitives-features-and-profiles">0. Primitives, features and profiles</a></dd></div><div id="term-roi"><dt>ROI</dt><dd>Region of interest. A crop reader needs only the groups covering that region and their dependencies. <a href="#v4-6-one-index-schema-including-model-definitions">6. One index schema, including model definitions</a></dd></div><div id="term-seed-bank"><dt>Seed bank</dt><dd>A built-in set of tables that a model can select by ID instead of storing every frequency. <a href="#imi-seed-tables-2026-10-07">Seed tables</a></dd></div><div id="term-segment"><dt>Segment</dt><dd>The entries, index and footer written together by one archive commit. <a href="#set-appending-and-scale">Appending and scale</a></dd></div><div id="term-slot"><dt>Slot</dt><dd>A position for a coded value after channel mapping. A constant channel can use no slot at all. <a href="#imi-2-2-slots">2.2 Slots</a></dd></div><div id="term-spatial-tile"><dt>Spatial tile</dt><dd>A rectangle whose groups sit together on disk. One range read can supply several workers. <a href="#v4-5-1-spatial-tiles-and-physical-order">5.1 Spatial tiles and physical order</a></dd></div><div id="term-stripe"><dt>Stripe</dt><dd>A band of sample rows coded together. A stripe splits work into lanes. <a href="#imi-2-3-stripes-and-lanes">2.3 Stripes and lanes</a></dd></div><div id="term-superblock"><dt>Superblock</dt><dd>A larger transform made by merging adjacent 8 × 8 parent blocks. <a href="#imi-2-9-superblocks-feature-superblocks">2.9 Superblocks (feature superblocks)</a></dd></div><div id="term-transform-cell"><dt>Transform cell</dt><dd>A 16 × 16 region where the decoder resolves partition and transform settings. <a href="#v4-3-one-settings-grammar">3. One settings grammar</a></dd></div><div id="term-unit-record"><dt>Unit record</dt><dd>A framed piece of image data. Its kind says whether it carries DC, alpha, AC, exact blocks or a numeric stripe. <a href="#imi-2-7-unit-records-v4-data-framing">2.7 Unit records (V4 DATA framing)</a></dd></div><div id="term-varint"><dt>Varint</dt><dd>An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding. <a href="#imi-0-primitives-features-and-profiles">0. Primitives, features and profiles</a></dd></div><div id="term-view"><dt>View</dt><dd>A named way to display an original, reduced image or preview backed by the primary image or a plane level. <a href="#v4-1-2-native-image-views">1.2 Native image views</a></dd></div></dl></article>
       </div>
     </div>
     <a class="find-term" href="#toc-filter">Find a term ↑</a>

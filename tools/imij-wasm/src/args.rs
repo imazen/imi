@@ -2,9 +2,8 @@
 //! encoder's own validation reports invalid combinations.
 
 use imij::{
-    ChannelSampling, Channels, Cicp, DecodeSpeed, FastLzBackend, FastLzFilterSearch, FastLzPreset,
-    ImiEncoderConfig, LosslessTuning, LossyChannelLayout, LossyColor, LossyEntropy, LossyTransform,
-    LossyTuning, SampleType,
+    Channels, Cicp, DecodeSpeed, FastLzBackend, FastLzFilterSearch, FastLzPreset, ImiEncoderConfig,
+    LosslessTuning, LossyColor, LossyEntropy, LossyTuning, SampleType,
 };
 
 pub struct RawInput {
@@ -87,32 +86,6 @@ fn parse_column_groups(s: &str) -> Result<Option<u32>, String> {
         "none" | "0" => Ok(Some(0)),
         _ => Ok(Some(u32v(s, "column-groups")?)),
     }
-}
-
-fn layout(s: &str) -> Result<LossyChannelLayout, String> {
-    let (t, s_) = match s.split_once(',') {
-        Some((t, s)) => (t, s),
-        None => (s, "full"),
-    };
-    let transform = match t {
-        "dct8" => LossyTransform::Dct8,
-        "dct4" => LossyTransform::Dct4,
-        "dct2" => LossyTransform::Dct2,
-        "adaptive4" => LossyTransform::Adaptive4,
-        _ => {
-            return Err(format!(
-                "bad layout transform {t:?} (dct8|dct4|dct2|adaptive4)"
-            ));
-        }
-    };
-    let sampling = match s_ {
-        "full" => ChannelSampling::Full,
-        "h" => ChannelSampling::HalfHorizontal,
-        "v" => ChannelSampling::HalfVertical,
-        "both" => ChannelSampling::HalfBoth,
-        _ => return Err(format!("bad layout sampling {s_:?} (full|h|v|both)")),
-    };
-    Ok(LossyChannelLayout::new(transform, sampling))
 }
 
 impl EncodeArgs {
@@ -371,26 +344,8 @@ impl EncodeArgs {
                 }
                 "--stripe-block-rows" => ly
                     .set_stripe_block_rows(u32v(val!("--stripe-block-rows"), "stripe-block-rows")?),
-                "--aq-gamma" => {
-                    ly.set_aq_gamma(f32v(val!("--aq-gamma"), "aq-gamma")?);
-                }
-                "--aq-r0" => {
-                    ly.set_aq_r0(f32v(val!("--aq-r0"), "aq-r0")?);
-                }
-                "--layout-1" => {
-                    let mut layouts = ly.channel_layouts();
-                    layouts[0] = layout(val!("--layout-1"))?;
-                    ly.set_channel_layouts(layouts);
-                }
-                "--layout-2" => {
-                    let mut layouts = ly.channel_layouts();
-                    layouts[1] = layout(val!("--layout-2"))?;
-                    ly.set_channel_layouts(layouts);
-                }
-                "--layout-3" => {
-                    let mut layouts = ly.channel_layouts();
-                    layouts[2] = layout(val!("--layout-3"))?;
-                    ly.set_channel_layouts(layouts);
+                "--small-transforms" => {
+                    ly.set_small_transforms(onoff(val!("--small-transforms"), "small-transforms")?);
                 }
                 "--round" => {
                     ly.set_round(f32v(val!("--round"), "round")?);
@@ -435,12 +390,6 @@ impl EncodeArgs {
                         "off" => Some(0.0),
                         v => Some(f32v(v, "exact-blocks")?),
                     });
-                }
-                "--local-ans-contexts" => {
-                    ly.set_local_ans_contexts(onoff(
-                        val!("--local-ans-contexts"),
-                        "local-ans-contexts",
-                    )?);
                 }
                 other => return Err(format!("unknown option {other:?}")),
             }
@@ -564,13 +513,13 @@ mod quick_bits_tests {
             "0.5",
             "--exact-blocks",
             "0.25",
-            "--local-ans-contexts",
+            "--small-transforms",
             "on",
         ])
         .unwrap();
         assert_eq!(ly.mode.lossy_tuning().unwrap().ac_scale(), 0.5);
         assert_eq!(ly.mode.lossy_tuning().unwrap().exact_blocks(), Some(0.25));
-        assert!(ly.mode.lossy_tuning().unwrap().local_ans_contexts());
+        assert!(ly.mode.lossy_tuning().unwrap().small_transforms());
 
         for bad in [
             &["--lossless", "--fast-lz", "bogus"][..],

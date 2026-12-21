@@ -139,11 +139,9 @@ impl ImiEncoderConfig {
     /// coding controls can take the output outside the profile.
     pub fn lossy_fixed_8x8_photo(quality: impl Into<LossyQuality>) -> Self {
         Self::lossy(quality).tune_lossy(|tuning| {
-            tuning.channel_layouts = [crate::LossyChannelLayout::default(); 3];
             tuning.exact_blocks = Some(0.0);
             tuning.adaptive_partitions = false;
             tuning.small_transforms = false;
-            tuning.aq_gamma = 0.0;
         })
     }
 
@@ -1155,8 +1153,6 @@ pub struct LossyTuning {
     pub(crate) color: crate::LossyColor,
     /// Whether `color` was explicitly chosen (prevents `DecodeSpeed` from overriding it).
     pub(crate) color_explicit: bool,
-    /// Per-color-plane transform and sampling.
-    pub(crate) channel_layouts: [crate::LossyChannelLayout; 3],
     /// Compact rANS restart states where smaller (default on).
     pub(crate) compact_streams: bool,
     /// Stripe height in block rows; 0 (default) = automatic per decode speed.
@@ -1185,19 +1181,11 @@ pub struct LossyTuning {
     /// Uniform AC step multiplier, leaving DC steps unchanged (`0.25`, `0.5`,
     /// `1`, `2`, or `4`; default `1.0`).
     pub(crate) ac_scale: f32,
-    /// Opt into independent ANS AC-unit models (Lossy 0.5; default `false`).
-    pub(crate) local_ans_contexts: bool,
-    /// Re-express existing lossy transform choices through scoped defaults.
-    pub(crate) coding_defaults: bool,
     /// Opt into typed independent DC/AC model references.
     pub(crate) model_references: bool,
-    /// Consecutive AC-stripe counts covered by each DC rectangle.
-    pub(crate) dc_coverage: Option<Vec<Vec<u32>>>,
     pub(crate) round: f32,
     pub(crate) max_ac_tables: usize,
     pub(crate) channel_mul: Option<[f32; 3]>,
-    pub(crate) aq_gamma: f32,
-    pub(crate) aq_r0: f32,
     pub(crate) matrix: u8,
     #[cfg(feature = "lab")]
     #[doc(hidden)]
@@ -1215,8 +1203,6 @@ pub struct LossyLab {
     pub rdoq_lambda: f32,
     pub rdoq_policy: u8,
     pub trellis: Option<crate::LossyTrellis>,
-    pub aq_map: Option<alloc::sync::Arc<[u8]>>,
-    pub aq_field: Option<crate::LossyAqField>,
     /// Lab bank identity; zero disables selection. No policy bits are packed here.
     pub seed_bank: u64,
     #[cfg(feature = "lab")]
@@ -1232,7 +1218,6 @@ impl Default for LossyTuning {
         Self {
             color: d.color,
             color_explicit: false,
-            channel_layouts: d.channel_layouts,
             compact_streams: d.compact_streams,
             stripe_block_rows: d.stripe_block_rows,
             entropy: d.entropy,
@@ -1242,15 +1227,10 @@ impl Default for LossyTuning {
             adaptive_partitions: d.adaptive_partitions,
             qybr_params: d.qybr_params,
             ac_scale: d.ac_scale,
-            local_ans_contexts: d.local_ans_contexts,
-            coding_defaults: d.coding_defaults,
             model_references: d.model_references,
-            dc_coverage: d.dc_coverage,
             round: d.round,
             max_ac_tables: d.max_ac_tables,
             channel_mul: d.channel_mul,
-            aq_gamma: d.aq_gamma,
-            aq_r0: d.aq_r0,
             matrix: d.matrix,
             #[cfg(feature = "lab")]
             lab: Box::new(LossyLab {
@@ -1258,8 +1238,6 @@ impl Default for LossyTuning {
                 rdoq_lambda: d.rdoq_lambda,
                 rdoq_policy: d.rdoq_policy,
                 trellis: d.trellis,
-                aq_map: d.aq_map,
-                aq_field: d.aq_field,
                 seed_bank: d.seed_bank,
                 #[cfg(feature = "lab")]
                 seed_exact: d.seed_exact,
@@ -1277,14 +1255,6 @@ impl LossyTuning {
     pub fn set_color(&mut self, color: crate::LossyColor) {
         self.color = color;
         self.color_explicit = true;
-    }
-
-    pub fn channel_layouts(&self) -> [crate::LossyChannelLayout; 3] {
-        self.channel_layouts
-    }
-
-    pub fn set_channel_layouts(&mut self, channel_layouts: [crate::LossyChannelLayout; 3]) {
-        self.channel_layouts = channel_layouts;
     }
 
     pub fn compact_streams(&self) -> bool {
@@ -1355,32 +1325,12 @@ impl LossyTuning {
         self.ac_scale = ac_scale;
     }
 
-    pub fn set_local_ans_contexts(&mut self, local_ans_contexts: bool) {
-        self.local_ans_contexts = local_ans_contexts;
-    }
-
-    pub fn coding_defaults(&self) -> bool {
-        self.coding_defaults
-    }
-
-    pub fn set_coding_defaults(&mut self, coding_defaults: bool) {
-        self.coding_defaults = coding_defaults;
-    }
-
     pub fn model_references(&self) -> bool {
         self.model_references
     }
 
     pub fn set_model_references(&mut self, model_references: bool) {
         self.model_references = model_references;
-    }
-
-    pub fn dc_coverage(&self) -> Option<&[Vec<u32>]> {
-        self.dc_coverage.as_deref()
-    }
-
-    pub fn set_dc_coverage(&mut self, dc_coverage: Option<Vec<Vec<u32>>>) {
-        self.dc_coverage = dc_coverage;
     }
 
     #[cfg(feature = "lab")]
@@ -1401,10 +1351,6 @@ impl LossyTuning {
     /// Override [`crate::LossyColor::QYbr`] parameters (`None` auto-derives from CICP).
     pub fn with_qybr_params(mut self, params: Option<crate::QYbrParams>) -> Self {
         self.qybr_params = params;
-        self
-    }
-    pub fn with_channel_layouts(mut self, layouts: [crate::LossyChannelLayout; 3]) -> Self {
-        self.channel_layouts = layouts;
         self
     }
     pub fn with_compact_streams(mut self, enabled: bool) -> Self {
@@ -1444,28 +1390,9 @@ impl LossyTuning {
     pub const fn ac_scale(&self) -> f32 {
         self.ac_scale
     }
-    /// Opt into independent ANS AC-unit models (Lossy 0.5; default `false`).
-    pub fn with_local_ans_contexts(mut self, enabled: bool) -> Self {
-        self.local_ans_contexts = enabled;
-        self
-    }
-    /// Whether independent ANS AC-unit models are enabled (default `false`).
-    pub const fn local_ans_contexts(&self) -> bool {
-        self.local_ans_contexts
-    }
-    /// Re-express existing lossy transform choices through scoped defaults.
-    pub fn with_coding_defaults(mut self, enabled: bool) -> Self {
-        self.coding_defaults = enabled;
-        self
-    }
     /// Opt into typed independent DC/AC model references.
     pub fn with_model_references(mut self, enabled: bool) -> Self {
         self.model_references = enabled;
-        self
-    }
-    /// Consecutive AC-stripe counts covered by each DC rectangle.
-    pub fn with_dc_coverage(mut self, counts: Vec<Vec<u32>>) -> Self {
-        self.dc_coverage = Some(counts);
         self
     }
     #[doc(hidden)]
@@ -1503,30 +1430,6 @@ impl LossyTuning {
         self
     }
     #[doc(hidden)]
-    pub fn with_aq_gamma(mut self, aq_gamma: f32) -> Self {
-        self.aq_gamma = aq_gamma;
-        self
-    }
-    #[doc(hidden)]
-    pub fn set_aq_gamma(&mut self, aq_gamma: f32) -> &mut Self {
-        self.aq_gamma = aq_gamma;
-        self
-    }
-    #[doc(hidden)]
-    pub const fn aq_gamma(&self) -> f32 {
-        self.aq_gamma
-    }
-    #[doc(hidden)]
-    pub fn with_aq_r0(mut self, aq_r0: f32) -> Self {
-        self.aq_r0 = aq_r0;
-        self
-    }
-    #[doc(hidden)]
-    pub fn set_aq_r0(&mut self, aq_r0: f32) -> &mut Self {
-        self.aq_r0 = aq_r0;
-        self
-    }
-    #[doc(hidden)]
     pub fn with_matrix(mut self, matrix: u8) -> Self {
         self.matrix = matrix;
         self
@@ -1541,7 +1444,6 @@ impl LossyTuning {
         let t = self.clone();
         LossyConfig {
             color: t.color,
-            channel_layouts: t.channel_layouts,
             compact_streams: t.compact_streams,
             stripe_block_rows: t.stripe_block_rows,
             entropy: t.entropy,
@@ -1551,15 +1453,10 @@ impl LossyTuning {
             adaptive_partitions: t.adaptive_partitions,
             qybr_params: t.qybr_params,
             ac_scale: t.ac_scale,
-            local_ans_contexts: t.local_ans_contexts,
-            coding_defaults: t.coding_defaults,
             model_references: t.model_references,
-            dc_coverage: t.dc_coverage,
             round: t.round,
             max_ac_tables: t.max_ac_tables,
             channel_mul: t.channel_mul,
-            aq_gamma: t.aq_gamma,
-            aq_r0: t.aq_r0,
             matrix: t.matrix,
             #[cfg(feature = "lab")]
             lf_pred: t.lab.lf_pred,
@@ -1569,10 +1466,6 @@ impl LossyTuning {
             rdoq_policy: t.lab.rdoq_policy,
             #[cfg(feature = "lab")]
             trellis: t.lab.trellis,
-            #[cfg(feature = "lab")]
-            aq_map: t.lab.aq_map,
-            #[cfg(feature = "lab")]
-            aq_field: t.lab.aq_field,
             #[cfg(feature = "lab")]
             seed_bank: t.lab.seed_bank,
             #[cfg(feature = "lab")]
