@@ -267,7 +267,12 @@ impl RangePyramid {
         height: u32,
     ) -> Result<Uint8ClampedArray, JsError> {
         let rgba_len = self.decode_rgba_into(id, x, y, width, height)?;
-        let out = Uint8ClampedArray::from(&self.rgba[..rgba_len]);
+        let len_u32 = u32::try_from(rgba_len).map_err(|_| super::js_err(imij::Error::TooLarge))?;
+        // Avoid `Uint8ClampedArray::from(&[u8])`: wasm-bindgen routes that through
+        // `new Uint8ClampedArray(Uint8Array)`, which triggers a slow element-wise
+        // clamping loop in V8 (~22x slower than `copy_from` / `TypedArray.set`).
+        let out = Uint8ClampedArray::new_with_length(len_u32);
+        out.copy_from(&self.rgba[..rgba_len]);
         if self.rgba.capacity() > MAX_RETAINED_SCRATCH {
             self.rgba = Vec::new();
         }

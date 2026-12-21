@@ -250,6 +250,18 @@ pub(crate) struct Tables {
     /// Per run-level EOB e: rows and columns spanned by zigzag positions
     /// 1..=e of a unit (0 for e = 0); bounds the nonzero spectrum.
     pub(super) zz_ext: [(u8, u8); 64],
+    /// Per run-level EOB e: raster rows spanned in columns 0..4 (`zz_er_lo`)
+    /// and columns 4..8 (`zz_er_hi`) by zigzag positions 1..=e (0 when empty).
+    #[cfg_attr(
+        not(all(target_arch = "wasm32", target_feature = "simd128")),
+        allow(dead_code)
+    )]
+    pub(super) zz_er_lo: [u8; 64],
+    #[cfg_attr(
+        not(all(target_arch = "wasm32", target_feature = "simd128")),
+        allow(dead_code)
+    )]
+    pub(super) zz_er_hi: [u8; 64],
 }
 
 impl Tables {
@@ -275,18 +287,31 @@ impl Tables {
             })
         });
         let mut zz_ext = [(0u8, 0u8); 64];
-        let (mut rows, mut cols) = (0u8, 0u8);
+        let mut zz_er_lo = [0u8; 64];
+        let mut zz_er_hi = [0u8; 64];
+        let (mut rows, mut cols, mut rlo, mut rhi) = (0u8, 0u8, 0u8, 0u8);
         for e in 1..64 {
             let z = ZIGZAG[e];
-            rows = rows.max(z / 8 + 1);
-            cols = cols.max(z % 8 + 1);
+            let r = z / 8 + 1;
+            let c = z % 8;
+            rows = rows.max(r);
+            cols = cols.max(c + 1);
+            if c < 4 {
+                rlo = rlo.max(r);
+            } else {
+                rhi = rhi.max(r);
+            }
             zz_ext[e] = (rows, cols);
+            zz_er_lo[e] = rlo;
+            zz_er_hi[e] = rhi;
         }
         Self {
             dq,
             sc,
             dc_step: steps.map(|s| s[0]),
             zz_ext,
+            zz_er_lo,
+            zz_er_hi,
         }
     }
 }
@@ -399,6 +424,18 @@ fn unit_extent(t: &Tables, mode: LossyEntropy, e: u8) -> (u8, u8) {
     }
 }
 
+/// Exact per-4-column row extents `(er_lo, er_hi, ec)` of a unit's raster
+/// from its entropy count `e`.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+fn unit_extent_halves(t: &Tables, mode: LossyEntropy, e: u8) -> (u8, u8, u8) {
+    let idx = match mode {
+        LossyEntropy::RunLevel => e as usize & 63,
+        LossyEntropy::SplitHuf => (e as usize * 4).min(63),
+    };
+    (t.zz_er_lo[idx], t.zz_er_hi[idx], t.zz_ext[idx].1)
+}
+
 /// Reconstructs the merged block of shape `s` whose top-left parent is
 /// block (`r`, `x0`) of a unit `bw` blocks wide into `dst`: per plane the
 /// parents' DCs become the LLF coefficients, the quadrant origins and the
@@ -496,6 +533,7 @@ pub(super) fn recon_stripe<const BOUNDED: bool>(
     out: &mut [&mut [u8]],
     simd: bool,
     q: &mut [i32],
+    dc: Option<&[i32]>,
     eobs: &[u8],
     planes: &mut Vec<f32>,
     lin: &mut Vec<f32>,
@@ -529,9 +567,19 @@ pub(super) fn recon_stripe<const BOUNDED: bool>(
             simd && !small.int
         }
     };
+    let dc = if !fused_simd {
+        if let Some(d) = dc {
+            super::fill_dc(q, d, by1 - by0, g.bw);
+        }
+        None
+    } else {
+        dc
+    };
     let (a, b) = planes.split_at_mut(band);
     let (mut cur, mut nxt): (&mut [f32], &mut [f32]) = (a, b);
     let track_flat = fused_simd && pb <= 32 && p.layouts == [LossyChannelLayout::default(); 3];
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let wasm_kc4 = kernel::Kc4::new();
     for px0 in (0..g.bw).step_by(pb) {
         let px1 = (px0 + pb).min(g.bw);
         let mut flat_cur = 0u32;
@@ -573,6 +621,7 @@ pub(super) fn recon_stripe<const BOUNDED: bool>(
                         r,
                         (bx0, bx1),
                         q,
+                        dc,
                         eobs,
                         out,
                         lin,
@@ -589,6 +638,7 @@ pub(super) fn recon_stripe<const BOUNDED: bool>(
                         t,
                         mode,
                         q,
+                        dc,
                         eobs,
                         r,
                         g.bw,
@@ -601,6 +651,8 @@ pub(super) fn recon_stripe<const BOUNDED: bool>(
                         ps,
                         small,
                         clear_q,
+                        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+                        &wasm_kc4,
                     );
                     if track_flat {
                         flat_cur |= ft;

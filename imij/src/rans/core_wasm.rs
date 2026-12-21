@@ -89,7 +89,7 @@ pub(crate) fn refill_wasm128(
         ],
     );
     *wp += mask.count_ones() as usize;
-    u32x8::blend(need, value.shl_const::<16>() | refill, value)
+    crate::wasm_relaxed::sel_u32x8_wasm128(token, need, value.shl_const::<16>() | refill, value)
 }
 
 /// 8-lane wasm128 rANS renormalization refill on a pair of raw `v128` quarters,

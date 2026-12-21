@@ -25,6 +25,13 @@ use archmage::prelude::*;
 use magetypes::simd::backends::{F32x8Backend, F32x8Convert};
 use magetypes::simd::generic::{f32x8 as vf8, i32x8 as vi8};
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[path = "kernel_wasm128.rs"]
+mod wasm128;
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+pub(crate) use wasm128::Kc4;
+
 #[cfg(all(test, feature = "lab"))]
 #[path = "kernel_study.rs"]
 mod study;
@@ -529,7 +536,7 @@ fn pass8_nz<T: F32x8Backend>(k: &Kc<T>, v: &mut [vf8<T>; 8], nz: usize) {
     }
 }
 
-#[magetypes(define(f32x8), v4(cfg(avx512)), v3, neon, wasm128, scalar)]
+#[magetypes(define(f32x8), v4(cfg(avx512)), v3, neon, scalar)]
 fn pass16_body_tier(_token: Token, k: &Kc<Token>, v: &mut [vf8<Token>; 16], nz: usize) {
     match nz {
         2 => pass16_2(k, v),
@@ -707,7 +714,7 @@ fn make_src_ch<const PW: usize, const PH: usize>(
     src
 }
 
-#[magetypes(define(f32x8, i32x8), v4(cfg(avx512)), v3, neon, wasm128, scalar)]
+#[magetypes(define(f32x8, i32x8), v4(cfg(avx512)), v3, neon, scalar)]
 #[allow(clippy::too_many_arguments)]
 fn group_channel_16x16(
     token: Token,
@@ -827,7 +834,7 @@ fn group_channel_16x16(
     }
 }
 
-#[magetypes(define(f32x8, i32x8), v4(cfg(avx512)), v3, neon, wasm128, scalar)]
+#[magetypes(define(f32x8, i32x8), v4(cfg(avx512)), v3, neon, scalar)]
 #[allow(clippy::too_many_arguments)]
 fn group_channel_16x8(
     token: Token,
@@ -912,7 +919,7 @@ fn group_channel_16x8(
     store_tile8(top, ch, stride, off + 8, &out1);
 }
 
-#[magetypes(define(f32x8, i32x8), v4(cfg(avx512)), v3, neon, wasm128, scalar)]
+#[magetypes(define(f32x8, i32x8), v4(cfg(avx512)), v3, neon, scalar)]
 #[allow(clippy::too_many_arguments)]
 fn group_channel_8x16(
     token: Token,
@@ -1224,184 +1231,13 @@ fn recon_run_impl(
     (flat_top, flat_bot)
 }
 
-#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-#[allow(clippy::too_many_arguments)]
-fn recon_run_wasm128(
-    token: Wasm128Token,
-    dq8: &[[f32; 64]; 3],
-    t: &Tables,
-    mode: LossyEntropy,
-    q: &mut [i32],
-    eobs: &[u8],
-    r: usize,
-    bw: usize,
-    bx0: usize,
-    bx1: usize,
-    px0: usize,
-    aqr: &[f32],
-    rl: &[u8],
-    top: &mut [f32],
-    bot: &mut [f32],
-    stride: usize,
-    small: super::super::simd::Small<'_>,
-    clear_q: bool,
-) -> (u32, u32) {
-    let mut k: Option<Kc<Wasm128Token>> = None;
-    let mut k4: Option<super::super::small::Masks<Wasm128Token>> = None;
-    let track_flat = bx1 - px0 <= 32;
-    let mut flat_top = 0u32;
-    let mut flat_bot = 0u32;
-    let mut x = bx0;
-    while x < bx1 {
-        let Some(sh) = Shape::from_role(rl[x]) else {
-            // Collect contiguous unmerged 8x8 blocks without 4x4 splits and
-            // dispatch them to the 4-lane `f32x4` wasm128 kernel (with top-left
-            // 4x4 sparse skipping and zero XMM spilling).
-            let b0 = r * bw + x;
-            let split = small.split.get(b0).copied().unwrap_or(0);
-            if split == 0 {
-                let mut e = x + 1;
-                while e < bx1
-                    && Shape::from_role(rl[e]).is_none()
-                    && small.split.get(r * bw + e).copied().unwrap_or(0) == 0
-                {
-                    e += 1;
-                }
-                let pl = &mut top[(x - px0) * 8..];
-                super::super::simd::recon_block_row_with_mode(
-                    q,
-                    eobs,
-                    r,
-                    bw,
-                    x,
-                    e,
-                    dq8,
-                    aqr,
-                    pl,
-                    stride,
-                    super::super::simd::Small::NONE,
-                    clear_q,
-                    mode,
-                );
-                if track_flat {
-                    for bx in x..e {
-                        let b = (r * bw + bx) * NCH;
-                        if eobs[b] == 0 && eobs[b + 1] == 0 && eobs[b + 2] == 0 {
-                            flat_top |= 1u32 << (bx - px0);
-                        }
-                    }
-                }
-                x = e;
-                continue;
-            }
-            let kc = k.get_or_insert_with(|| Kc::new(token));
-            let m4 = k4.get_or_insert_with(|| super::super::small::Masks::new(token));
-            recon_unmerged_block::<Wasm128Token>(
-                token, kc, m4, t, mode, q, eobs, r, bw, x, px0, dq8, aqr, top, stride, small,
-                clear_q,
-            );
-            if track_flat {
-                let b = (r * bw + x) * NCH;
-                if eobs[b] == 0 && eobs[b + 1] == 0 && eobs[b + 2] == 0 {
-                    flat_top |= 1u32 << (x - px0);
-                }
-            }
-            x += 1;
-            continue;
-        };
-        debug_assert_eq!((x - px0) % sh.pw(), 0);
-        if r.is_multiple_of(sh.ph()) {
-            let kc = k.get_or_insert_with(|| Kc::new(token));
-            let a = aqr.get(x).copied().unwrap_or(1.0);
-            let aqv = vf8::splat_t(token, a);
-            let off = (x - px0) * 8;
-            let mut all_flat = track_flat;
-            match sh {
-                Shape::S16x16 => {
-                    for ch in 0..NCH {
-                        let s = make_src_ch::<2, 2>(t, mode, ch, q, eobs, (r, x, bw), a);
-                        all_flat &= s.flat;
-                        group_channel_16x16_wasm128(
-                            token,
-                            kc,
-                            ch,
-                            q,
-                            &s,
-                            &t.dq[ch][0],
-                            aqv,
-                            top,
-                            bot,
-                            stride,
-                            off,
-                            clear_q,
-                        );
-                    }
-                    if all_flat {
-                        let bits = 0b11u32 << (x - px0);
-                        flat_top |= bits;
-                        flat_bot |= bits;
-                    }
-                }
-                Shape::S16x8 => {
-                    for ch in 0..NCH {
-                        let s = make_src_ch::<2, 1>(t, mode, ch, q, eobs, (r, x, bw), a);
-                        all_flat &= s.flat;
-                        group_channel_16x8_wasm128(
-                            token,
-                            kc,
-                            ch,
-                            q,
-                            &s,
-                            &t.dq[ch][1],
-                            aqv,
-                            top,
-                            stride,
-                            off,
-                            clear_q,
-                        );
-                    }
-                    if all_flat {
-                        flat_top |= 0b11u32 << (x - px0);
-                    }
-                }
-                Shape::S8x16 => {
-                    for ch in 0..NCH {
-                        let s = make_src_ch::<1, 2>(t, mode, ch, q, eobs, (r, x, bw), a);
-                        all_flat &= s.flat;
-                        group_channel_8x16_wasm128(
-                            token,
-                            kc,
-                            ch,
-                            q,
-                            &s,
-                            &t.dq[ch][2],
-                            aqv,
-                            top,
-                            bot,
-                            stride,
-                            off,
-                            clear_q,
-                        );
-                    }
-                    if all_flat {
-                        let bits = 1u32 << (x - px0);
-                        flat_top |= bits;
-                        flat_bot |= bits;
-                    }
-                }
-            }
-        }
-        x += sh.pw();
-    }
-    (flat_top, flat_bot)
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn recon_run(
     dq8: &[[f32; 64]; 3],
     t: &Tables,
     mode: LossyEntropy,
     q: &mut [i32],
+    dc: Option<&[i32]>,
     eobs: &[u8],
     r: usize,
     bw: usize,
@@ -1414,7 +1250,9 @@ pub(crate) fn recon_run(
     stride: usize,
     small: super::super::simd::Small<'_>,
     clear_q: bool,
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))] wasm_kc4: &Kc4,
 ) -> (u32, u32) {
+    let _ = dc;
     if crate::v1::force_scalar() {
         return recon_run_impl_scalar(
             ScalarToken,
@@ -1448,9 +1286,9 @@ pub(crate) fn recon_run(
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     if let Some(tok) = archmage::Wasm128Token::summon() {
-        return recon_run_wasm128(
-            tok, dq8, t, mode, q, eobs, r, bw, bx0, bx1, px0, aqr, rl, top, bot, stride, small,
-            clear_q,
+        return wasm128::recon_run_wasm128(
+            tok, wasm_kc4, dq8, t, mode, q, dc, eobs, r, bw, bx0, bx1, px0, aqr, rl, top, bot,
+            stride, small, clear_q,
         );
     }
     incant!(
@@ -1467,7 +1305,7 @@ pub(crate) fn recon_run(
 /// column octets of spectrum rows, place the LLF coefficients and quadrant
 /// origins, run the vertical passes, transpose, run the horizontal passes,
 /// transpose back and store. Zeroes every coefficient it reads.
-#[magetypes(define(f32x8, i32x8), v4(cfg(avx512)), v3, neon, wasm128, scalar)]
+#[magetypes(define(f32x8, i32x8), v4(cfg(avx512)), v3, neon, scalar)]
 fn group_impl(
     token: Token,
     shape: usize,
@@ -1591,9 +1429,13 @@ pub(crate) fn group(
     {
         return group_impl_v4(t, s as usize, q, srcs, dq, aq, dst);
     }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if let Some(t) = archmage::Wasm128Token::summon() {
+        return wasm128::group_4lane_wasm128(t, s as usize, q, srcs, dq, aq, dst);
+    }
     incant!(
         group_impl(s as usize, q, srcs, dq, aq, dst),
-        [v3, neon, wasm128, scalar]
+        [v3, neon, scalar]
     )
 }
 

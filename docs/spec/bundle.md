@@ -30,6 +30,6 @@ normative; their decoding behavior is.
 | `imij/src/lossy/subblock.rs` | 5822feb36ac6fd2b145442b514b457c0 | channel-layout transforms, sampling and their constants (head record 27; [Subblocks](../SUBBLOCKS_AND_COMPACT_STREAMS.md)) |
 | `imij/src/lossy/dct.rs` | 85efaf8b02efcec2eda9fde00490e695 | the 8x8 dequantization factors and inverse (its pass is 2.9.5's 8-point pass, columns then rows) |
 | `imij/src/lossy/color.rs` | 411a0809c674c17ddbc85cfd2e908577 | the inverse color conversions (XYB, QYbr dispatch) and output rounding |
-| `imij/src/lossy/qybr.rs` | 7394b6bf5fbda5791243e9b5d18798c8 | `QYbr` (`coding == 2`) 5-parameter quadratic constant-luminance opponent inverse and bit-5 parameter bounds |
-| `imij/src/lossy/xyb_power.rs` | 16911a012f7e3920ae04cf29df56b4c4 | V4 XYB table-free unconditional sRGB reconstruction (`u8_dsqrt_d4`/`u16_dsqrt_d6`) and linear integer inverse |
+| `imij/src/lossy/qybr.rs` | f2967e0f84a5907a73af99702cf97638 | `QYbr` (`coding == 2`) 5-parameter quadratic constant-luminance opponent inverse and bit-5 parameter bounds |
+| `imij/src/lossy/xyb_power.rs` | 15c7223a668424379aba689cd7da0e80 | V4 XYB table-free unconditional sRGB reconstruction (`u8_dsqrt_d4`/`u16_dsqrt_d6`) and linear integer inverse |
 | `imij/src/lossy/transfer.rs` | caf7bc23fba89a4998b734474e18433b | how the transfer tables are generated and interpolated |

@@ -708,16 +708,28 @@ impl<'a> LossyUnit<'a> {
             .map_err(|_| Error::TooLarge)?;
         ac.scales.try_reserve(blocks).map_err(|_| Error::TooLarge)?;
         let dc_row = bw * dc_info.channels.count() * dc_info.sample.bytes();
-        for y in 0..bh {
+        if input.dc.stride == dc_row {
             session.adapter_work(0)?;
             dc_values(
                 dc_info.sample,
                 p.control != 0,
                 p.control == 2,
-                &input.dc.pixels[y * input.dc.stride..][..dc_row],
+                &input.dc.pixels[..bh * dc_row],
                 &mut ac.dc,
                 &mut ac.scales,
             )?;
+        } else {
+            for y in 0..bh {
+                session.adapter_work(0)?;
+                dc_values(
+                    dc_info.sample,
+                    p.control != 0,
+                    p.control == 2,
+                    &input.dc.pixels[y * input.dc.stride..][..dc_row],
+                    &mut ac.dc,
+                    &mut ac.scales,
+                )?;
+            }
         }
         let skips = matches!(p.control, 2..=4);
         let exact_count = if p.control == 2 {
@@ -819,6 +831,20 @@ impl<'a> LossyUnit<'a> {
         }
         let use_split_fused =
             split_streams.is_some() && !has_merge && !has_small && !has_subblock && !skips;
+        let skip_fill_dc = {
+            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+            {
+                !use_split_fused
+                    && !has_subblock
+                    && has_merge
+                    && !skips
+                    && !crate::v1::force_scalar()
+            }
+            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+            {
+                false
+            }
+        };
         if !use_split_fused {
             if let Some((mag, sgn)) = split_streams {
                 if ac.q_dirty {
@@ -835,7 +861,9 @@ impl<'a> LossyUnit<'a> {
                 split_unpack(mag, sgn, blocks, &ac.eobs, &ac.wid, &mut ac.q, true)?;
                 t.add(5);
             }
-            fill_dc(&mut ac.q, &ac.dc, bh, bw);
+            if !skip_fill_dc {
+                fill_dc(&mut ac.q, &ac.dc, bh, bw);
+            }
         }
         let direct_rgba8 = rgba8
             && !has_subblock
@@ -943,6 +971,7 @@ impl<'a> LossyUnit<'a> {
                     &mut rows,
                     true,
                     &mut ac.q,
+                    skip_fill_dc.then_some(ac.dc.as_slice()),
                     &ac.eobs,
                     &mut ac.planes,
                     &mut ac.linear,

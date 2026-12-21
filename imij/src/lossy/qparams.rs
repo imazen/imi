@@ -316,6 +316,49 @@ impl QParams {
 
     /// Step table before the DC multipliers, [channel][raster position].
     pub(in crate::lossy) fn base_steps(&self) -> [[f32; 64]; 3] {
+        // Matrix 5 and 6 share the same per-frequency distance-to-scale ratios
+        // across all three channels (and only 11 distinct exponents across 63 AC
+        // positions). Computing each distinct exponent once is bit-identical to
+        // calling `base(c)` three times and avoids ~17x redundant software pows.
+        if self.matrix == 5 || self.matrix == 6 {
+            let d = (5.0 * self.scale).max(0.1);
+            let mut ratios = [1.0f32; 64];
+            if (d as f64) >= 1.5 {
+                let mut seen = [(0u32, 0.0f32); 16];
+                let mut n_seen = 0usize;
+                for i in 1..64 {
+                    let ebits = JPEGLI_FREQUENCY_EXPONENT[i].to_bits();
+                    let r = if let Some(&(_, cached)) =
+                        seen[..n_seen].iter().find(|&&(eb, _)| eb == ebits)
+                    {
+                        cached
+                    } else {
+                        let v = jpegli_distance_to_scale(d, i) / d;
+                        seen[n_seen] = (ebits, v);
+                        n_seen += 1;
+                        v
+                    };
+                    ratios[i] = r;
+                }
+            }
+            let cap_chroma = self.matrix == 6;
+            let mut s = [[0.0f32; 64]; 3];
+            for (c, sc) in s.iter_mut().enumerate() {
+                let dc_ak = if c == 0 {
+                    JPEG_LUMA[0] as f32
+                } else {
+                    JPEG_CHROMA[0] as f32
+                };
+                sc[0] = (dc_ak * self.scale).max(self.floor) * self.mul[c];
+                for i in 1..64 {
+                    let v = JPEGLI_YCBCR[c][i];
+                    let capped = if cap_chroma && c > 0 { v.min(7.0) } else { v };
+                    let b = (capped * JPEGLI_YCBCR_FACTOR) * ratios[i];
+                    sc[i] = (b * self.scale).max(self.floor) * self.mul[c];
+                }
+            }
+            return s;
+        }
         let mut s = [[0.0f32; 64]; 3];
         for (c, sc) in s.iter_mut().enumerate() {
             let base = self.base(c);

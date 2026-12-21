@@ -302,7 +302,11 @@ impl RangeImage {
         let mut info = self.reader.info().clone();
         info.set_dimensions(width, height);
         let rgba = super::to_rgba8(&info, &pixels).map_err(super::js_err)?;
-        Ok(Uint8ClampedArray::from(rgba.as_slice()))
+        let len_u32 =
+            u32::try_from(rgba.len()).map_err(|_| super::js_err(imij::Error::TooLarge))?;
+        let out = Uint8ClampedArray::new_with_length(len_u32);
+        out.copy_from(&rgba);
+        Ok(out)
     }
 
     #[wasm_bindgen(js_name = decodeRegion)]

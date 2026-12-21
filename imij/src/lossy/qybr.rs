@@ -1035,8 +1035,8 @@ pub(super) fn block_rows_u8_wasm128<const RGBA: bool>(
     let zero = f32x4_splat(0.0);
     let max255 = hoist(sp.full);
     let hi_cl = hoist(sp.hi_cl);
-    let lo_c = hoist(sp.lo_c);
     let hi_c = hoist(sp.hi_c);
+    let lo_c = f32x4_neg(hi_c);
     let k0 = f32x4_splat(sp.k0_s);
     let k2 = f32x4_splat(sp.k2_s);
     let alpha = f32x4_splat(sp.alpha_s);
@@ -1086,8 +1086,8 @@ fn row_u16_wasm128(
     let zero = f32x4_splat(0.0);
     let max16 = hoist(sp.full);
     let hi_cl = hoist(sp.hi_cl);
-    let lo_c = hoist(sp.lo_c);
     let hi_c = hoist(sp.hi_c);
+    let lo_c = f32x4_neg(hi_c);
     let k0 = f32x4_splat(sp.k0_s);
     let k2 = f32x4_splat(sp.k2_s);
     let alpha = f32x4_splat(sp.alpha_s);
