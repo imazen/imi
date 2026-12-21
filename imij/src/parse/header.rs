@@ -141,10 +141,6 @@ pub enum Feature {
     FloatShift = crate::registry::FEATURE_FLOAT_SHIFT as isize,
     /// Heterogeneous pages (`aNIM` kind 3).
     MixedPages = crate::registry::FEATURE_MIXED_PAGES as isize,
-    /// Lossy base-matrix presets.
-    DequantPresets = crate::registry::FEATURE_DEQUANT_PRESETS as isize,
-    /// Explicit lossy quantization tables (matrix id 63).
-    ExplicitTables = crate::registry::FEATURE_EXPLICIT_TABLES as isize,
     /// The `Offset` channel map (mode 7).
     OffsetMap = crate::registry::FEATURE_OFFSET_MAP as isize,
     /// Lossy superblocks (Compact tier): 16x16, 16x8 and 8x16 DCTs merged
@@ -152,9 +148,6 @@ pub enum Feature {
     Superblocks = crate::registry::FEATURE_SUPERBLOCKS as isize,
     /// Bilevel stripes: template-context coding of a 1-bit slot.
     Bilevel = crate::registry::FEATURE_BILEVEL as isize,
-    /// Lossy channel layouts (lossy head record 27): per-plane sampling,
-    /// smaller transforms and the adaptive selector.
-    ChannelLayouts = crate::registry::FEATURE_CHANNEL_LAYOUTS as isize,
     /// 32-bit sample coding (u32, i32, f32: the Extended profile's maps,
     /// context shift and 32-bit arithmetic, including F32 and I32 DC).
     /// Implied by a header's 32- or
@@ -187,16 +180,10 @@ pub enum Feature {
     /// Every main unit record in `DATA` prefixes its payload with its 0-based
     /// main-record ordinal (`varint`), declared by head record 37 (SPEC 2.7).
     UnitOrdinals = crate::registry::FEATURE_UNIT_ORDINALS as isize,
-    /// Independent ANS models and restart-state form in each AC unit.
-    LocalAnsContexts = crate::registry::FEATURE_LOCAL_ANS as isize,
     /// Full-width seed-bank identifiers and extensible scope masks.
     SeedBankIds = crate::registry::FEATURE_SEED_BANK_IDS as isize,
-    /// Scoped image, group and tile coding deltas.
-    CodingDefaults = crate::registry::FEATURE_CODING_DEFAULTS as isize,
     /// Typed independent DC and AC probability model references.
     ModelReferences = crate::registry::FEATURE_MODEL_REFERENCES as isize,
-    /// Consecutive nonuniform DC stripe coverage.
-    DcCoverage = crate::registry::FEATURE_DC_COVERAGE as isize,
     /// Per-lane adaptive pixel color transform in lossless stripes (SPEC 2.4.1).
     AdaptiveColor = crate::registry::FEATURE_ADAPTIVE_COLOR as isize,
     /// V4 unified adaptive rANS model table (`H_ADAPTIVE_MODELS`).
@@ -213,9 +200,9 @@ pub enum Feature {
     Planar = crate::registry::FEATURE_PLANAR as isize,
 }
 
-/// Number of implemented feature ids; retired bits 9 and 10, unassigned bit 18,
-/// and higher reservations are unsupported until their syntax is implemented.
-const FEATURE_COUNT: usize = 36;
+/// Number of implemented feature ids; retired/unassigned bits and higher
+/// reservations are unsupported until their syntax is implemented.
+const FEATURE_COUNT: usize = 30;
 /// Every assigned feature's bit.
 const FEATURES_ALL: u64 = {
     let mut bits = 0u64;
@@ -237,12 +224,9 @@ impl Feature {
         Feature::NearLossless,
         Feature::FloatShift,
         Feature::MixedPages,
-        Feature::DequantPresets,
-        Feature::ExplicitTables,
         Feature::OffsetMap,
         Feature::Superblocks,
         Feature::Bilevel,
-        Feature::ChannelLayouts,
         Feature::Samples32,
         Feature::Lossy,
         Feature::SmallTransforms,
@@ -254,11 +238,8 @@ impl Feature {
         Feature::TemplatePalettes,
         Feature::ValueTables,
         Feature::UnitOrdinals,
-        Feature::LocalAnsContexts,
         Feature::SeedBankIds,
-        Feature::CodingDefaults,
         Feature::ModelReferences,
-        Feature::DcCoverage,
         Feature::AdaptiveColor,
         Feature::AdaptiveModels,
         Feature::ZstdGroups,
@@ -283,12 +264,9 @@ impl Feature {
             Feature::NearLossless => "near_lossless",
             Feature::FloatShift => "float_shift",
             Feature::MixedPages => "mixed_pages",
-            Feature::DequantPresets => "dequant_presets",
-            Feature::ExplicitTables => "explicit_tables",
             Feature::OffsetMap => "offset_map",
             Feature::Superblocks => "superblocks",
             Feature::Bilevel => "bilevel",
-            Feature::ChannelLayouts => "channel_layouts",
             Feature::Samples32 => "samples_32",
             Feature::Lossy => "lossy",
             Feature::SmallTransforms => "small_transforms",
@@ -300,10 +278,7 @@ impl Feature {
             Feature::TemplatePalettes => "template_palettes",
             Feature::ValueTables => "value_tables",
             Feature::UnitOrdinals => "unit_ordinals",
-            Feature::LocalAnsContexts => "local_ans_contexts",
             Feature::SeedBankIds => "seed_bank_ids",
-            Feature::CodingDefaults => "coding_defaults",
-            Feature::DcCoverage => "dc_coverage",
             Feature::ModelReferences => "model_references",
             Feature::AdaptiveColor => "adaptive_color",
             Feature::AdaptiveModels => "adaptive_models",
@@ -325,12 +300,9 @@ impl Feature {
             Feature::NearLossless => "feature near_lossless",
             Feature::FloatShift => "feature float_shift",
             Feature::MixedPages => "feature mixed_pages",
-            Feature::DequantPresets => "feature dequant_presets (Lossy 0.4 dequantization)",
-            Feature::ExplicitTables => "feature explicit_tables (Lossy 0.4 dequantization)",
             Feature::OffsetMap => "feature offset_map",
             Feature::Superblocks => "feature superblocks (Compact)",
             Feature::Bilevel => "feature bilevel (Bilevel)",
-            Feature::ChannelLayouts => "feature channel_layouts (lossy channel layouts)",
             Feature::Samples32 => "feature samples_32 (32-bit coding)",
             Feature::Lossy => "feature lossy (lossy coding)",
             Feature::SmallTransforms => "feature small_transforms (Compact)",
@@ -342,10 +314,7 @@ impl Feature {
             Feature::TemplatePalettes => "feature template_palettes (Bilevel 0.2)",
             Feature::ValueTables => "feature value_tables (Scientific 0.2)",
             Feature::UnitOrdinals => "feature unit_ordinals",
-            Feature::LocalAnsContexts => "feature local_ans_contexts (Lossy 0.5)",
             Feature::SeedBankIds => "feature seed_bank_ids (Lossy 0.6)",
-            Feature::CodingDefaults => "feature coding_defaults (Lossy 0.7)",
-            Feature::DcCoverage => "feature dc_coverage (Lossy 0.7)",
             Feature::ModelReferences => "feature model_references (Lossy 0.7)",
             Feature::AdaptiveColor => "feature adaptive_color",
             Feature::AdaptiveModels => "feature adaptive_models",
@@ -557,7 +526,7 @@ const fn set(features: &[Feature]) -> Features {
 /// sets so claims made against them stay true.
 const PROFILE_VERSIONS: [(ProfileVersion, Features); 19] = {
     use Feature::*;
-    const LOSSY_0_4: Features = set(&[Lossy, SeedBank1, DequantPresets, ExplicitTables]);
+    const LOSSY_0_4: Features = set(&[Lossy, SeedBank1]);
     [
         (version(Profile::Lossless, 1), Features::EMPTY),
         (version(Profile::Lossless, 2), set(&[SignedSamples])),
@@ -571,19 +540,11 @@ const PROFILE_VERSIONS: [(ProfileVersion, Features); 19] = {
         (version(Profile::Lossy, 2), set(&[Lossy, SeedBank1])),
         (version(Profile::Lossy, 3), set(&[Lossy, SeedBank1])),
         (version(Profile::Lossy, 4), LOSSY_0_4),
-        (version(Profile::Lossy, 5), LOSSY_0_4.with(LocalAnsContexts)),
-        (
-            version(Profile::Lossy, 6),
-            LOSSY_0_4.with(LocalAnsContexts).with(SeedBankIds),
-        ),
+        (version(Profile::Lossy, 5), LOSSY_0_4),
+        (version(Profile::Lossy, 6), LOSSY_0_4.with(SeedBankIds)),
         (
             version(Profile::Lossy, 7),
-            LOSSY_0_4
-                .with(LocalAnsContexts)
-                .with(SeedBankIds)
-                .with(CodingDefaults)
-                .with(ModelReferences)
-                .with(DcCoverage),
+            LOSSY_0_4.with(SeedBankIds).with(ModelReferences),
         ),
         (version(Profile::Compact, 1), set(&[ExactBlocks])),
         (
@@ -710,8 +671,6 @@ pub(crate) fn profiles_of(f: Features) -> Vec<ProfileVersion> {
     }
     out
 }
-
-/// Header record id of the file checksum announcement (even: ignorable).
 
 /// The fixed header of a file. Its fields are read, not built: the type is
 /// `#[non_exhaustive]`, so a field a later version adds is not a breaking
@@ -1252,7 +1211,7 @@ mod tests {
     #[test]
     fn feature_ids_and_sets() {
         let ids: Vec<_> = (0..39usize)
-            .filter(|&id| id != 9 && id != 10 && id != 18)
+            .filter(|&id| !matches!(id, 7 | 8 | 9 | 10 | 14 | 18 | 27 | 29 | 31))
             .collect();
         assert_eq!(Feature::ALL.len(), ids.len());
         for (id, f) in ids.into_iter().zip(Feature::ALL) {
@@ -1287,24 +1246,12 @@ mod tests {
             Some(Features::EMPTY.with(Feature::UnitOrdinals))
         );
         assert_eq!(
-            Features::from_bits(1 << 27),
-            Some(Features::EMPTY.with(Feature::LocalAnsContexts))
-        );
-        assert_eq!(
             Features::from_bits(1 << 28),
             Some(Features::EMPTY.with(Feature::SeedBankIds))
         );
         assert_eq!(
-            Features::from_bits(1 << 29),
-            Some(Features::EMPTY.with(Feature::CodingDefaults))
-        );
-        assert_eq!(
             Features::from_bits(1 << 30),
             Some(Features::EMPTY.with(Feature::ModelReferences))
-        );
-        assert_eq!(
-            Features::from_bits(1 << 31),
-            Some(Features::EMPTY.with(Feature::DcCoverage))
         );
         assert_eq!(
             Features::from_bits(1 << 32),
@@ -1334,37 +1281,25 @@ mod tests {
             Features::from_bits(1 << 38),
             Some(Features::EMPTY.with(Feature::Planar))
         );
-        // Retired bits 9 and 10 and unassigned bit 18 are rejected.
-        assert_eq!(Features::from_bits(1 << 9), None);
-        assert_eq!(Features::from_bits(1 << 10), None);
-        assert_eq!(Features::from_bits(1 << 18), None);
-        assert_eq!(Features::from_bits(1 << 39), None);
+        // Retired/unassigned bits are rejected.
+        for bit in [7, 8, 9, 10, 14, 18, 27, 29, 31, 39] {
+            assert_eq!(Features::from_bits(1 << bit), None);
+        }
         assert_eq!(Features::from_bits(u64::MAX), None);
         let f = Features::EMPTY
             .with(Feature::SeedBank1)
-            .with(Feature::ExplicitTables);
-        assert_eq!(f.bits(), 1 | 1 << 8);
+            .with(Feature::Superblocks);
+        assert_eq!(f.bits(), 1 | (1 << 12));
         assert_eq!(
             f.iter().map(Feature::name).collect::<Vec<_>>(),
-            ["seed_bank_1", "explicit_tables"]
+            ["seed_bank_1", "superblocks"]
         );
         assert!(f.allows(Feature::SeedBank1) && !f.allows(Feature::ExactBlocks));
-        assert!(f.covers(Features::EMPTY.with(Feature::ExplicitTables)));
+        assert!(f.covers(Features::EMPTY.with(Feature::Superblocks)));
         assert!(!f.covers(Features::EMPTY.with(Feature::ExactBlocks)));
-        assert_eq!(f.without(Feature::ExplicitTables).bits(), 1);
+        assert_eq!(f.without(Feature::Superblocks).bits(), 1);
         assert!(Features::ALL.covers(Features::implemented()));
-        // The Lossy 0.4 dequantization features and superblocks (Compact) are
-        // implemented.
-        for g in [
-            Feature::DequantPresets,
-            Feature::ExplicitTables,
-            Feature::Superblocks,
-        ] {
-            assert!(Features::implemented().contains(g));
-        }
-        // Lossy coding and channel layouts are in every build; the
-        // extended tier's features only with `extended`.
-        for g in [Feature::Lossy, Feature::ChannelLayouts, Feature::OffsetMap] {
+        for g in [Feature::Superblocks, Feature::Lossy, Feature::OffsetMap] {
             assert!(Features::implemented().contains(g));
         }
         for g in [
@@ -1378,8 +1313,8 @@ mod tests {
             );
         }
         assert_eq!(
-            [Feature::ChannelLayouts, Feature::Samples32, Feature::Lossy].map(Feature::name),
-            ["channel_layouts", "samples_32", "lossy"]
+            [Feature::Samples32, Feature::Lossy].map(Feature::name),
+            ["samples_32", "lossy"]
         );
         assert_eq!(
             implied_features(Coding::Lossy, SampleType::F16),
@@ -1440,10 +1375,9 @@ mod tests {
             profiles_of(set(
                 Coding::Lossy,
                 SampleType::U8,
-                none.with(Feature::SignedSamples)
-                    .with(Feature::ExplicitTables)
+                none.with(Feature::SignedSamples).with(Feature::SeedBankIds)
             )),
-            [version(Profile::Lossless, 2), version(Profile::Lossy, 4)]
+            [version(Profile::Lossless, 2), version(Profile::Lossy, 6)]
         );
         assert_eq!(
             profiles_of(set(
@@ -1468,20 +1402,12 @@ mod tests {
             ]
         );
         // A lossless page one of a document with lossy pages declares
-        // `lossy`; `mixed_pages` and `channel_layouts` are in no profile.
+        // `lossy`; `mixed_pages` is in no profile.
         assert_eq!(
             profiles_of(set(
                 Coding::Lossless,
                 SampleType::U8,
                 none.with(Feature::MixedPages).with(Feature::Lossy)
-            )),
-            [version(Profile::Lossless, 1), version(Profile::Lossy, 1)]
-        );
-        assert_eq!(
-            profiles_of(set(
-                Coding::Lossy,
-                SampleType::U8,
-                none.with(Feature::ChannelLayouts)
             )),
             [version(Profile::Lossless, 1), version(Profile::Lossy, 1)]
         );
@@ -1514,7 +1440,6 @@ mod tests {
         assert!(!all.contains(Feature::QuickBitSmarts));
         assert_eq!(
             all.with(Feature::MixedPages)
-                .with(Feature::ChannelLayouts)
                 .with(Feature::SequenceItems)
                 .with(Feature::AlphaInterpretation)
                 .with(Feature::PixelModels)

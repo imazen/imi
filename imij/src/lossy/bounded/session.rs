@@ -48,8 +48,6 @@ pub(super) struct Port {
     pub(super) mail: std::sync::Arc<std::sync::Mutex<Mailbox>>,
     /// Reused request buffer.
     pub(super) spare: Vec<u8>,
-    #[cfg(feature = "lab")]
-    pub(super) output_limit: Option<u64>,
 }
 
 #[cfg(feature = "std")]
@@ -120,15 +118,6 @@ impl StreamIo for Port {
         at: u64,
         bytes: &[u8],
     ) -> Result<(), crate::stream_encode::StreamEncodeError> {
-        #[cfg(feature = "lab")]
-        if stream == Stream::Output
-            && self.output_limit.is_some_and(|limit| {
-                at.checked_add(bytes.len() as u64)
-                    .is_none_or(|end| end > limit)
-            })
-        {
-            return Err(Error::TooLarge.into());
-        }
         let mut buf = self.buffer(bytes.len())?;
         buf.extend_from_slice(bytes);
         self.spare = self.ask(Request::Write { stream, at, buf }).await?;
@@ -231,36 +220,6 @@ impl SessionPlan {
         )
     }
 
-    #[cfg(feature = "lab")]
-    pub(crate) fn budgeted(
-        info: ImageInfo,
-        meta: Metadata,
-        cfg: LossyConfig,
-        max_index_bytes: u64,
-        max_working_bytes: u64,
-        limits: one_pass::rate::Limits,
-    ) -> Result<Self, crate::stream_encode::StreamEncodeError> {
-        one_pass::rate::admit(
-            &info,
-            &meta,
-            &cfg,
-            max_index_bytes,
-            max_working_bytes,
-            limits,
-        )?;
-        Self::prepared(
-            info,
-            meta,
-            cfg,
-            StreamIndex::V4 {
-                directory: crate::v4::DirectoryPlacement::Tail,
-                capacity: 0,
-            },
-            max_index_bytes,
-            Preparation::Budgeted(limits),
-        )
-    }
-
     pub(super) fn prepared(
         info: ImageInfo,
         meta: Metadata,
@@ -276,7 +235,7 @@ impl SessionPlan {
                 (preparation, min, max)
             }
             #[cfg(feature = "lab")]
-            Preparation::OnePass | Preparation::Budgeted(_) => {
+            Preparation::OnePass => {
                 let NativePreparation {
                     plan,
                     lut16_transfer,
@@ -389,18 +348,6 @@ impl Session {
         SessionPlan::one_pass(info, meta, cfg, max_index_bytes, max_working_bytes)?.start()
     }
 
-    #[cfg(feature = "lab")]
-    pub(crate) fn budgeted(
-        info: ImageInfo,
-        meta: Metadata,
-        cfg: LossyConfig,
-        max_index_bytes: u64,
-        max_working_bytes: u64,
-        limits: one_pass::rate::Limits,
-    ) -> Result<Self, crate::stream_encode::StreamEncodeError> {
-        SessionPlan::budgeted(info, meta, cfg, max_index_bytes, max_working_bytes, limits)?.start()
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(super) fn start_planned(
         info: ImageInfo,
@@ -419,11 +366,6 @@ impl Session {
         let mut port = Port {
             mail: mail.clone(),
             spare: Vec::new(),
-            #[cfg(feature = "lab")]
-            output_limit: match preparation {
-                Preparation::Budgeted(limits) => Some(limits.frame_bytes),
-                _ => None,
-            },
         };
         let checksum = cfg.checksum.then_some(0);
         let run = alloc::boxed::Box::pin(async move {

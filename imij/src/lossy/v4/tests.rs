@@ -72,29 +72,24 @@ fn pixels(info: &ImageInfo) -> Vec<u8> {
     out
 }
 
-fn altered_definition(root: &[u8], id: u64, target: Option<u64>, bank: u64) -> Vec<u8> {
+fn altered_definition(root: &[u8], id: u64, bank: u64) -> Vec<u8> {
     let mut r = ByteReader::new(root);
     let role = r.varint().unwrap();
-    assert_eq!(r.varint().unwrap(), 0);
     assert_eq!(r.varint().unwrap(), 0);
     r.varint().unwrap();
     let length = r.var_usize().unwrap();
     let body = r.bytes(length).unwrap();
     let mut out = Vec::new();
-    for value in [role, id, u64::from(target.is_some())] {
+    for value in [role, id, bank] {
         number(&mut out, value);
     }
-    if let Some(target) = target {
-        number(&mut out, target);
-    }
-    number(&mut out, bank);
     blob(&mut out, body);
     out
 }
 
 fn selected_unit(id: u64, model: u64) -> Vec<u8> {
     let mut out = Vec::new();
-    for value in [id, 0, model, 0] {
+    for value in [id, 0, model] {
         number(&mut out, value);
     }
     out
@@ -133,7 +128,7 @@ fn tile_limits() -> crate::v4::TileLimits {
 }
 
 #[test]
-fn typed_models_enforce_roots_gaps_expiry_and_immediate_main_targets() {
+fn typed_models_enforce_roots_gaps_and_monotonic_order() {
     let info = ImageInfo::new(41, 29, Channels::Rgb, SampleType::U8);
     let source = pixels(&info);
     let config = ImiEncoderConfig::lossy(73.0)
@@ -141,7 +136,6 @@ fn typed_models_enforce_roots_gaps_expiry_and_immediate_main_targets() {
         .tune_lossy(|t| {
             t.color = LossyColor::QYbr;
             t.exact_blocks = Some(0.0);
-            t.aq_gamma = 0.0;
             t.stripe_block_rows = 2;
             t.lab.seed_bank = 0;
         });
@@ -153,113 +147,32 @@ fn typed_models_enforce_roots_gaps_expiry_and_immediate_main_targets() {
     let dc_root = &roots.iter().find(|(role, _)| *role == 0).unwrap().1;
     let ac_root = &roots.iter().find(|(role, _)| *role == 1).unwrap().1;
     let mut models = LossyModels::new(Arc::clone(&setup), &session);
-    assert!(
-        models
-            .define(&altered_definition(ac_root, 17, None, 0))
-            .is_err()
-    );
-    assert!(
-        models
-            .define(&altered_definition(ac_root, 0, Some(0), 0))
-            .is_err()
-    );
+    assert!(models.define(&altered_definition(ac_root, 17, 0)).is_err());
     models.define(dc_root).unwrap();
     assert!(models.unit(0, &[0, 0]).is_err()); // AC root still absent.
     models.define(ac_root).unwrap();
     assert!(models.define(ac_root).is_err());
-    assert!(
-        models
-            .define(&altered_definition(ac_root, 1, None, 1))
-            .is_err()
-    );
-    models
-        .define(&altered_definition(ac_root, 17, Some(1), 0))
-        .unwrap();
-    assert!(models.finish().is_err());
-    assert!(
-        models
-            .define(&altered_definition(ac_root, 18, Some(1), 0))
-            .is_err()
-    );
-    assert!(models.unit(0, &[0, 0]).is_err());
-    assert!(models.unit(1, &selected_unit(0, 17)).is_err());
-    assert!(models.unit(1, &selected_unit(1, 0)).is_err());
+    assert!(models.define(&altered_definition(ac_root, 1, 1)).is_err());
+    models.define(&altered_definition(ac_root, 17, 0)).unwrap();
     let body = selected_unit(1, 17);
     let captured = models.unit(1, &body).unwrap();
     assert_eq!((captured.role(), captured.id()), (1, 1));
-    assert!(models.unit(1, &selected_unit(2, 17)).is_err()); // expired, not inherited.
+    // Persistent models stay reusable across units.
+    assert_eq!(models.unit(1, &selected_unit(2, 17)).unwrap().id(), 2);
     models
-        .define(&altered_definition(ac_root, u64::MAX, None, 0))
+        .define(&altered_definition(ac_root, u64::MAX, 0))
         .unwrap();
-    let max_body = selected_unit(2, u64::MAX);
-    assert_eq!(models.unit(1, &max_body).unwrap().id(), 2);
+    let max_body = selected_unit(3, u64::MAX);
+    assert_eq!(models.unit(1, &max_body).unwrap().id(), 3);
     assert!(
         models
-            .define(&altered_definition(ac_root, u64::MAX - 1, None, 0))
+            .define(&altered_definition(ac_root, u64::MAX - 1, 0))
             .is_err()
     );
-    assert_eq!(models.unit(1, &selected_unit(3, 0)).unwrap().id(), 3);
+    assert_eq!(models.unit(1, &selected_unit(4, 0)).unwrap().id(), 4);
     models.finish().unwrap();
     drop(models);
-    assert_eq!(captured.setup().info(), &info); // ownership survives registry expiry/drop.
-}
-
-#[test]
-fn transient_capacity_follows_the_final_job_owner_and_can_be_reused() {
-    let info = ImageInfo::new(41, 29, Channels::Rgb, SampleType::U8);
-    let source = pixels(&info);
-    let config = ImiEncoderConfig::lossy(73.0)
-        .with_column_groups(Some(16))
-        .tune_lossy(|t| {
-            t.color = LossyColor::QYbr;
-            t.exact_blocks = Some(0.0);
-            t.aq_gamma = 0.0;
-            t.stripe_block_rows = 2;
-            t.lab.seed_bank = 0;
-        });
-    let encoded = config
-        .encode_samples_raw(ImageRef::packed(&source, &info), &Metadata::default())
-        .unwrap();
-    let bound = u64::try_from(3 * decoder_table_bytes() + (1 << 20)).unwrap();
-    let session = DecodeSession::new(DecodePolicy::default().with_max_working_bytes(bound));
-    let (setup, roots) = setup_and_roots(&encoded, &session);
-    let ac_root = &roots.iter().find(|(role, _)| *role == 1).unwrap().1;
-    let mut models = LossyModels::new(setup, &session);
-    for (_, root) in &roots {
-        models.define(root).unwrap();
-    }
-    for id in 1..=128 {
-        models
-            .define(&altered_definition(ac_root, id, Some(0), 0))
-            .unwrap();
-        let captured = models.take(1, 0, id).unwrap();
-        // A worker can own and release the immutable model without borrowing
-        // the single-threaded loader/session or carrying another unit's state.
-        #[cfg(feature = "std")]
-        std::thread::spawn(move || drop(captured)).join().unwrap();
-        #[cfg(not(feature = "std"))]
-        drop(captured);
-    }
-    let mut held = Vec::new();
-    let mut denied = None;
-    for id in 129..=256 {
-        match models.define(&altered_definition(ac_root, id, Some(0), 0)) {
-            Ok(()) => held.push(models.take(1, 0, id).unwrap()),
-            Err(Error::TooLarge) => {
-                denied = Some(id);
-                break;
-            }
-            Err(error) => panic!("unexpected refusal: {error:?}"),
-        }
-    }
-    let retry = denied.expect("outstanding job tables must exhaust the working allowance");
-    drop(held);
-    models
-        .define(&altered_definition(ac_root, retry, Some(0), 0))
-        .unwrap();
-    drop(models.take(1, 0, retry).unwrap());
-    models.finish().unwrap();
-    assert!(session.usage().peak_planned_working_bytes <= bound);
+    assert_eq!(captured.setup().info(), &info); // ownership survives registry drop.
 }
 
 #[test]
@@ -339,95 +252,92 @@ fn v4_lossy_groups_agree_across_samples_alpha_coders_and_restarts() {
             } else {
                 &[false][..]
             } {
-                for aq in [false, true] {
-                    let config = ImiEncoderConfig::lossy(73.0)
-                        .with_column_groups(Some(16))
-                        .tune_lossy(|t| {
-                            t.color = color;
-                            t.entropy = coder;
-                            t.compact_streams = *compact;
-                            t.stripe_block_rows = 2;
-                            t.aq_gamma = if aq { 1.0 } else { 0.0 };
-                            t.exact_blocks = Some(0.0);
-                            t.small_transforms = false;
-                            t.adaptive_partitions = false;
-                            t.freq_zero_bias = false;
-                            t.lab.seed_bank = 0;
-                        });
-                    let v4 = config
-                        .encode_samples_raw(ImageRef::packed(&source, &info), &Metadata::default())
-                        .unwrap();
-                    let expected = check_v4_routes(&v4, &info);
-                    #[cfg(feature = "std")]
-                    crate::v4::feed_tests::check_stream(&v4, &expected, &info);
-                    let file_session = DecodeSession::new(DecodePolicy::default());
-                    let file = LossyFile::open(&v4, tile_limits(), &file_session).unwrap();
-                    let row = info.width as usize * info.bytes_per_pixel();
-                    let stride = row + 17;
-                    let mut output = vec![0x9B; stride * info.height as usize];
-                    file.decode_into(&mut output, stride).unwrap();
-                    for y in 0..info.height as usize {
-                        assert_eq!(&output[y * stride..][..row], &expected[y * row..][..row]);
-                        assert!(
-                            output[y * stride + row..(y + 1) * stride]
-                                .iter()
-                                .all(|&b| b == 0x9B)
-                        );
-                    }
-                    // Retain every job past full traversal, tile close and registry drop,
-                    // and verify concurrent multi-worker decode agrees bit-for-bit.
-                    let file_session = DecodeSession::new(DecodePolicy::default());
-                    let file = LossyFile::open(&v4, tile_limits(), &file_session).unwrap();
-                    let mut jobs = Vec::new();
-                    file.visit_groups(|work| {
-                        jobs.push(work);
-                        Ok(())
-                    })
+                let config = ImiEncoderConfig::lossy(73.0)
+                    .with_column_groups(Some(16))
+                    .tune_lossy(|t| {
+                        t.color = color;
+                        t.entropy = coder;
+                        t.compact_streams = *compact;
+                        t.stripe_block_rows = 2;
+                        t.exact_blocks = Some(0.0);
+                        t.small_transforms = false;
+                        t.adaptive_partitions = false;
+                        t.freq_zero_bias = false;
+                        t.lab.seed_bank = 0;
+                    });
+                let v4 = config
+                    .encode_samples_raw(ImageRef::packed(&source, &info), &Metadata::default())
                     .unwrap();
-                    for work in jobs {
-                        let rect = work.rect().unwrap();
-                        let row = rect.width() as usize * info.bytes_per_pixel();
-                        let stride = row + 13;
-                        let mut result = vec![0xA7; stride * rect.height() as usize];
-                        work.decode_into(
-                            &mut result,
-                            stride,
-                            &DecodeSession::new(DecodePolicy::default()),
-                        )
-                        .unwrap();
-                        #[cfg(feature = "std")]
-                        std::thread::scope(|scope| {
-                            let mut joins = Vec::new();
-                            for _ in 0..4 {
-                                let work = &work;
-                                joins.push(scope.spawn(move || {
-                                    let mut px = vec![0xA7; stride * rect.height() as usize];
-                                    let worker = DecodeSession::new(
-                                        DecodePolicy::default().with_max_working_bytes(8 << 20),
-                                    );
-                                    work.decode_into(&mut px, stride, &worker).unwrap();
-                                    px
-                                }));
-                            }
-                            for join in joins {
-                                assert_eq!(join.join().unwrap(), result);
-                            }
-                        });
-                        for y in 0..rect.height() as usize {
-                            let at = ((rect.y() as usize + y) * info.width as usize
-                                + rect.x() as usize)
-                                * info.bytes_per_pixel();
-                            assert_eq!(
-                                &result[y * stride..][..row],
-                                &expected[at..][..row],
-                                "{sample:?} {channels:?} {coder:?} aq{aq} compact{compact} row{y}"
-                            );
-                            assert!(
-                                result[y * stride + row..(y + 1) * stride]
-                                    .iter()
-                                    .all(|&v| v == 0xA7)
-                            );
+                let expected = check_v4_routes(&v4, &info);
+                #[cfg(feature = "std")]
+                crate::v4::feed_tests::check_stream(&v4, &expected, &info);
+                let file_session = DecodeSession::new(DecodePolicy::default());
+                let file = LossyFile::open(&v4, tile_limits(), &file_session).unwrap();
+                let row = info.width as usize * info.bytes_per_pixel();
+                let stride = row + 17;
+                let mut output = vec![0x9B; stride * info.height as usize];
+                file.decode_into(&mut output, stride).unwrap();
+                for y in 0..info.height as usize {
+                    assert_eq!(&output[y * stride..][..row], &expected[y * row..][..row]);
+                    assert!(
+                        output[y * stride + row..(y + 1) * stride]
+                            .iter()
+                            .all(|&b| b == 0x9B)
+                    );
+                }
+                // Retain every job past full traversal, tile close and registry drop,
+                // and verify concurrent multi-worker decode agrees bit-for-bit.
+                let file_session = DecodeSession::new(DecodePolicy::default());
+                let file = LossyFile::open(&v4, tile_limits(), &file_session).unwrap();
+                let mut jobs = Vec::new();
+                file.visit_groups(|work| {
+                    jobs.push(work);
+                    Ok(())
+                })
+                .unwrap();
+                for work in jobs {
+                    let rect = work.rect().unwrap();
+                    let row = rect.width() as usize * info.bytes_per_pixel();
+                    let stride = row + 13;
+                    let mut result = vec![0xA7; stride * rect.height() as usize];
+                    work.decode_into(
+                        &mut result,
+                        stride,
+                        &DecodeSession::new(DecodePolicy::default()),
+                    )
+                    .unwrap();
+                    #[cfg(feature = "std")]
+                    std::thread::scope(|scope| {
+                        let mut joins = Vec::new();
+                        for _ in 0..4 {
+                            let work = &work;
+                            joins.push(scope.spawn(move || {
+                                let mut px = vec![0xA7; stride * rect.height() as usize];
+                                let worker = DecodeSession::new(
+                                    DecodePolicy::default().with_max_working_bytes(8 << 20),
+                                );
+                                work.decode_into(&mut px, stride, &worker).unwrap();
+                                px
+                            }));
                         }
+                        for join in joins {
+                            assert_eq!(join.join().unwrap(), result);
+                        }
+                    });
+                    for y in 0..rect.height() as usize {
+                        let at = ((rect.y() as usize + y) * info.width as usize
+                            + rect.x() as usize)
+                            * info.bytes_per_pixel();
+                        assert_eq!(
+                            &result[y * stride..][..row],
+                            &expected[at..][..row],
+                            "{sample:?} {channels:?} {coder:?} compact{compact} row{y}"
+                        );
+                        assert!(
+                            result[y * stride + row..(y + 1) * stride]
+                                .iter()
+                                .all(|&v| v == 0xA7)
+                        );
                     }
                 }
             }
@@ -526,48 +436,27 @@ fn complete_lossy_files_reject_late_damage_after_provisional_groups() {
 }
 
 #[test]
-fn complete_lossy_files_retain_channel_plans_and_mixed_partitions() {
-    use crate::{
-        ChannelSampling as Sampling, LossyChannelLayout as Layout, LossyTransform as Transform,
-    };
+fn complete_lossy_files_retain_small_transforms_and_mixed_partitions() {
     let info = ImageInfo::new(41, 29, Channels::Rgba, SampleType::U8);
     let source = pixels(&info);
-    let mut cases = Vec::new();
-    for transform in [
-        Transform::Dct8,
-        Transform::Dct4,
-        Transform::Dct2,
-        Transform::Adaptive4,
-    ] {
-        for sampling in [
-            Sampling::Full,
-            Sampling::HalfHorizontal,
-            Sampling::HalfVertical,
-            Sampling::HalfBoth,
-        ] {
-            cases.push((Some([Layout::new(transform, sampling); 3]), false));
-        }
-    }
-    cases.extend([(None, false), (None, true)]);
+    let cases = [(false, false), (true, false), (false, true), (true, true)];
     for coder in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
-        for (layouts, defaults) in &cases {
-            let config = ImiEncoderConfig::lossy(58.0)
+        for (small, adaptive) in cases {
+            let mut config = ImiEncoderConfig::lossy(58.0)
                 .with_column_groups(Some(16))
                 .tune_lossy(|t| {
-                    t.coding_defaults = *defaults;
                     t.color = LossyColor::QYbr;
                     t.entropy = coder;
                     t.stripe_block_rows = 2;
                     t.exact_blocks = Some(0.0);
                     t.lab.seed_bank = 0;
-                    t.aq_gamma = 1.0;
                     t.freq_zero_bias = true;
-                    if let Some(layouts) = layouts {
-                        t.channel_layouts = *layouts;
-                    } else {
-                        t.adaptive_partitions = true;
-                    }
+                    t.small_transforms = small;
+                    t.adaptive_partitions = adaptive;
                 });
+            if small {
+                config = config.with_decode_speed(crate::DecodeSpeed::Compact);
+            }
             let v4 = config
                 .encode_samples_raw(ImageRef::packed(&source, &info), &Metadata::default())
                 .unwrap();
@@ -582,7 +471,7 @@ fn complete_lossy_files_retain_channel_plans_and_mixed_partitions() {
                 .unwrap();
             assert_eq!(
                 actual, expected,
-                "{coder:?} layouts={layouts:?} defaults={defaults}"
+                "{coder:?} small={small} adaptive={adaptive}"
             );
         }
     }
@@ -600,7 +489,6 @@ fn exact_packing_shares_stripes_between_groups_without_delaying_unrelated_jobs()
                 t.entropy = coder;
                 t.stripe_block_rows = 2;
                 t.exact_blocks = Some(1000.0);
-                t.aq_gamma = 0.0;
                 t.lab.seed_bank = 0;
             });
         let v4 = config
@@ -650,7 +538,7 @@ fn exact_packing_shares_stripes_between_groups_without_delaying_unrelated_jobs()
 }
 
 #[test]
-fn nonuniform_dc_and_keep_controls_roundtrip_with_reference() {
+fn keep_controls_roundtrip_with_reference() {
     let info = ImageInfo::new(41, 77, Channels::Rgb, SampleType::U8);
     let reference = pixels(&info);
     let mut current = reference.clone();
@@ -660,61 +548,49 @@ fn nonuniform_dc_and_keep_controls_roundtrip_with_reference() {
         }
     }
     for coder in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
-        for aq in [false, true] {
-            for keep in [false, true] {
-                let config = ImiEncoderConfig::lossy(67.0)
-                    .with_column_groups(Some(16))
-                    .tune_lossy(|t| {
-                        t.coding_defaults = true;
-                        t.dc_coverage = Some(vec![vec![1, 3, 1], vec![2, 1, 2], vec![3, 2]]);
-                        t.color = LossyColor::QYbr;
-                        t.entropy = coder;
-                        t.stripe_block_rows = 2;
-                        t.exact_blocks = Some(0.0);
-                        t.aq_gamma = if aq { 1.0 } else { 0.0 };
-                        t.lab.seed_bank = 0;
-                    });
-                let cfg = config.lossy_config();
-                let v4 = encode_lossy_v4_frame(
-                    &current,
+        for keep in [false, true] {
+            let config = ImiEncoderConfig::lossy(67.0)
+                .with_column_groups(Some(16))
+                .tune_lossy(|t| {
+                    t.color = LossyColor::QYbr;
+                    t.entropy = coder;
+                    t.stripe_block_rows = 2;
+                    t.exact_blocks = Some(0.0);
+                    t.lab.seed_bank = 0;
+                });
+            let cfg = config.lossy_config();
+            let v4 = encode_lossy_v4_frame(
+                &current,
+                info.row_bytes(),
+                &info,
+                &Metadata::default(),
+                &cfg,
+                keep.then_some((reference.as_slice(), info.row_bytes())),
+            )
+            .unwrap();
+            let check = DecodeSession::new(DecodePolicy::default());
+            let opened = LossyFile::open(&v4, tile_limits(), &check).unwrap();
+            assert_eq!(opened.inspection_setup().control == 2, keep);
+            let mut out = vec![0; info.checked_buffer_len().unwrap()];
+            opened
+                .decode_with_reference(
+                    &mut out,
                     info.row_bytes(),
-                    &info,
-                    &Metadata::default(),
-                    &cfg,
-                    keep.then_some((reference.as_slice(), info.row_bytes())),
+                    keep.then(|| ImageRef::packed(&reference, &info)),
                 )
                 .unwrap();
+            let mut via_inter = reference.clone();
+            crate::v1::decode_into_inter(&v4, &mut via_inter, info.row_bytes(), keep, None, true)
+                .unwrap();
+            assert_eq!(out, via_inter, "{coder:?} keep{keep}");
+            if keep {
                 let check = DecodeSession::new(DecodePolicy::default());
-                let opened = LossyFile::open(&v4, tile_limits(), &check).unwrap();
-                assert_eq!(matches!(opened.inspection_setup().control, 3 | 4), keep);
-                let mut out = vec![0; info.checked_buffer_len().unwrap()];
-                opened
-                    .decode_with_reference(
-                        &mut out,
-                        info.row_bytes(),
-                        keep.then(|| ImageRef::packed(&reference, &info)),
-                    )
-                    .unwrap();
-                let mut via_inter = reference.clone();
-                crate::v1::decode_into_inter(
-                    &v4,
-                    &mut via_inter,
-                    info.row_bytes(),
-                    keep,
-                    None,
-                    true,
-                )
-                .unwrap();
-                assert_eq!(out, via_inter, "{coder:?} aq{aq} keep{keep}");
-                if keep {
-                    let check = DecodeSession::new(DecodePolicy::default());
-                    assert!(
-                        LossyFile::open(&v4, tile_limits(), &check)
-                            .unwrap()
-                            .decode_into(&mut out, info.row_bytes())
-                            .is_err()
-                    );
-                }
+                assert!(
+                    LossyFile::open(&v4, tile_limits(), &check)
+                        .unwrap()
+                        .decode_into(&mut out, info.row_bytes())
+                        .is_err()
+                );
             }
         }
     }
@@ -769,28 +645,22 @@ fn file_seed_policy_preserves_trellis_coefficients_and_pixels() {
 }
 
 #[test]
-fn seed_local_and_shared_model_files_keep_pixels_and_metadata() {
+fn seed_and_shared_model_files_keep_pixels_and_metadata() {
     let info = ImageInfo::new(137, 129, Channels::Rgba, SampleType::U8);
     let source = pixels(&info);
     for coder in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
         for bank in [0, 1] {
-            for mode in 0..3 {
-                if mode == 1 && coder == LossyEntropy::SplitHuf {
-                    continue;
-                }
+            for model_refs in [false, true] {
                 let config = ImiEncoderConfig::lossy(83.0)
                     .with_column_groups(Some(64))
                     .tune_lossy(|t| {
-                        t.coding_defaults = true;
-                        t.local_ans_contexts = mode == 1;
-                        t.model_references = mode == 2;
+                        t.model_references = model_refs;
                         t.color = LossyColor::QYbr;
                         t.entropy = coder;
                         t.stripe_block_rows = 2;
                         t.exact_blocks = Some(0.0);
                         t.lab.seed_bank = bank;
                         t.lab.seed_exact = true;
-                        t.aq_gamma = 0.5;
                     });
                 let mut file = config
                     .encode_samples_raw(ImageRef::packed(&source, &info), &Metadata::default())
@@ -807,7 +677,7 @@ fn seed_local_and_shared_model_files_keep_pixels_and_metadata() {
                 );
                 let mut out = vec![0; expected.len()];
                 opened.decode_into(&mut out, info.row_bytes()).unwrap();
-                assert_eq!(out, expected, "{coder:?} bank{bank} mode{mode}");
+                assert_eq!(out, expected, "{coder:?} bank{bank} refs{model_refs}");
             }
         }
     }

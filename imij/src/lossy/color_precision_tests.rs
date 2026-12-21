@@ -312,7 +312,6 @@ fn separate_color_dct_arithmetic_and_quantization() {
                         1,
                         c,
                         &steps[c].map(|v| 1.0 / v),
-                        &[],
                         0.4,
                         &mut q,
                         &mut nz,

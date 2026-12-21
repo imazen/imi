@@ -531,45 +531,33 @@ fn explicit_invalid_config_and_malformed_wire_bits_are_rejected() {
 
     // Malformed V4 quantizer blobs.
     let session = DecodeSession::new(DecodePolicy::default());
-    let declared = crate::Features::EMPTY.with(crate::Feature::DequantPresets);
+    let declared = crate::Features::EMPTY;
 
-    // 1. Unknown/reserved quantizer bit 6 must be rejected as Unsupported on both Xyb and QYbr.
-    let mut bad_bit6 = Vec::new();
-    crate::put_varint(&mut bad_bit6, 1 << 6);
-    bad_bit6.extend_from_slice(&1.0f32.to_le_bytes());
-    assert!(matches!(
-        setup::parameters(
-            &u8_info,
-            LossyColor::Xyb,
-            &bad_bit6,
-            &[],
-            declared,
-            &session
-        ),
-        Err(Error::Unsupported(_))
-    ));
-    assert!(matches!(
-        setup::parameters(
-            &u8_info,
-            LossyColor::QYbr,
-            &bad_bit6,
-            &[],
-            declared,
-            &session
-        ),
-        Err(Error::Unsupported(_))
-    ));
+    // 1. Unknown/reserved quantizer bit 5+ must be rejected as Unsupported on both Xyb and QYbr.
+    for bit in [1u64 << 5, 1 << 6] {
+        let mut bad_bit = Vec::new();
+        crate::put_varint(&mut bad_bit, bit);
+        bad_bit.extend_from_slice(&1.0f32.to_le_bytes());
+        assert!(matches!(
+            setup::parameters(&u8_info, LossyColor::Xyb, &bad_bit, declared, &session),
+            Err(Error::Unsupported(_))
+        ));
+        assert!(matches!(
+            setup::parameters(&u8_info, LossyColor::QYbr, &bad_bit, declared, &session),
+            Err(Error::Unsupported(_))
+        ));
+    }
 
     // 2. Unknown-transfer integer XYB must be rejected on decode.
     let mut plain_q = Vec::new();
     crate::put_varint(&mut plain_q, 0);
     plain_q.extend_from_slice(&1.0f32.to_le_bytes());
     assert!(matches!(
-        setup::parameters(&u8_unk, LossyColor::Xyb, &plain_q, &[], declared, &session),
+        setup::parameters(&u8_unk, LossyColor::Xyb, &plain_q, declared, &session),
         Err(Error::Corrupt(_))
     ));
 
-    // 3. Bit 5 (QYbrParams) on Xyb must fail.
+    // 3. Bit 4 (QYbrParams) on Xyb must fail.
     let mut qbit = Vec::new();
     crate::put_varint(&mut qbit, qybr::QUANTIZER_BIT);
     qbit.extend_from_slice(&1.0f32.to_le_bytes());
@@ -577,27 +565,14 @@ fn explicit_invalid_config_and_malformed_wire_bits_are_rejected() {
         qbit.extend_from_slice(&v.to_le_bytes());
     }
     assert!(matches!(
-        setup::parameters(&u8_info, LossyColor::Xyb, &qbit, &[], declared, &session),
+        setup::parameters(&u8_info, LossyColor::Xyb, &qbit, declared, &session),
         Err(Error::Corrupt(_))
     ));
-    // Valid on QYbr with DequantPresets declared.
-    let parsed =
-        setup::parameters(&u8_info, LossyColor::QYbr, &qbit, &[], declared, &session).unwrap();
+    // Valid on QYbr without extra feature bits.
+    let parsed = setup::parameters(&u8_info, LossyColor::QYbr, &qbit, declared, &session).unwrap();
     assert_eq!(parsed.qybr, QYbrParams::DISPLAY_P3);
-    // Without DequantPresets declared, QYbr's default matrix 6 must be rejected!
-    assert!(matches!(
-        setup::parameters(
-            &u8_info,
-            LossyColor::QYbr,
-            &qbit,
-            &[],
-            crate::Features::EMPTY,
-            &session
-        ),
-        Err(Error::Corrupt(_))
-    ));
 
-    // 4. Bit 5 with NaN / out-of-range QYbrParams must fail.
+    // 4. Bit 4 with NaN / out-of-range QYbrParams must fail.
     for bad in [
         [f32::NAN, 0.1, 0.4, 0.2, 0.9],
         [0.2, f32::INFINITY, 0.4, 0.2, 0.9],
@@ -612,7 +587,7 @@ fn explicit_invalid_config_and_malformed_wire_bits_are_rejected() {
             blob.extend_from_slice(&v.to_le_bytes());
         }
         assert!(matches!(
-            setup::parameters(&u8_info, LossyColor::QYbr, &blob, &[], declared, &session),
+            setup::parameters(&u8_info, LossyColor::QYbr, &blob, declared, &session),
             Err(Error::Corrupt(_))
         ));
     }
@@ -822,11 +797,11 @@ fn extended_cicp_transfers_srgb_power_custom_bits_and_qybr_float_rejection() {
 
 #[cfg(feature = "std")]
 #[test]
-fn bounded_aq_inter_all_channels_and_u16_hdr_compact_superblocks() {
+fn bounded_inter_all_channels_and_u16_hdr_compact_superblocks() {
     let meta = Metadata::default();
     let session = DecodeSession::new(DecodePolicy::default());
 
-    // 1. Bounded streaming AQ matches whole-image AQ bit-identically across Xyb & QYbr.
+    // 1. Bounded streaming matches whole-image bit-identically across Xyb & QYbr.
     let (w, h) = (41, 33);
     let info = ImageInfo::new(w as u32, h as u32, Channels::Rgb, SampleType::U8);
     let src = pattern_u8(w, h, 3, [255; 4]);
@@ -836,7 +811,6 @@ fn bounded_aq_inter_all_channels_and_u16_hdr_compact_superblocks() {
             .with_effort(7.5)
             .tune_lossy(|t| {
                 t.set_color(color);
-                t.set_aq_gamma(0.5);
                 t.set_stripe_block_rows(2);
             });
         let whole = cfg
@@ -855,15 +829,13 @@ fn bounded_aq_inter_all_channels_and_u16_hdr_compact_superblocks() {
             &how_far::NoPulse,
         )
         .unwrap();
-        let f_b = LossyFile::open(&bounded, tile_limits(), &session).unwrap();
-        assert!(f_b.has_aq(), "bounded AQ must emit control=1 for {color:?}");
         let (_, dec_w) = decode_tier_parity(&whole);
         let (_, dec_b) = decode_tier_parity(&bounded);
-        assert_eq!(dec_w, dec_b, "whole vs bounded AQ mismatch for {color:?}");
+        assert_eq!(dec_w, dec_b, "whole vs bounded mismatch for {color:?}");
     }
 
     // 2. Inter keep blocks work on Gray, GrayAlpha, Rgb, Rgba for BOTH Xyb (SrgbPower) and QYbr,
-    //    using decoded frame 0 as the base so unchanged blocks are genuinely kept (11/12 zero codes).
+    //    using decoded frame 0 as the base so unchanged blocks are genuinely kept (11/12 bypass=1).
     for color in [LossyColor::Xyb, LossyColor::QYbr] {
         for ch in [
             Channels::Gray,
@@ -879,7 +851,7 @@ fn bounded_aq_inter_all_channels_and_u16_hdr_compact_superblocks() {
             let (_, dec0) = crate::v1::decode(&enc0).unwrap();
             // Build frame 1 directly from decoded frame 0 so the 11 untouched
             // 8x8 blocks are byte-identical to the reference canvas and MUST
-            // emit zero keep codes rather than re-encoding.
+            // emit keep codes (`1`) rather than re-encoding.
             let mut f1 = dec0.clone();
             for y in 0..8 {
                 for x in 0..8 * ch.count() {
@@ -896,9 +868,10 @@ fn bounded_aq_inter_all_channels_and_u16_hdr_compact_superblocks() {
             )
             .unwrap();
             let lf = LossyFile::open(&enc1, tile_limits(), &session).unwrap();
-            assert!(
-                matches!(lf.inspection_setup().control, 3 | 4),
-                "inter frame should emit keep control 3/4 on {color:?}/{ch:?}"
+            assert_eq!(
+                lf.inspection_setup().control,
+                2,
+                "inter frame should emit keep control 2 on {color:?}/{ch:?}"
             );
             assert_eq!(
                 lf.inspection_setup().color,
@@ -909,8 +882,8 @@ fn bounded_aq_inter_all_channels_and_u16_hdr_compact_superblocks() {
                 lf.inspection_setup().parameters.xfer16.is_none(),
                 "sRGB XYB and QYbr inter frames must require 0 B transfer table on {color:?}/{ch:?}"
             );
-            // Inspect actual wire keep codes via LossyAcScratch::value().scales:
-            // 32x24 = 4x3 = 12 blocks -> 11 zero keep codes and 1 coded block.
+            // Inspect actual wire keep codes via LossyAcScratch::value().skip:
+            // 32x24 = 4x3 = 12 blocks -> 11 bypass (1) keep codes and 1 coded (0) block.
             let canvas = dec0.clone();
             let mut dec_buf = vec![0u8; canvas.len()];
             let mut keep_count = 0usize;
@@ -945,8 +918,8 @@ fn bounded_aq_inter_all_channels_and_u16_hdr_compact_superblocks() {
                             )?;
                             let blocks =
                                 (rect.width().div_ceil(8) * rect.height().div_ceil(8)) as usize;
-                            for &s in &scratch.value().scales[..blocks] {
-                                if s == 0.0 {
+                            for &s in &scratch.value().skip[..blocks] {
+                                if s != 0 {
                                     keep_count += 1;
                                 } else {
                                     coded_count += 1;

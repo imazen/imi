@@ -18,7 +18,7 @@ impl<'a> WireDefinition<'a> {
         if role > 1 {
             return Err(Error::Unsupported("model definition role"));
         }
-        if (role == 0 && coder != 0) || (role == 1 && coder != 0 && coder != 3) {
+        if (role == 0 && coder != 0) || (role == 1 && coder > 1) {
             return Err(Error::Unsupported("model definition coder"));
         }
         if (bank == 0 && scope != 0) || (bank != 0 && scope != if role == 0 { 2 } else { 1 }) {
@@ -59,7 +59,6 @@ impl<'a> WireDefinition<'a> {
 pub(super) enum Selector<'a> {
     Root,
     Catalog(u64),
-    Inline(WireDefinition<'a>),
     Define(WireDefinition<'a>),
     Earlier(u64),
 }
@@ -68,30 +67,20 @@ pub(super) fn prefix<'a>(
     r: &mut ByteReader<'a>,
     role: u64,
     mode: LossyEntropy,
-) -> Result<(Selector<'a>, bool), Error> {
+) -> Result<Selector<'a>, Error> {
     let selection = match r.varint()? {
         0 => Selector::Root,
         1 => Selector::Catalog(r.varint()?),
-        2 => Selector::Inline(WireDefinition::read(r)?),
         3 => Selector::Define(WireDefinition::read(r)?),
         4 => Selector::Earlier(r.varint()?),
         _ => return Err(Error::Unsupported("model selector")),
     };
-    if let Selector::Inline(d) | Selector::Define(d) = &selection
+    if let Selector::Define(d) = &selection
         && (d.role != role || (role == 1 && d.coder != mode as u64))
     {
         return Err(Error::Corrupt("model definition use"));
     }
-    let compact = if role == 0 || mode == LossyEntropy::RunLevel {
-        match r.varint()? {
-            0 => false,
-            1 if role == 1 => true,
-            _ => return Err(Error::Corrupt("model restart form")),
-        }
-    } else {
-        false
-    };
-    Ok((selection, compact))
+    Ok(selection)
 }
 
 /// Translate the candidate learner's private bundle at final native assembly.
@@ -105,8 +94,8 @@ pub(super) struct Writer<'a> {
     bank: u64,
 }
 
-/// Current-unit ANS learning with a root fallback. No future source rows or
-/// retained model cache; both complete representations are priced on wire.
+/// Current-unit ANS learning with a root fallback. Emits a persistent
+/// `Selector::Define` when unit-local tables plus their definition beat root.
 #[cfg(feature = "encode")]
 pub(super) fn encode_causal_ans(
     lanes: &[Vec<Sym>; NL],
@@ -115,25 +104,44 @@ pub(super) fn encode_causal_ans(
     effort: crate::effort::Effort,
     global: &[u8],
 ) -> Result<Vec<u8>, Error> {
-    let local = local_ans::encode(lanes, active, cfg, effort, global)?;
-    let (tables, compact, body) = local_ans::split(&local)?;
-    let mut candidate = Vec::new();
-    if let Some(bytes) = tables {
-        put_varint(&mut candidate, 2);
-        WireDefinition {
-            role: 1,
-            coder: 0,
-            bank: 0,
-            scope: 0,
-            bytes,
+    let mut hist = alloc::vec![alloc::vec![0u64; coef::ALPHA]; coef::NRAW];
+    for lane in &lanes[..active] {
+        for &sym in lane {
+            hist[sym.ctx as usize][sym.tok as usize] += 1;
         }
-        .write(&mut candidate);
-    } else {
-        put_varint(&mut candidate, 0);
     }
-    put_varint(&mut candidate, u64::from(compact));
-    candidate.extend_from_slice(body);
-    let mut fallback = vec![0, 0];
+    let (tables, _) = coef::Tables::build_seeded(
+        &hist,
+        4,
+        cfg.max_ac_tables,
+        LossyEntropy::RunLevel,
+        effort,
+        None,
+        table_k_mode(cfg),
+    );
+    let mut bw = crate::bits::BitWriter::new();
+    tables.write(&mut bw);
+    let table_bytes = bw.finish();
+    let enc = EncodeTables::new(&tables.freq, &tables.ctx_map);
+    let mut raw = alloc::vec![0u8];
+    encode_lanes_tables(&enc, lanes, active, &mut raw);
+    let body = if cfg.compact_streams {
+        compact::pack(&raw[1..], active)?
+    } else {
+        raw
+    };
+    let mut candidate = Vec::new();
+    put_varint(&mut candidate, 3);
+    WireDefinition {
+        role: 1,
+        coder: 0,
+        bank: 0,
+        scope: 0,
+        bytes: &table_bytes,
+    }
+    .write(&mut candidate);
+    candidate.extend_from_slice(&body);
+    let mut fallback = alloc::vec![0u8, 0u8];
     fallback.extend_from_slice(global);
     Ok(if candidate.len() < fallback.len() {
         candidate
@@ -169,7 +177,7 @@ impl<'a> Writer<'a> {
         Ok(Self {
             root,
             definitions,
-            introduced: alloc::vec![None;n],
+            introduced: alloc::vec![None; n],
             mode,
             bank,
         })
@@ -177,13 +185,9 @@ impl<'a> Writer<'a> {
 
     pub fn ac(&mut self, bytes: &[u8], ordinal: u64) -> Result<Vec<u8>, Error> {
         let mut r = ByteReader::new(bytes);
-        let control = r.varint()?;
-        let value = usize::try_from(control >> 2).map_err(|_| Error::TooLarge)?;
+        let value = r.var_usize()?;
         let mut out = Vec::new();
-        if control & 2 != 0 {
-            put_varint(&mut out, 2);
-            self.definition(r.bytes(value)?).write(&mut out);
-        } else if value == 0 {
+        if value == 0 {
             put_varint(&mut out, 0);
         } else {
             let at = value - 1;
@@ -199,9 +203,6 @@ impl<'a> Writer<'a> {
                 self.definition(def).write(&mut out);
                 self.introduced[at] = Some(ordinal);
             }
-        }
-        if self.mode == LossyEntropy::RunLevel {
-            put_varint(&mut out, control & 1);
         }
         out.extend_from_slice(&bytes[r.pos..]);
         Ok(out)

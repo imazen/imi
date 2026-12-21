@@ -1,19 +1,16 @@
 //! Base quantization matrices and header quantization parameters (`QParams`).
+//!
+//! Two normative matrices exist on the V4 wire:
+//! - Matrix `0` (XYB default): jpegli's XYB shapes anchored at `[11, 18, 18]`
+//!   first AC entry.
+//! - Matrix `1` (QYbr default): jpegli's YCbCr shapes with chroma base entries
+//!   capped at `7.0`, scaled by `JPEGLI_YCBCR_FACTOR`, and reshaped by
+//!   jpegli's nonlinear distance law at `d = max(5 * scale, 0.1)`, with DC
+//!   `[16, 17, 17]`.
 
-use super::{LossyColor, MATRIX_EXPLICIT, transfer};
+use super::{LossyColor, transfer};
 #[cfg(feature = "encode")]
 use crate::Error;
-
-const JPEG_LUMA: [u16; 64] = [
-    16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56,
-    14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113,
-    92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99,
-];
-const JPEG_CHROMA: [u16; 64] = [
-    17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99,
-    47, 66, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
-    99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
-];
 
 /// jpegli's XYB base quantization matrices (libjxl jpegli, via zenjpeg's
 /// `BASE_QUANT_MATRIX_XYB`), raster order, in imij channel order: Y, X, B - Y.
@@ -50,25 +47,6 @@ const JPEGLI_XYB: [[f32; 64]; 3] = [
         28.012_955, 26.374_872, 26.212_42, 40.685_936, 35.734_398, 41.319_794, 47.632_946, 55.349_846,
         55.668_29, 40.861_443, 30.126_013, 33.805_634, 43.685_703, 48.786_766, 55.349_846, 63.606_56,
     ],
-];
-
-/// jpegli scaled-XYB plane scales (Y, X, B - Y), for converting
-/// [`JPEGLI_XYB`] steps into imij plane units.
-const JPEGLI_XYB_SCALE: [f32; 3] = [1.183_000_1, 22.995_789, 1.502_141_3];
-
-/// N. Robidoux's quantization table, ImageMagick's and mozjpeg's default
-/// (mozjpeg `quant_table` 3; `mozjpeg-rs` `src/consts.rs`, its chroma table is
-/// the same), raster order.
-#[rustfmt::skip]
-const ROBIDOUX: [u16; 64] = [
-    16, 16, 16, 18, 25, 37, 56, 85,
-    16, 17, 20, 27, 34, 40, 53, 75,
-    16, 20, 24, 31, 43, 62, 91, 135,
-    18, 27, 31, 40, 53, 74, 106, 156,
-    25, 34, 43, 53, 69, 94, 131, 189,
-    37, 40, 62, 74, 94, 124, 169, 238,
-    56, 53, 91, 106, 131, 169, 226, 311,
-    85, 75, 135, 156, 189, 238, 311, 418,
 ];
 
 /// jpegli's YCbCr base quantization matrices (libjxl jpegli, via zenjpeg's
@@ -109,12 +87,11 @@ const JPEGLI_YCBCR: [[f32; 64]; 3] = [
 ];
 
 /// jpegli's YCbCr global scale (1.7396601, zenjpeg `GLOBAL_SCALE_YCBCR`)
-/// divided by imij's scale at quality 90 (0.2), rounded to f32: matrix 4 at
-/// scale s is jpegli's table at distance 5 s below distance 1.5.
+/// divided by imij's scale at quality 90 (0.2), rounded to f32.
 const JPEGLI_YCBCR_FACTOR: f32 = 8.698_3;
 
 /// jpegli's per-frequency exponents (zenjpeg `src/quant/mod.rs`, raster
-/// order) and its distance threshold: the nonlinear distance law of matrix 5.
+/// order) and its distance threshold: the nonlinear distance law of matrix 1.
 const JPEGLI_FREQUENCY_EXPONENT: [f32; 64] = [
     1.00, 0.51, 0.67, 0.74, 1.00, 1.00, 1.00, 1.00, 0.51, 0.66, 0.69, 0.87, 1.00, 1.00, 1.00, 1.00,
     0.67, 0.69, 0.84, 0.83, 0.96, 1.00, 1.00, 1.00, 0.74, 0.87, 0.83, 1.00, 1.00, 0.91, 0.91, 1.00,
@@ -122,10 +99,8 @@ const JPEGLI_FREQUENCY_EXPONENT: [f32; 64] = [
     1.00, 1.00, 1.00, 0.91, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00, 1.00,
 ];
 
-/// jpegli's nonlinear distance-to-scale at raster index `i` (zenjpeg
-/// `distance_to_scale`), computed with the deterministic `transfer` ln/exp
-/// so every decoder tier and platform agrees: linear below 1.5, then the
-/// per-frequency exponents.
+/// jpegli's nonlinear distance-to-scale at raster index `i`, computed with the
+/// deterministic `transfer` ln/exp so every decoder tier and platform agrees.
 pub(crate) fn jpegli_distance_to_scale(distance: f32, i: usize) -> f32 {
     const DIST_THRESHOLD: f64 = 1.5;
     let d = distance as f64;
@@ -142,14 +117,11 @@ pub(in crate::lossy) struct QParams {
     pub(in crate::lossy) scale: f32,
     pub(in crate::lossy) floor: f32,
     pub(in crate::lossy) mul: [f32; 3],
-    /// Base matrix id (SPEC 2.8): 0..=2, the presets up to
-    /// [`MATRIX_LAST_PRESET`] and [`MATRIX_EXPLICIT`] (Lossy 0.4).
+    /// Base matrix id (SPEC 2.8): `0` = XYB default, `1` = QYbr default.
     pub(in crate::lossy) matrix: u8,
     /// Per-plane DC (position 0) step multiplier in 1/64 units, 1..=255.
     pub(in crate::lossy) dc: [u8; 3],
-    /// Lossy 0.4: the base tables of matrix [`MATRIX_EXPLICIT`], raster order.
-    pub(in crate::lossy) explicit: Option<[[f32; 64]; 3]>,
-    /// V4 `QYbr` parameters (quantizer bit 5 when non-default).
+    /// V4 `QYbr` parameters (quantizer bit 4 when non-default).
     pub(in crate::lossy) qybr: super::qybr::QYbrParams,
 }
 
@@ -174,153 +146,49 @@ impl QParams {
         } else {
             (0.0, exp2_neg_quarter(q - 100.0))
         };
-        let mul = color.default_channel_mul(matrix);
+        let mul = color.default_channel_mul();
         QParams {
             scale,
             floor,
             mul,
             matrix,
             dc: default_dc_step(color),
-            explicit: None,
             qybr: super::qybr::QYbrParams::SRGB,
         }
     }
 
-    /// Base table of channel c (Y, X, B - Y order for XYB):
-    /// 0: JPEG Annex K (luma for channel 0, chroma otherwise).
-    /// 1: jpegli XYB, converted to imij plane units with jpegli's channel
-    ///    balance; normalized so the Y table's first AC entry is Annex K's 11.
-    /// 2: jpegli XYB shapes; each channel's first AC entry set to Annex K's
-    ///    (11 luma, 18 chroma).
-    /// 3 (Lossy 0.4): N. Robidoux's table (ImageMagick's and mozjpeg's
-    ///    default) for every channel, with Annex K's DC entry.
-    /// 4 (Lossy 0.4): jpegli's YCbCr tables (Y, Cb, Cr for channels 0, 1, 2)
-    ///    times [`JPEGLI_YCBCR_FACTOR`], so at scale 0.2 (quality 90) they are
-    ///    zenjpeg's default (distance 1.0) tables; Annex K's DC entry.
-    /// 5 (Lossy 0.4): the same tables reshaped by jpegli's nonlinear distance
-    ///    law at distance `5 x scale` (matrix 4 is its linear part), divided
-    ///    by that distance; the table follows the file's own scale, so it
-    ///    costs no head-record bytes where the explicit id 63 would. Annex
-    ///    K's DC entry.
-    /// 6 (Lossy 0.4): matrix 5 with chroma base entries (`c > 0`) capped at
-    ///    `7.0` before multiplying by [`JPEGLI_YCBCR_FACTOR`] and applying the
-    ///    nonlinear distance law. Default for 4:4:4 `QYbr`: removes jpegli's
-    ///    4:2:0 bottom-right chroma cliffs (`63..115`) and brings `By` AC steps
-    ///    in line with `Rg`, staying within the 65536 step bound down to q1.
-    /// [`MATRIX_EXPLICIT`] (Lossy 0.4): the file's explicit tables.
+    /// Base table of channel `c`:
+    /// - `0` (XYB default): jpegli XYB shapes; each channel's first AC entry
+    ///   anchored at `[11.0, 18.0, 18.0][c]`.
+    /// - `1` (QYbr default): jpegli YCbCr shapes with chroma base entries
+    ///   capped at `7.0`, times `JPEGLI_YCBCR_FACTOR`, reshaped by the
+    ///   nonlinear distance law at `d = max(5 * scale, 0.1)`, DC `[16, 17, 17]`.
     pub(in crate::lossy) fn base(&self, c: usize) -> [f32; 64] {
-        let ak = |c: usize| -> [f32; 64] {
-            let t = if c == 0 { &JPEG_LUMA } else { &JPEG_CHROMA };
-            t.map(|v| v as f32)
-        };
-        let with_ak_dc = |mut t: [f32; 64]| {
-            t[0] = ak(c)[0];
-            t
-        };
         match self.matrix {
-            1 => {
-                let plane = [300.0f32, 2400.0, 300.0];
-                let unit = |c: usize| plane[c] / JPEGLI_XYB_SCALE[c];
-                let f = 11.0 / JPEGLI_XYB[0][1] * unit(c) / unit(0);
+            0 => {
+                let first_ac = if c == 0 { 11.0f32 } else { 18.0f32 };
+                let f = first_ac / JPEGLI_XYB[c][1];
                 JPEGLI_XYB[c].map(|v| v * f)
             }
-            2 => {
-                let f = ak(c)[1] / JPEGLI_XYB[c][1];
-                JPEGLI_XYB[c].map(|v| v * f)
-            }
-            3 => with_ak_dc(ROBIDOUX.map(|v| v as f32)),
-            4 => with_ak_dc(JPEGLI_YCBCR[c].map(|v| v * JPEGLI_YCBCR_FACTOR)),
-            5 => {
+            _ => {
                 let d = (5.0 * self.scale).max(0.1);
-                let mut t = with_ak_dc(JPEGLI_YCBCR[c].map(|v| v * JPEGLI_YCBCR_FACTOR));
-                for (i, v) in t.iter_mut().enumerate().skip(1) {
-                    *v *= jpegli_distance_to_scale(d, i) / d;
-                }
-                t
-            }
-            6 => {
-                let d = (5.0 * self.scale).max(0.1);
-                let mut t = with_ak_dc(JPEGLI_YCBCR[c].map(|v| {
+                let mut t = JPEGLI_YCBCR[c].map(|v| {
                     let capped = if c > 0 { v.min(7.0) } else { v };
                     capped * JPEGLI_YCBCR_FACTOR
-                }));
+                });
+                t[0] = if c == 0 { 16.0 } else { 17.0 };
                 for (i, v) in t.iter_mut().enumerate().skip(1) {
                     *v *= jpegli_distance_to_scale(d, i) / d;
                 }
                 t
             }
-            #[cfg(feature = "lab")]
-            7 => {
-                // LAB (tablemath study): matrix 5 with each chroma plane's
-                // base shape corrected to the measured YCoCg coefficient
-                // spectra. The factor is `(u + v)^beta`, normalized at
-                // `u + v = 1` (the first AC entry the channel multipliers
-                // are relative to); `beta` is -0.0940 for Co and +0.1774
-                // for Cg, the least-squares fits of
-                // `sqrt(V_YCoCg / V_YCbCr)` over the TRAIN 1024 px
-                // renditions of benchmarks/tablemath_2026-10-10/stats.py.
-                // The step then tracks the square root of the measured
-                // coefficient energy, the rate-distortion optimum under a
-                // shared chroma CSF. A study probe that did not qualify
-                // (VALIDATE rule miss; benchmarks/tablemath_2026-10-10):
-                // lab-only and never chosen automatically.
-                let d = (5.0 * self.scale).max(0.1);
-                let mut t = with_ak_dc(JPEGLI_YCBCR[c].map(|v| v * JPEGLI_YCBCR_FACTOR));
-                for (i, v) in t.iter_mut().enumerate().skip(1) {
-                    *v *= jpegli_distance_to_scale(d, i) / d;
-                }
-                if c > 0 {
-                    let beta = if c == 1 { -0.0940 } else { 0.1774 };
-                    for (i, v) in t.iter_mut().enumerate().skip(1) {
-                        let r = ((i / 8) + (i % 8)).max(1) as f64;
-                        *v *= transfer::pow(r, beta) as f32;
-                    }
-                }
-                t
-            }
-            #[cfg(feature = "lab")]
-            8..=10 => {
-                // LAB (tablemath study): the matrix-5 law with one or both
-                // shape families swapped for Annex K's. 8 = Annex K luma,
-                // 9 = Annex K chroma, 10 = Annex K for both. The chosen
-                // shape is anchored at its first AC entry, so only the
-                // frequency shape changes and the channel multipliers keep
-                // their meaning. Study probes that did not qualify; lab-only
-                // and never chosen automatically.
-                let d = (5.0 * self.scale).max(0.1);
-                let ak_shape = if c == 0 {
-                    self.matrix != 9
-                } else {
-                    self.matrix != 8
-                };
-                let chosen: [f32; 64] = if ak_shape {
-                    let a = ak(c);
-                    a.map(|v| v / a[1])
-                } else {
-                    JPEGLI_YCBCR[c].map(|v| v / JPEGLI_YCBCR[c][1])
-                };
-                let mut t = with_ak_dc(JPEGLI_YCBCR[c].map(|v| v * JPEGLI_YCBCR_FACTOR));
-                for i in 1..64 {
-                    t[i] = JPEGLI_YCBCR[c][1]
-                        * JPEGLI_YCBCR_FACTOR
-                        * chosen[i]
-                        * jpegli_distance_to_scale(d, i)
-                        / d;
-                }
-                t
-            }
-            MATRIX_EXPLICIT => self.explicit.map_or([1.0; 64], |t| t[c]),
-            _ => ak(c),
         }
     }
 
-    /// Step table before the DC multipliers, [channel][raster position].
+    /// Step table before the DC multipliers, `[channel][raster position]`.
     pub(in crate::lossy) fn base_steps(&self) -> [[f32; 64]; 3] {
-        // Matrix 5 and 6 share the same per-frequency distance-to-scale ratios
-        // across all three channels (and only 11 distinct exponents across 63 AC
-        // positions). Computing each distinct exponent once is bit-identical to
-        // calling `base(c)` three times and avoids ~17x redundant software pows.
-        if self.matrix == 5 || self.matrix == 6 {
+        if self.matrix == 1 {
+            // Compute each of the 11 distinct frequency exponents once.
             let d = (5.0 * self.scale).max(0.1);
             let mut ratios = [1.0f32; 64];
             if (d as f64) >= 1.5 {
@@ -341,18 +209,13 @@ impl QParams {
                     ratios[i] = r;
                 }
             }
-            let cap_chroma = self.matrix == 6;
             let mut s = [[0.0f32; 64]; 3];
             for (c, sc) in s.iter_mut().enumerate() {
-                let dc_ak = if c == 0 {
-                    JPEG_LUMA[0] as f32
-                } else {
-                    JPEG_CHROMA[0] as f32
-                };
+                let dc_ak = if c == 0 { 16.0f32 } else { 17.0f32 };
                 sc[0] = (dc_ak * self.scale).max(self.floor) * self.mul[c];
                 for i in 1..64 {
                     let v = JPEGLI_YCBCR[c][i];
-                    let capped = if cap_chroma && c > 0 { v.min(7.0) } else { v };
+                    let capped = if c > 0 { v.min(7.0) } else { v };
                     let b = (capped * JPEGLI_YCBCR_FACTOR) * ratios[i];
                     sc[i] = (b * self.scale).max(self.floor) * self.mul[c];
                 }
@@ -369,7 +232,7 @@ impl QParams {
         s
     }
 
-    /// Normative step table, [channel][raster position]: the base table
+    /// Normative step table, `[channel][raster position]`: the base table
     /// with the DC step multiplied by `dc[c] / 64`, floored at 1/64.
     pub(in crate::lossy) fn steps(&self) -> [[f32; 64]; 3] {
         let mut s = self.base_steps();
@@ -414,7 +277,8 @@ impl QParams {
 
     pub(in crate::lossy) fn valid(&self) -> bool {
         let ok = |v: f32| v.is_finite() && v > 0.0 && v < 65536.0;
-        self.scale.is_finite()
+        self.matrix <= super::envelope::MAX_MATRIX
+            && self.scale.is_finite()
             && (0.0..65536.0).contains(&self.scale)
             && ok(self.floor)
             && self.floor >= 1.0 / 64.0

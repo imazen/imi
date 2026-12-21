@@ -176,7 +176,6 @@ pub(crate) fn inverse_ref(s: Shape, x: &mut [f32; 256]) {
 /// The flowgraph's constants as vectors.
 struct Kc<T: F32x8Backend> {
     z: vf8<T>,
-    one: vf8<T>,
     m0: vf8<T>,
     m01: vf8<T>,
     /// -0.0: XOR with it negates (flips the sign bit).
@@ -204,7 +203,6 @@ impl<T: F32x8Backend> Kc<T> {
         let idx = vf8::from_array_t(token, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
         Self {
             z: vf8::zero_t(token),
-            one: vf8::splat_t(token, 1.0),
             m0: idx.simd_lt(vf8::splat_t(token, 0.5)),
             m01: idx.simd_lt(vf8::splat_t(token, 1.5)),
             sign: vf8::splat_t(token, -0.0),
@@ -579,7 +577,6 @@ fn load_octet_8<T: F32x8Convert>(
     er: usize,
     rows: &[[f32; 8]],
     px: usize,
-    aqv: vf8<T>,
     clear_q: bool,
 ) -> [vf8<T>; 8] {
     let mut col = [k.z; 8];
@@ -587,7 +584,7 @@ fn load_octet_8<T: F32x8Convert>(
     let (qrows, _) = unit[..er * 8].as_chunks::<8>();
     for (y, qr) in qrows.iter().enumerate() {
         col[y] = vf8::from_i32x8_t(token, vi8::load_t(token, qr))
-            * (vf8::load_t(token, &rows[y * 2 + px]) * aqv);
+            * vf8::load_t(token, &rows[y * 2 + px]);
     }
     if clear_q {
         let z = vi8::zero_t(token);
@@ -611,7 +608,6 @@ fn load_octet_16<T: F32x8Convert>(
     er1: usize,
     rows: &[[f32; 8]],
     px: usize,
-    aqv: vf8<T>,
     clear_q: bool,
 ) -> [vf8<T>; 16] {
     let mut col = [k.z; 16];
@@ -620,7 +616,7 @@ fn load_octet_16<T: F32x8Convert>(
         let (qrows, _) = unit[..er0 * 8].as_chunks::<8>();
         for (y, qr) in qrows.iter().enumerate() {
             col[y] = vf8::from_i32x8_t(token, vi8::load_t(token, qr))
-                * (vf8::load_t(token, &rows[y * 2 + px]) * aqv);
+                * vf8::load_t(token, &rows[y * 2 + px]);
         }
         if clear_q {
             let z = vi8::zero_t(token);
@@ -635,7 +631,7 @@ fn load_octet_16<T: F32x8Convert>(
         let (qrows, _) = unit[..er1 * 8].as_chunks::<8>();
         for (y, qr) in qrows.iter().enumerate() {
             col[8 + y] = vf8::from_i32x8_t(token, vi8::load_t(token, qr))
-                * (vf8::load_t(token, &rows[(8 + y) * 2 + px]) * aqv);
+                * vf8::load_t(token, &rows[(8 + y) * 2 + px]);
         }
         if clear_q {
             let z = vi8::zero_t(token);
@@ -657,7 +653,6 @@ fn make_src_ch<const PW: usize, const PH: usize>(
     q: &[i32],
     eobs: &[u8],
     (r, x0, bw): (usize, usize, usize),
-    aq: f32,
 ) -> Src {
     let shape_idx = match (PW, PH) {
         (2, 2) => 0,
@@ -693,7 +688,7 @@ fn make_src_ch<const PW: usize, const PH: usize>(
             if p > 0 {
                 let o = q[base0 + py * 8 + px];
                 if o != 0 {
-                    src.ori[p] = o as f32 * (dq[py * 8 * 16 + px * 8] * aq);
+                    src.ori[p] = o as f32 * dq[py * 8 * 16 + px * 8];
                     vr[px] = vr[px].max(py * 8 + 1);
                     cn = cn.max(px * 8 + 1);
                 }
@@ -723,7 +718,6 @@ fn group_channel_16x16(
     q: &mut [i32],
     s: &Src,
     dq: &[f32; 256],
-    aqv: vf8<Token>,
     top: &mut [f32],
     bot: &mut [f32],
     stride: usize,
@@ -754,7 +748,6 @@ fn group_channel_16x16(
         s.er[2] as usize,
         rows,
         0,
-        aqv,
         clear_q,
     );
     let p0 = f32x8::blend(
@@ -790,7 +783,6 @@ fn group_channel_16x16(
             s.er[3] as usize,
             rows,
             1,
-            aqv,
             clear_q,
         );
         d1[0] = f32x8::blend(k.m0, f32x8::splat_t(token, s.ori[1]), d1[0]);
@@ -843,7 +835,6 @@ fn group_channel_16x8(
     q: &mut [i32],
     s: &Src,
     dq: &[f32; 256],
-    aqv: vf8<Token>,
     top: &mut [f32],
     stride: usize,
     off: usize,
@@ -860,17 +851,7 @@ fn group_channel_16x8(
         return;
     }
     let rows: &[[f32; 8]] = dq.as_chunks::<8>().0;
-    let mut d0 = load_octet_8::<Token>(
-        token,
-        k,
-        q,
-        s.base[0],
-        s.er[0] as usize,
-        rows,
-        0,
-        aqv,
-        clear_q,
-    );
+    let mut d0 = load_octet_8::<Token>(token, k, q, s.base[0], s.er[0] as usize, rows, 0, clear_q);
     let p0 = f32x8::blend(
         k.m0,
         f32x8::splat_t(token, s.llf[0][0]),
@@ -885,17 +866,8 @@ fn group_channel_16x8(
         }
         [k.z; 8]
     } else {
-        let mut c = load_octet_8::<Token>(
-            token,
-            k,
-            q,
-            s.base[1],
-            s.er[1] as usize,
-            rows,
-            1,
-            aqv,
-            clear_q,
-        );
+        let mut c =
+            load_octet_8::<Token>(token, k, q, s.base[1], s.er[1] as usize, rows, 1, clear_q);
         c[0] = f32x8::blend(k.m0, f32x8::splat_t(token, s.ori[1]), c[0]);
         pass8_nz(k, &mut c, s.vr[1] as usize);
         f32x8::transpose_8x8(&mut c);
@@ -928,7 +900,6 @@ fn group_channel_8x16(
     q: &mut [i32],
     s: &Src,
     dq: &[f32; 256],
-    aqv: vf8<Token>,
     top: &mut [f32],
     bot: &mut [f32],
     stride: usize,
@@ -956,7 +927,6 @@ fn group_channel_8x16(
         s.er[1] as usize,
         rows,
         0,
-        aqv,
         clear_q,
     );
     d0[0] = f32x8::blend(k.m0, f32x8::splat_t(token, s.llf[0][0]), d0[0]);
@@ -996,7 +966,6 @@ fn recon_unmerged_block<T: F32x8Convert>(
     bx: usize,
     px0: usize,
     dq8: &[[f32; 64]; 3],
-    aqr: &[f32],
     top: &mut [f32],
     stride: usize,
     small: super::super::simd::Small<'_>,
@@ -1004,11 +973,6 @@ fn recon_unmerged_block<T: F32x8Convert>(
 ) {
     let b = r * bw + bx;
     let split = small.split.get(b).copied().unwrap_or(0);
-    let aq_s = aqr.get(bx).copied();
-    let has_aq = matches!(aq_s, Some(s) if s != 1.0);
-    let a = aq_s.unwrap_or(1.0);
-    let aqv = vf8::splat_t(token, a);
-    let aqv0 = vf8::blend(k.m0, k.one, aqv);
     let off = (bx - px0) * 8;
     for ch in 0..3 {
         let qb = &mut q[(b * 3 + ch) * 64..][..64];
@@ -1027,23 +991,9 @@ fn recon_unmerged_block<T: F32x8Convert>(
             for y in 0..8 {
                 let qi: &[i32; 8] = qb[y * 8..y * 8 + 8].try_into().unwrap();
                 let dd: &[f32; 8] = dq4[y * 8..y * 8 + 8].try_into().unwrap();
-                let dv = if has_aq {
-                    vf8::load_t(token, dd) * if y == 0 { aqv0 } else { aqv }
-                } else {
-                    vf8::load_t(token, dd)
-                };
-                v[y] = vf8::from_i32x8_t(token, vi8::load_t(token, qi)) * dv;
+                v[y] = vf8::from_i32x8_t(token, vi8::load_t(token, qi)) * vf8::load_t(token, dd);
             }
-            let haar = if has_aq {
-                super::super::small::haar_ref(
-                    qb[0] as f32 * dq4[0],
-                    qb[1] as f32 * (dq4[1] * a),
-                    qb[8] as f32 * (dq4[8] * a),
-                    qb[9] as f32 * (dq4[9] * a),
-                )
-            } else {
-                super::super::small::haar_of(qb, dq4)
-            };
+            let haar = super::super::small::haar_of(qb, dq4);
             if clear_q {
                 let z = vi8::zero_t(token);
                 for chunk in qb.as_chunks_mut::<8>().0 {
@@ -1070,12 +1020,8 @@ fn recon_unmerged_block<T: F32x8Convert>(
         let (qrows, _) = qb[..er * 8].as_chunks::<8>();
         let (drows, _) = dqc[..er * 8].as_chunks::<8>();
         for y in 0..er {
-            let dv = if has_aq {
-                vf8::load_t(token, &drows[y]) * if y == 0 { aqv0 } else { aqv }
-            } else {
-                vf8::load_t(token, &drows[y])
-            };
-            v[y] = vf8::from_i32x8_t(token, vi8::load_t(token, &qrows[y])) * dv;
+            v[y] = vf8::from_i32x8_t(token, vi8::load_t(token, &qrows[y]))
+                * vf8::load_t(token, &drows[y]);
         }
         if clear_q {
             let z = vi8::zero_t(token);
@@ -1110,7 +1056,6 @@ fn recon_run_impl(
     bx0: usize,
     bx1: usize,
     px0: usize,
-    aqr: &[f32],
     rl: &[u8],
     top: &mut [f32],
     bot: &mut [f32],
@@ -1127,8 +1072,7 @@ fn recon_run_impl(
     while x < bx1 {
         let Some(sh) = Shape::from_role(rl[x]) else {
             recon_unmerged_block::<Token>(
-                token, &k, &k4, t, mode, q, eobs, r, bw, x, px0, dq8, aqr, top, stride, small,
-                clear_q,
+                token, &k, &k4, t, mode, q, eobs, r, bw, x, px0, dq8, top, stride, small, clear_q,
             );
             if track_flat {
                 let b = (r * bw + x) * NCH;
@@ -1141,14 +1085,12 @@ fn recon_run_impl(
         };
         debug_assert_eq!((x - px0) % sh.pw(), 0);
         if r.is_multiple_of(sh.ph()) {
-            let a = aqr.get(x).copied().unwrap_or(1.0);
-            let aqv = f32x8::splat_t(token, a);
             let off = (x - px0) * 8;
             let mut all_flat = track_flat;
             match sh {
                 Shape::S16x16 => {
                     for ch in 0..NCH {
-                        let s = make_src_ch::<2, 2>(t, mode, ch, q, eobs, (r, x, bw), a);
+                        let s = make_src_ch::<2, 2>(t, mode, ch, q, eobs, (r, x, bw));
                         all_flat &= s.flat;
                         incant!(
                             group_channel_16x16(
@@ -1158,7 +1100,6 @@ fn recon_run_impl(
                                 q,
                                 &s,
                                 &t.dq[ch][0],
-                                aqv,
                                 top,
                                 bot,
                                 stride,
@@ -1175,7 +1116,7 @@ fn recon_run_impl(
                 }
                 Shape::S16x8 => {
                     for ch in 0..NCH {
-                        let s = make_src_ch::<2, 1>(t, mode, ch, q, eobs, (r, x, bw), a);
+                        let s = make_src_ch::<2, 1>(t, mode, ch, q, eobs, (r, x, bw));
                         all_flat &= s.flat;
                         incant!(
                             group_channel_16x8(
@@ -1185,7 +1126,6 @@ fn recon_run_impl(
                                 q,
                                 &s,
                                 &t.dq[ch][1],
-                                aqv,
                                 top,
                                 stride,
                                 off,
@@ -1199,7 +1139,7 @@ fn recon_run_impl(
                 }
                 Shape::S8x16 => {
                     for ch in 0..NCH {
-                        let s = make_src_ch::<1, 2>(t, mode, ch, q, eobs, (r, x, bw), a);
+                        let s = make_src_ch::<1, 2>(t, mode, ch, q, eobs, (r, x, bw));
                         all_flat &= s.flat;
                         incant!(
                             group_channel_8x16(
@@ -1209,7 +1149,6 @@ fn recon_run_impl(
                                 q,
                                 &s,
                                 &t.dq[ch][2],
-                                aqv,
                                 top,
                                 bot,
                                 stride,
@@ -1243,7 +1182,6 @@ pub(crate) fn recon_run(
     bw: usize,
     (bx0, bx1): (usize, usize),
     px0: usize,
-    aqr: &[f32],
     rl: &[u8],
     top: &mut [f32],
     bot: &mut [f32],
@@ -1266,7 +1204,6 @@ pub(crate) fn recon_run(
             bx0,
             bx1,
             px0,
-            aqr,
             rl,
             top,
             bot,
@@ -1280,20 +1217,19 @@ pub(crate) fn recon_run(
         && let Some(tok) = archmage::X64V4Token::summon()
     {
         return recon_run_impl_v4(
-            tok, dq8, t, mode, q, eobs, r, bw, bx0, bx1, px0, aqr, rl, top, bot, stride, small,
-            clear_q,
+            tok, dq8, t, mode, q, eobs, r, bw, bx0, bx1, px0, rl, top, bot, stride, small, clear_q,
         );
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     if let Some(tok) = archmage::Wasm128Token::summon() {
         return wasm128::recon_run_wasm128(
-            tok, wasm_kc4, dq8, t, mode, q, dc, eobs, r, bw, bx0, bx1, px0, aqr, rl, top, bot,
-            stride, small, clear_q,
+            tok, wasm_kc4, dq8, t, mode, q, dc, eobs, r, bw, bx0, bx1, px0, rl, top, bot, stride,
+            small, clear_q,
         );
     }
     incant!(
         recon_run_impl(
-            dq8, t, mode, q, eobs, r, bw, bx0, bx1, px0, aqr, rl, top, bot, stride, small, clear_q
+            dq8, t, mode, q, eobs, r, bw, bx0, bx1, px0, rl, top, bot, stride, small, clear_q
         ),
         [v3, neon, scalar]
     )
@@ -1301,10 +1237,10 @@ pub(crate) fn recon_run(
 
 /// The SIMD form of [`super::recon_merged`]'s transform for every plane of
 /// one merged block of shape `shape` (0, 1, 2: [`Shape`] order): dequantize
-/// the units (`q` rows times `dq` rows times the AQ multiplier `aq`) into
-/// column octets of spectrum rows, place the LLF coefficients and quadrant
-/// origins, run the vertical passes, transpose, run the horizontal passes,
-/// transpose back and store. Zeroes every coefficient it reads.
+/// the units (`q` rows times `dq` rows) into column octets of spectrum rows,
+/// place the LLF coefficients and quadrant origins, run the vertical passes,
+/// transpose, run the horizontal passes, transpose back and store. Zeroes
+/// every coefficient it reads.
 #[magetypes(define(f32x8, i32x8), v4(cfg(avx512)), v3, neon, scalar)]
 fn group_impl(
     token: Token,
@@ -1312,18 +1248,15 @@ fn group_impl(
     q: &mut [i32],
     srcs: &[Src; NCH],
     dq: &[&[f32; 256]; NCH],
-    aq: f32,
     dst: &mut Bands<'_>,
 ) {
     let k = Kc::new(token);
-    let aqv = f32x8::splat_t(token, aq);
     match shape {
         0 => {
             for (ch, s) in srcs.iter().enumerate() {
                 incant!(
                     group_channel_16x16(
-                        token, &k, ch, q, s, dq[ch], aqv, dst.top, dst.bot, dst.stride, dst.off,
-                        true
+                        token, &k, ch, q, s, dq[ch], dst.top, dst.bot, dst.stride, dst.off, true
                     ) without token
                 );
             }
@@ -1332,7 +1265,7 @@ fn group_impl(
             for (ch, s) in srcs.iter().enumerate() {
                 incant!(
                     group_channel_16x8(
-                        token, &k, ch, q, s, dq[ch], aqv, dst.top, dst.stride, dst.off, true
+                        token, &k, ch, q, s, dq[ch], dst.top, dst.stride, dst.off, true
                     ) without token
                 );
             }
@@ -1341,8 +1274,7 @@ fn group_impl(
             for (ch, s) in srcs.iter().enumerate() {
                 incant!(
                     group_channel_8x16(
-                        token, &k, ch, q, s, dq[ch], aqv, dst.top, dst.bot, dst.stride, dst.off,
-                        true
+                        token, &k, ch, q, s, dq[ch], dst.top, dst.bot, dst.stride, dst.off, true
                     ) without token
                 );
             }
@@ -1413,12 +1345,11 @@ pub(crate) fn group(
     q: &mut [i32],
     srcs: &[Src; NCH],
     dq: &[&[f32; 256]; NCH],
-    aq: f32,
     dst: &mut Bands<'_>,
     simd: bool,
 ) {
     if !simd || crate::v1::force_scalar() {
-        return group_impl_scalar(ScalarToken, s as usize, q, srcs, dq, aq, dst);
+        return group_impl_scalar(ScalarToken, s as usize, q, srcs, dq, dst);
     }
     // AVX-512 hosts: the same f32x8 operations with AVX-512VL's 32 vector
     // registers (the 16-point pass and its constants spill with AVX2's 16);
@@ -1427,16 +1358,13 @@ pub(crate) fn group(
     if !crate::v1::force_avx2()
         && let Some(t) = archmage::X64V4Token::summon()
     {
-        return group_impl_v4(t, s as usize, q, srcs, dq, aq, dst);
+        return group_impl_v4(t, s as usize, q, srcs, dq, dst);
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     if let Some(t) = archmage::Wasm128Token::summon() {
-        return wasm128::group_4lane_wasm128(t, s as usize, q, srcs, dq, aq, dst);
+        return wasm128::group_4lane_wasm128(t, s as usize, q, srcs, dq, dst);
     }
-    incant!(
-        group_impl(s as usize, q, srcs, dq, aq, dst),
-        [v3, neon, scalar]
-    )
+    incant!(group_impl(s as usize, q, srcs, dq, dst), [v3, neon, scalar])
 }
 
 #[cfg(all(test, feature = "encode"))]
@@ -1586,21 +1514,20 @@ mod tests {
         q: &mut [i32],
         srcs: &[Src; NCH],
         dq: &[&[f32; 256]; NCH],
-        aq: f32,
         dst: &mut Bands<'_>,
     ) -> bool {
         let sh = s as usize;
         match tier {
-            0 => group(s, q, srcs, dq, aq, dst, true),
-            1 => group_impl_scalar(ScalarToken, sh, q, srcs, dq, aq, dst),
+            0 => group(s, q, srcs, dq, dst, true),
+            1 => group_impl_scalar(ScalarToken, sh, q, srcs, dq, dst),
             #[cfg(target_arch = "x86_64")]
             2 => match archmage::X64V3Token::summon() {
-                Some(t) => group_impl_v3(t, sh, q, srcs, dq, aq, dst),
+                Some(t) => group_impl_v3(t, sh, q, srcs, dq, dst),
                 None => return false,
             },
             #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
             3 => match archmage::X64V4Token::summon() {
-                Some(t) => group_impl_v4(t, sh, q, srcs, dq, aq, dst),
+                Some(t) => group_impl_v4(t, sh, q, srcs, dq, dst),
                 None => return false,
             },
             _ => return false,
@@ -1632,7 +1559,6 @@ mod tests {
                 let mut spec = [0.0f32; 256];
                 let mut q = alloc::vec![0i32; 4 * 64];
                 let dq_tab: [f32; 256] = core::array::from_fn(|i| 0.5 + (i % 37) as f32 * 0.25);
-                let aq = if trial % 3 == 0 { 1.0 } else { 0.75 };
                 let mut src = Src::default();
                 for p in 0..4 {
                     src.base[p] = p * 64;
@@ -1645,7 +1571,7 @@ mod tests {
                         let val = (xorshift(&mut seed) % 41) as i32 - 20;
                         let (p, z) = slot(s, v, u);
                         q[p * 64 + z] = val;
-                        spec[v * 16 + u] = val as f32 * (dq_tab[v * 16 + u] * aq);
+                        spec[v * 16 + u] = val as f32 * dq_tab[v * 16 + u];
                     }
                 }
                 // Units' row bounds from what was written.
@@ -1720,7 +1646,7 @@ mod tests {
                         stride: 24,
                         off: 4,
                     };
-                    if !run_tier(tier, s, &mut all, &srcs3, &dqs, aq, &mut bands) {
+                    if !run_tier(tier, s, &mut all, &srcs3, &dqs, &mut bands) {
                         continue;
                     }
                     assert!(

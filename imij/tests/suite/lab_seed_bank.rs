@@ -106,7 +106,6 @@ fn full_width_bank_ids_roundtrip_without_masking_or_policy_bits() {
                 .with_effort(0.0)
                 .tune_lossy(|t| {
                     t.set_entropy(entropy);
-                    t.set_aq_gamma(0.0);
                     t.set_exact_blocks(Some(0.0));
                     t.lab_mut().seed_bank = id;
                 });

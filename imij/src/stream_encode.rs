@@ -732,30 +732,6 @@ impl NativeGroupEncodeSession {
         result
     }
 
-    /// Nonmutating coding for rate trials in the current group row. Tables,
-    /// predictor search and payload bytes are exactly those of push_group.
-    #[cfg(all(feature = "std", feature = "lab"))]
-    pub(crate) fn preview_group(
-        &self,
-        rect: GroupRect,
-        pixels: &[u8],
-        stride: usize,
-    ) -> Result<(Vec<u8>, usize), Error> {
-        let next = self
-            .next_group()
-            .ok_or(Error::InvalidInput("group preview needs drainage"))?;
-        if rect.y != next.y
-            || rect.height != next.height
-            || rect.x < next.x
-            || rect.x >= self.info.width
-            || !rect.x.is_multiple_of(self.cfg.columns)
-            || rect.width != self.cfg.columns.min(self.info.width - rect.x)
-        {
-            return Err(Error::InvalidInput("group preview geometry"));
-        }
-        self.encode_group(rect, pixels, stride, &mut GroupScratch::default())
-    }
-
     fn encode_group(
         &self,
         g: GroupRect,

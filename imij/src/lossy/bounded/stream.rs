@@ -568,8 +568,6 @@ pub(super) enum Preparation {
     Measured,
     #[cfg(feature = "lab")]
     OnePass,
-    #[cfg(feature = "lab")]
-    Budgeted(one_pass::rate::Limits),
 }
 
 #[cfg(feature = "std")]
@@ -628,7 +626,7 @@ pub(super) async fn encode_lossy_stream_io<X: StreamIo>(
     let p = match preparation {
         Preparation::Measured => p,
         #[cfg(feature = "lab")]
-        Preparation::OnePass | Preparation::Budgeted(_) => one_pass::configure(p, cfg)?,
+        Preparation::OnePass => one_pass::configure(p, cfg)?,
     };
     encode_planned_stream_io(
         p,
@@ -849,9 +847,7 @@ pub(super) async fn encode_v4_stream_io<X: StreamIo>(
     let measured = match preparation {
         Preparation::Measured => pass1(&p, cfg, &mut d).await,
         #[cfg(feature = "lab")]
-        Preparation::OnePass => one_pass::prepare(&p, cfg, &mut d, false).await,
-        #[cfg(feature = "lab")]
-        Preparation::Budgeted(_) => one_pass::prepare(&p, cfg, &mut d, true).await,
+        Preparation::OnePass => one_pass::prepare(&p, cfg, &mut d).await,
     };
     if let Some(error) = d.failure.take() {
         return Err(error);
@@ -890,34 +886,17 @@ pub(super) async fn encode_v4_stream_io<X: StreamIo>(
             scale: p.scale,
             qp: p.qp,
             entropy: prep.entropy,
-            compact: false,
             seed: crate::seeds::Selection::NONE,
-            records: false,
         },
-        layouts: p.layouts,
         dc_rows: p.dc_rows,
         ac_head: &prep.tb,
         dc_head: &prep.dc_head,
         alpha_head: prep.alpha.as_ref().map(|(_, head)| head.as_slice()),
         exact,
-        control: if prep.exact.is_some() {
-            2
-        } else if p.aq_on() {
-            1
-        } else {
-            #[cfg(feature = "lab")]
-            {
-                u64::from(matches!(preparation, Preparation::Budgeted(_)))
-            }
-            #[cfg(not(feature = "lab"))]
-            0
-        },
+        control: u64::from(prep.exact.is_some()),
         dc32: !prep.fits16,
-        scoped: cfg.coding_defaults,
-        local_ans: cfg.local_ans_contexts,
         references: cfg.model_references,
         partitioned: maps.merge || maps.split,
-        retained: &[],
         max_bytes: usize::MAX,
     })?;
     let raw_features = file_features(cfg, &p, &prep);
@@ -958,30 +937,10 @@ pub(super) async fn encode_v4_stream_io<X: StreamIo>(
             max_index_bytes,
         )?);
     }
-    #[cfg(feature = "lab")]
-    if let Preparation::Budgeted(limits) = preparation {
-        let reserve = limits.tail(&p, cfg)?;
-        let opening = (header.len() as u64)
-            .checked_add(5)
-            .and_then(|n| n.checked_add(writer.opening_len() as u64))
-            .ok_or(Error::TooLarge)?;
-        if opening
-            .checked_add(reserve)
-            .is_none_or(|n| n > limits.frame_bytes)
-        {
-            return Err(Error::TooLarge.into());
-        }
-    }
     d.put(&header).await?;
     d.put(b"DATA\0").await?;
     let reservation = d.start_v4(writer, capacity).await?;
-    let encoded = match preparation {
-        #[cfg(feature = "lab")]
-        Preparation::Budgeted(limits) => {
-            one_pass::rate::pass2(&p, cfg, &mut prep, &mut d, limits).await
-        }
-        _ => pass2(&p, cfg, &mut prep, &mut d).await,
-    };
+    let encoded = pass2(&p, cfg, &mut prep, &mut d).await;
     if let Some(error) = d.failure.take() {
         return Err(error);
     }

@@ -10,7 +10,7 @@ A planar image describes each plane separately. Declare feature 38
 | Outer field | Required value |
 |---|---|
 | `F_SAMPLE`, `F_CHANNELS`, `F_BITS` | All zero. Reject other values as `Corrupt`. |
-| `coding_byte` | Any otherwise valid coding except 2 (QYbr). |
+| `coding_byte` | Any valid coding (0 lossless, 1 XYB lossy, 2 QYbr lossy). |
 | `F_ALPHA` | Present exactly when an `Alpha` plane exists. |
 | `uIDX` | Forbidden at the outer level. Reject as `Corrupt`. |
 | `features` | Include every feature required by any plane. |

@@ -50,7 +50,7 @@ fn checked_file_geometry(file: &[u8]) -> Result<(), Error> {
 
 /// Shared production parameters, including quality clamping (q0 == q1).
 pub fn parameters(quality: f32, color: LossyColor) -> ([f32; 3], [[f32; 64]; 3]) {
-    let matrix = if color == LossyColor::Xyb { 2 } else { 6 };
+    let matrix = color.preferred_encoder_matrix();
     (
         color.default_scales(),
         QParams::from_quality(quality, color, matrix).steps(),
@@ -162,12 +162,11 @@ pub fn pack(
         quality,
         color,
         color_explicit: true,
-        matrix: if color == LossyColor::Xyb { 2 } else { 6 },
+        matrix: color.preferred_encoder_matrix(),
         threads: 6,
         entropy: LossyEntropy::RunLevel,
         column_groups: Some(0),
         stripe_block_rows: 1,
-        aq_gamma: 0.0,
         exact_blocks: Some(0.0),
         small_transforms: false,
         adaptive_partitions: false,
@@ -191,7 +190,7 @@ pub fn forward8(pixels: &[f32; 64]) -> [f32; 64] {
     out
 }
 
-/// Canonical encoder quantization of one channel, with no adaptive multiplier.
+/// Canonical encoder quantization of one channel.
 pub fn quantize8(coefs: &[f32; 64], steps: &[f32; 64], round: f32) -> [i32; 64] {
     let mut out = [0; 192];
     enc_simd::quant_row(
@@ -199,7 +198,6 @@ pub fn quantize8(coefs: &[f32; 64], steps: &[f32; 64], round: f32) -> [i32; 64] 
         1,
         0,
         &steps.map(|v| 1.0 / v),
-        &[],
         round.clamp(0.0, 0.5),
         &mut out,
         &mut [0; 3],

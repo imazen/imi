@@ -12,15 +12,14 @@ The lossy setup contains this sequence:
 | `group_cols` | Zero for full width, otherwise a positive multiple of 8 below image width. |
 | `tile_cols, tile_rows, tile_order` | Positive spatial tile dimensions in coding-group columns and AC stripes; order 0 tile-raster or 1 compact Morton, section 5.1. Edge tiles are clipped. |
 | `object_integrity` | 0 absent, 1 XXH3-128 per encoded object, or 2 per object plus aggregate spatial-tile digest, section 6.1. Unknown modes are Unsupported before pixels. |
-| `ac_coder` | 0 run-level ANS or 3 split-Huffman. Other values are Unsupported. |
+| `ac_coder` | 0 run-level ANS or 1 split-Huffman. Other values are Unsupported. |
 | `quantizer_len, quantizer` | Image quantizer parameters below. |
-| `block_control` | 0 ordinary, 1 AQ, 2 exact (8-bit RGB/RGBA), 3 keep (all lossy channel layouts), 4 AQ+keep (all lossy channel layouts); other values Unsupported. |
+| `block_control` | 0 ordinary, 1 exact (8-bit RGB/RGBA), 2 keep (all lossy channel layouts); other values Unsupported. Both 1 and 2 use a 4th DC control channel with unified polarity `0 = coded, 1 = bypass` (`Corrupt` otherwise). |
 | `dc_storage` | 0 biased U16 or 1 I32, with existing precision admission. |
-| `settings_len, settings` | Image delta and reusable settings sets, section 3. |
-| `coverage_len, coverage` | Complete DC coverage declaration, section 5. |
+| `settings_len, settings` | Image delta, section 3. |
+| `dc_span` | Positive uniform DC stripe span in AC stripes, section 5. |
 | `bank_count, bank_ids` | Strictly increasing nonzero immutable bank IDs allowed by definitions in this payload. |
 | `numeric_plane_count, numeric_planes` | Descriptors below, in role order. |
-| `records_len, records` | Sorted extension records. Use only the meanings defined for this setup. |
 | `scoped_checks` | Optional final counted integrity suffix, section 6.2. |
 
 The outer setup length is a uvarint byte count. Every inner length must fit
@@ -30,17 +29,17 @@ Unsupported before any pixels. A later definition may only name bank 0 or a
 bank in this declaration; bank 0 means explicitly serialized unseeded tables.
 
 `quantizer` contains `present`, `quant_scale:f32`, then present fields in bit
-order: bit 0 matrix:uvarint, bit 1 three nonzero DC multipliers:uvarint,
-bit 2 floor:f32, bit 3 three color scales:f32, bit 4 three channel multipliers:f32.
-Bit 5 carries explicit `QYbr` parameters (`g1, g2, k0, k2, alpha`: five
+order: bit 0 matrix:uvarint (`0` XYB default or `1` QYbr default; `>= 2`
+Unsupported), bit 1 three nonzero DC multipliers: 3 raw `u8` bytes (`1..=255`),
+bit 2 floor:f32, bit 3 three channel multipliers:f32.
+Bit 4 (`1 << 4`) carries explicit `QYbr` parameters (`g1, g2, k0, k2, alpha`: five
 little-endian `f32`, 20 bytes) and is valid only for `coding == 2` (`QYbr`);
-when bit 5 is clear on `QYbr`, the default sRGB/BT.709 parameter set applies.
-Defaults, bounds, matrix code points and operation order follow [the quantization rules](transforms.md#28-lossy-quantization-and-matrix-5)
-and [LOSSY.md](../LOSSY.md). DC multipliers remain 1..255. Higher presence
-bits (bit 6 and up) are Unsupported. Extension record 13 retains explicit
-tables; records 15 (`recon_bias`) and 17 (`color_transform`) are retired
-pre-freeze and fail closed with `Unsupported`. There is no packed
-seed field, global restart field or AC-table blob in this setup.
+when bit 4 is clear on `QYbr`, the default sRGB/BT.709 parameter set applies.
+Defaults, bounds, matrix code points and operation order follow [the quantization rules](transforms.md#28-lossy-quantization-and-matrix-1)
+and [LOSSY.md](../LOSSY.md). Higher presence bits (bit 5 and up) are Unsupported.
+Color scales are always derived from the color space and sample type. There is
+no setup extension-record blob, packed seed field, global restart field or
+AC-table blob in this setup.
 
 #### Unified Lossy Color Space Matrix
 
@@ -53,11 +52,11 @@ small-transform, entropy, and alpha pipeline; they differ only in the header
 | Domain | Linear-light cube-root opsin `(Y, X, B−Y)` | Quadratic CL opponent `(Y_cl, By, Rg)` |
 | Admitted samples | `U8`, `U16`, `U32`, `F16`, `F32` (full & custom sig-bits) | `U8`, `U16`, `U32` (full & custom sig-bits) |
 | Transfer requirement (integers) | Known CICP transfer (`tc` 1/4/5/6/8/13/14/15/16/18 or `ParametricCicp::Gamma`) | None (works on code values for any CICP / `UNSPECIFIED`) |
-| Default wire matrix (bit 0 clear) | `2` (jpegli XYB) | `6` (chroma-capped jpegli distance law) |
+| Default wire matrix (bit 0 clear) | `0` (jpegli XYB) | `1` (chroma-capped jpegli distance law) |
 | Default DC step codes (`dc / 64`) | `[48, 48, 48]` | `[32, 32, 32]` |
-| Default channel multipliers | `[1.0, 1.0, 1.4]` (`[1, 1, 1]` on matrix `1`) | `[1.0, 1.4, 1.4]` |
-| Default color scales (U8 / U16) | `[300, 2400, 300]` / same | `[1, 0.5389094, 0.5]` / `÷ 257` |
-| Quantizer bit 5 (`1 << 5`) | Reserved (must be 0) | Explicit 20 B `QYbrParams` (omitted when `SRGB`) |
+| Default channel multipliers | `[1.0, 1.0, 1.4]` | `[1.0, 1.4, 1.4]` |
+| Fixed color scales (U8 / U16) | `[300, 2400, 300]` / same | `[1, 0.5389094, 0.5]` / `÷ 257` |
+| Quantizer bit 4 (`1 << 4`) | Reserved (must be 0) | Explicit 20 B `QYbrParams` (omitted when `SRGB`) |
 | Decoder transfer LUT RAM | `0 B` (`sRGB`/`Linear`), else `22.5 KiB` | `0 B` |
 | Effort 9–10 AC trellis + DC RDO | Enabled | Enabled |
 | Default `DecodeSpeed` tier | `Compact`, `Balanced`, `Fast` (+ float `Fastest`) | `Fastest` (unsigned integers) and `Auto` on unknown-transfer integers |
@@ -147,23 +146,26 @@ For custom significant-bit U8/U16 and U32 samples using `SrgbPower`, evaluate
 
 `coding == 2` selects `QYbr`, valid for unsigned integer samples (U8, U16, or
 U32) across any CICP primaries, transfer characteristics, and `ParametricCicp`
-declarations; float samples (`F16`, `F32`) and `HEADER_PLANAR` are Corrupt.
+declarations, including planar `HEADER_PLANAR` images; float samples (`F16`,
+`F32`) are Corrupt.
 
 Defaults when their quantizer presence bits are clear:
 
 | Parameter | Default for `QYbr` |
 |---|---|
-| Base matrix (bit 0) | Matrix 6 (requires feature `dequant_presets`) |
+| Base matrix (bit 0) | Matrix 1 (core, no extra feature bit) |
 | DC step multipliers (bit 1) | `[32, 32, 32]` (`dc / 64 = 0.5` on all planes) |
 | Quantizer floor (bit 2) | `1.0` |
-| Color scales (bit 3) | U8 / U32: `[1.0, 0.5389094, 0.5]`; U16: `[1.0 / 257.0, 0.5389094 / 257.0, 0.5 / 257.0]` |
-| Channel multipliers (bit 4) | `[1.0, 1.4, 1.4]` |
-| `QYbrParams` (bit 5) | `SRGB`: `g1 = 0.22914636`, `g2 = 0.07781849`, `k0 = 0.447567`, `k2 = 0.265320`, `alpha = 0.9` |
+| Channel multipliers (bit 3) | `[1.0, 1.4, 1.4]` |
+| `QYbrParams` (bit 4) | `SRGB`: `g1 = 0.22914636`, `g2 = 0.07781849`, `k0 = 0.447567`, `k2 = 0.265320`, `alpha = 0.9` |
 
-When quantizer bit 5 is set on `QYbr`, read five little-endian binary32 floats
+Color scales are fixed by sample type: U8 / U32 use `[1.0, 0.5389094, 0.5]`;
+U16 uses `[1.0 / 257.0, 0.5389094 / 257.0, 0.5 / 257.0]`.
+
+When quantizer bit 4 is set on `QYbr`, read five little-endian binary32 floats
 `(g1, g2, k0, k2, alpha)` in order. Reject non-finite values or values outside
 `g1, g2 in [0, 1]`, `k0, k2 in [0, 4]`, `alpha in [0, 2]` as Corrupt. Setting
-bit 5 on any coding other than `QYbr` is Corrupt. Encoders derive `(g1, g2)`
+bit 4 on any coding other than `QYbr` is Corrupt. Encoders derive `(g1, g2)`
 from the declared primaries (including `ParametricCicp` custom primaries) and
 `(k0, k2, alpha)` analytically via 27-point RGB-cube least squares for custom
 `ParametricCicp` gamma or `tc = 5` (Gamma 2.8) when not using a preset.
@@ -213,32 +215,25 @@ rectangles follow their tile's packing declaration; DC rectangles follow coverag
 
 ## 3. One settings grammar
 
-`settings` contains `set_count`, sorted pairs `(nonzero set_id, delta)`, then
-the image `delta`. A delta is a field mask followed by fields in bit order:
+`settings` contains the image `delta`. A delta is a field mask (bits `0..=1`;
+higher bits are `Unsupported`) followed by fields in bit order:
 
 | Bit | Field | Representation |
 |---|---|---|
 | 0 | Partition | [2×2-parent pattern](transforms.md#292-the-partition-map), 0..7. |
 | 1 | Plane plans | A 12-bit edit mask, then one plan per set bit, parent-major then color-plane order. |
-| 2 | AC multiplier | 0 ordinary numeric AQ, 1..255 an explicit a/64, or 256 followed by four parent codes 0..255. |
 
-The built-in state is partition 0, twelve plane plans 0, and AC multiplier 0.
-Absent fields inherit. Plane-plan edits affect only their named positions.
-Sets contain deltas, never references to other sets. No recursive resolution
-exists. Plane plans are:
+The built-in state is partition 0 and twelve plane plans 0. Absent fields
+inherit. Plane-plan edits affect only their named positions. Plane plans are:
 
-- 0: the existing ordinary full-resolution 8×8 path.
+- 0: the ordinary full-resolution 8×8 path.
 - 1: the [four 4×4 transforms](transforms.md#211-small-transforms-feature-small_transforms).
-- `2 + layout`: the existing channel-layout algorithm and byte code from
-  [subblock.rs](../../imij/src/lossy/subblock.rs). The valid layout bytes are 0..11,
-  except 8: full 8×8 is represented only by plan 0. The arithmetic and
-  coefficient arrangement of the selected path remain distinct and unchanged.
 
-Unrecognized plan codes are Unsupported. Existing capability requirements
-still apply. A merged parent must have plan 0 on its affected color planes;
-merging missing edge parents, or selecting an incompatible plan, is Corrupt.
-Plane plans for absent edge parents create no samples; only present parents
-are reconstructed. No new transform, sampling scheme or rounding rule is introduced.
+Unrecognized plan codes (`>= 2`) are Unsupported. Existing capability
+requirements still apply. A merged parent must have plan 0 on its affected
+color planes; merging missing edge parents, or selecting an incompatible plan,
+is Corrupt. Plane plans for absent edge parents create no samples; only present
+parents are reconstructed.
 
 An AC unit's `settings` is empty to inherit the image throughout. The
 nonempty forms are:
@@ -251,7 +246,7 @@ joint   = 4, joint_range_bytes
 override = position_gap, cell_selection
 ```
 
-A selection is 0 inherit, 1 inline delta, or 2 followed by a defined set ID.
+A selection is 0 inherit or 1 inline delta (`>= 2` is Unsupported).
 Markers 3 and 4 are single bytes and occur only at the beginning of
 their respective forms. Counts and positions are varints. Read positions in raster order. Start `next` at zero. For each override,
 compute `position = next + position_gap` using checked arithmetic.
@@ -261,10 +256,11 @@ and set `next = position + 1`. For example, gaps 2, 0 and 3 select cells
 
 After resolving the group selection, the range form replaces its
 partition field with the decoded partition at each transform cell. Any sparse
-override then applies to that cell's state. Plane plans and AC scales inherit
-from the group and can still be overridden. Every transform cell resolves
-independently. Each **transform cell** covers 16×16 pixels. A spatial tile is the larger disk
-layout unit of section 5.1. These forms are the V4 partition and plane-plan prefixes.
+override then applies to that cell's state. Plane plans inherit from the group
+and can still be overridden. Every transform cell resolves independently. Each
+**transform cell** covers 16×16 pixels. A spatial tile is the larger disk
+layout unit of section 5.1. These forms are the V4 partition and plane-plan
+prefixes.
 
 The range form uses the probability model, raster traversal, symbols,
 neighbor classes and range arithmetic of the [partition map](transforms.md#292-the-partition-map). The coder and all contexts
@@ -284,24 +280,14 @@ nonzero final code are Corrupt. The length must be between 4 and
 boundary. Group and spatial-tile index entries and publication order follow
 the existing framing.
 
-For a transformed parent, AC code 0 restores ordinary numeric AQ, or 64 when
-AQ is absent. A positive code replaces that multiplier. It does not multiply
-an already applied AQ value. Exact and keep decisions are evaluated first;
-settings never turn bypassed parents into transformed parents. DC steps stay
-unchanged. The a/64 multiply uses the existing operation order.
+Exact and keep decisions are evaluated first; settings never turn bypassed
+parents into transformed parents.
 
 Examples, bytes excluding the enclosing length:
 
 ```
-image settings: 00 01 01   # no sets; image delta mask=1, partition=16×16
+image settings: 01 01     # image delta mask=1, partition=16×16
 uniform AC unit: 00       # settings_len=0; no tile selectors
-
-group settings: 01 04 20 00
-                │  │  │  └─ zero tile overrides
-                │  │  └──── AC code 32 = 0.5
-                │  └─────── delta mask bit 2
-                └────────── inline group delta
-AC prefix:      04 01 04 20 00  # settings_len=4, then those settings
 
 range body:     03 00 04 7f ff f8 00 00
                 # inherit group, one fully present cell with partition 1,
@@ -331,9 +317,8 @@ the partition range form. Every probability starts at 2048.
    consume no bit for it. Each set flag gives plane plan 1. Other
    present planes use plan 0.
 
-At least one plane flag must be set. AC multipliers inherit numeric AQ
-throughout. The joint form has no group delta, override list or nested
-stream length. Its one range endpoint consumes exactly the bytes after
+At least one plane flag must be set. The joint form has no group delta,
+override list or nested stream length. Its one range endpoint consumes exactly the bytes after
 marker 4 and leaves a zero decoder remainder. The stream has at least four
 bytes and at most `4 * (cells + parents) + 5` bytes, using the whole group
 geometry. Readers validate the map before delivering resolved settings.
@@ -351,8 +336,3 @@ DC codes are exact integers 1..255, all existing step bounds hold, DC step
 bits are unchanged and every AC step equals the original multiplied by `a`
 in the specified f32 order. Refuse unrepresentable compensation; do not clamp
 or round it. V4 stores the resulting ordinary quantizer values, not `a`.
-
-For group settings, apply the multiplier in `a/64` order to the resolved
-image quantizer. Folding it into the image multiplier can change rounding.
-An omitted field inherits the image setting. Codes 16, 32 and 128 mean
-0.25, 0.5 and 2 respectively. Never approximate 4 by 255/64.

@@ -1,7 +1,6 @@
 //! Lossy stripe entropy decoding, coefficient dequantization/IDCT,
 //! shared-DC scheduling, color reconstruction, and frame decoding.
 
-use super::parse::*;
 use crate::lossy::*;
 
 /// Quantized DCs from DC-image sample bytes (U16 or I32).
@@ -26,19 +25,17 @@ pub(in crate::lossy) fn resize_fallible<T: Clone>(
     Ok(())
 }
 
-/// DC values of nested DC rows and, with a fourth (block code) channel,
-/// per-block scales: AQ multipliers code / 64 (0 also keeps the reference
-/// block), or with `exact` 1.0 for code 0 and 0.0 (not reconstructed) for an
-/// exact block (code 1); any other exact code is Corrupt.
+/// DC values of nested DC rows and, with a fourth (control) channel,
+/// per-block bypass flags: `0` = coded, `1` = bypass (exact or kept); any
+/// other code is `Error::Corrupt`.
 pub(in crate::lossy) fn dc_values(
     sample: SampleType,
-    aq: bool,
-    exact: bool,
+    has_control: bool,
     px: &[u8],
     out: &mut Vec<i32>,
-    scales: &mut Vec<f32>,
+    skip: &mut Vec<u8>,
 ) -> Result<(), Error> {
-    if sample == SampleType::U16 && !aq {
+    if sample == SampleType::U16 && !has_control {
         let start = out.len();
         resize_fallible(
             out,
@@ -48,57 +45,20 @@ pub(in crate::lossy) fn dc_values(
         dc_u16(px, &mut out[start..]);
         return Ok(());
     }
-    if sample == SampleType::U16 && aq && !exact {
-        let blocks = px.len() / 8;
-        let out_start = out.len();
-        let sc_start = scales.len();
-        resize_fallible(
-            out,
-            out_start
-                .checked_add(blocks.checked_mul(3).ok_or(Error::TooLarge)?)
-                .ok_or(Error::TooLarge)?,
-            0,
-        )?;
-        resize_fallible(
-            scales,
-            sc_start.checked_add(blocks).ok_or(Error::TooLarge)?,
-            0.0,
-        )?;
-        let out_dst = &mut out[out_start..];
-        let sc_dst = &mut scales[sc_start..];
-        for ((src, dst3), sc) in px
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .zip(out_dst.as_chunks_mut::<3>().0.iter_mut())
-            .zip(sc_dst.iter_mut())
-        {
-            dst3[0] = u16::from_ne_bytes([src[0], src[1]]) as i32 - 32768;
-            dst3[1] = u16::from_ne_bytes([src[2], src[3]]) as i32 - 32768;
-            dst3[2] = u16::from_ne_bytes([src[4], src[5]]) as i32 - 32768;
-            let code = (u16::from_ne_bytes([src[6], src[7]]) as i32).min(255);
-            *sc = code as f32 * (1.0 / 64.0);
-        }
-        return Ok(());
-    }
     let lim = 1 << 22;
-    let n = if aq { 4 } else { 3 };
+    let n = if has_control { 4 } else { 3 };
     let samples = px.len() / sample.bytes();
     let blocks = samples / n;
     out.try_reserve(blocks.checked_mul(3).ok_or(Error::TooLarge)?)
         .map_err(|_| Error::TooLarge)?;
-    if aq {
-        scales.try_reserve(blocks).map_err(|_| Error::TooLarge)?;
+    if has_control {
+        skip.try_reserve(blocks).map_err(|_| Error::TooLarge)?;
     }
-    let push_scale = |code: i32, scales: &mut Vec<f32>| -> Result<(), Error> {
-        if exact {
-            scales.push(match code {
-                0 => 1.0,
-                1 => 0.0,
-                _ => return Err(Error::Corrupt("exact block code")),
-            });
-        } else if aq {
-            scales.push(code.clamp(0, 255) as f32 * (1.0 / 64.0));
+    let push_skip = |code: i32, skip: &mut Vec<u8>| -> Result<(), Error> {
+        match code {
+            0 => skip.push(0),
+            1 => skip.push(1),
+            _ => return Err(Error::Corrupt("block control code")),
         }
         Ok(())
     };
@@ -108,8 +68,8 @@ pub(in crate::lossy) fn dc_values(
             out.push(u16::from_ne_bytes(b[0]) as i32 - 32768);
             out.push(u16::from_ne_bytes(b[1]) as i32 - 32768);
             out.push(u16::from_ne_bytes(b[2]) as i32 - 32768);
-            if aq {
-                push_scale(u16::from_ne_bytes(b[3]) as i32, scales)?;
+            if has_control {
+                push_skip(u16::from_ne_bytes(b[3]) as i32, skip)?;
             }
         }
     } else {
@@ -117,8 +77,8 @@ pub(in crate::lossy) fn dc_values(
             out.push(i32::from_ne_bytes(b[0]).clamp(-lim, lim));
             out.push(i32::from_ne_bytes(b[1]).clamp(-lim, lim));
             out.push(i32::from_ne_bytes(b[2]).clamp(-lim, lim));
-            if aq {
-                push_scale(i32::from_ne_bytes(b[3]), scales)?;
+            if has_control {
+                push_skip(i32::from_ne_bytes(b[3]), skip)?;
             }
         }
     }
@@ -331,7 +291,7 @@ pub(in crate::lossy) fn decode_split_side<'a>(
     g: &Geom,
     s: usize,
     bytes: &'a [u8],
-    huf_model: &(huf::HufTables, huf::Dec, huf::WidRows),
+    huf_model: (&huf::HufTables, &huf::Dec, &huf::WidRows),
     eobs: &mut Vec<u8>,
     wid: &mut Vec<u8>,
     hs: &mut huf::Scratch,
@@ -377,7 +337,6 @@ pub(in crate::lossy) fn recon_stripe_split_fused(
     mag: &[u8],
     sgn: &[u8],
     dc: &[i32],
-    aq: &[f32],
     out: &mut [&mut [u8]],
     simd: bool,
     q_chunk: &mut Vec<i32>,
@@ -424,11 +383,6 @@ pub(in crate::lossy) fn recon_stripe_split_fused(
     let (mut om, mut os) = (0u64, 0u64);
 
     for r in 0..by1 - by0 {
-        let aqr = if aq.is_empty() {
-            &[][..]
-        } else {
-            &aq[r * g.bw..(r + 1) * g.bw]
-        };
         let y0 = (by0 + r) * 8;
         let rows = 8.min(g.h - y0);
         let r0 = y0 - by0 * 8;
@@ -502,11 +456,6 @@ pub(in crate::lossy) fn recon_stripe_split_fused(
             for i in 0..nbc {
                 q_buf[i * 64] = dc[bc_start + i];
             }
-            let aqr_chunk = if aqr.is_empty() {
-                &[][..]
-            } else {
-                &aqr[bx0..bx1]
-            };
             if simd {
                 simd::recon_block_row_with_mode(
                     q_buf,
@@ -516,7 +465,6 @@ pub(in crate::lossy) fn recon_stripe_split_fused(
                     0,
                     n_blk,
                     p.dq,
-                    aqr_chunk,
                     planes,
                     ps,
                     simd::Small::NONE,
@@ -531,7 +479,6 @@ pub(in crate::lossy) fn recon_stripe_split_fused(
                     0,
                     n_blk,
                     (0, n_blk),
-                    aqr_chunk,
                     planes,
                     0,
                     ps,
@@ -555,19 +502,12 @@ pub(in crate::lossy) fn recon_stripe_split_fused(
     Ok(())
 }
 
-/// Borrowed probability tables, independent of the surrounding wire grammar.
-pub(in crate::lossy) struct AcModelView<'a> {
-    pub(in crate::lossy) tables: &'a Tables,
-    pub(in crate::lossy) rans: Option<&'a RansTables>,
-    pub(in crate::lossy) huf: Option<&'a (huf::HufTables, huf::Dec, huf::WidRows)>,
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(in crate::lossy) fn decode_coefficient_unit(
     g: &Geom,
     s: usize,
-    unit: &local_ans::Unit<'_>,
-    root: AcModelView<'_>,
+    model: &v4::DecodedAc,
+    bytes: &[u8],
     grp: Group,
     simd: bool,
     q: &mut Vec<i32>,
@@ -586,38 +526,35 @@ pub(in crate::lossy) fn decode_coefficient_unit(
     eobs.clear();
     eobs.resize(nby * bw * nch + 1, 0);
     let active = g.active_lanes();
-    let model = unit.model();
-    let chosen_huf = model.map_or(root.huf, |m| m.huf.as_ref());
-    let chosen_tables = model.map_or(root.tables, |m| &m.tables);
-    let chosen_rans = model.map_or(root.rans, |m| m.rans.as_ref());
-    let bytes = unit.body;
-    if let Some((ht, d, rows)) = chosen_huf {
-        let _ = (ch0, nchu, active);
-        let t = prof::start();
-        let mut r = ByteReader::new(bytes);
-        let mut sec = [&[][..]; 3];
-        for v in sec.iter_mut() {
+    let (tables, rans) = match model {
+        v4::DecodedAc::SplitHuf(ht, d, rows) => {
+            let _ = (ch0, nchu, active);
+            let t = prof::start();
+            let mut r = ByteReader::new(bytes);
+            let mut sec = [&[][..]; 3];
+            for v in sec.iter_mut() {
+                let n = r.var_usize()?;
+                *v = r.bytes(n)?;
+            }
             let n = r.var_usize()?;
-            *v = r.bytes(n)?;
+            let mag = r.bytes(n)?;
+            let sgn = r.bytes(r.remaining())?;
+            let nb = nby * bw;
+            let wlen = nb * NCH * coef::PK_GROUPS + coef::PK_GROUPS;
+            if wid.len() < wlen {
+                resize_fallible(wid, wlen, 0)?;
+            }
+            huf::decode_side(ht, d, rows, sec, nb, eobs, wid, hs)?;
+            t.add(4);
+            let t = prof::start();
+            split_unpack(mag, sgn, nb, eobs, wid, q, simd)?;
+            t.add(5);
+            return Ok((0, 0));
         }
-        let n = r.var_usize()?;
-        let mag = r.bytes(n)?;
-        let sgn = r.bytes(r.remaining())?;
-        let nb = nby * bw;
-        let wlen = nb * NCH * coef::PK_GROUPS + coef::PK_GROUPS;
-        if wid.len() < wlen {
-            resize_fallible(wid, wlen, 0)?;
-        }
-        huf::decode_side(ht, d, rows, sec, nb, eobs, wid, hs)?;
-        t.add(4);
-        let t = prof::start();
-        split_unpack(mag, sgn, nb, eobs, wid, q, simd)?;
-        t.add(5);
-        return Ok((0, 0));
-    }
-    let tables = chosen_tables;
-    let rans = chosen_rans.expect("ANS tables");
-    let (words, mut x) = unit.words(active)?;
+        v4::DecodedAc::RunLevel(tables, rans) => (tables, rans),
+    };
+    let (mut x, body) = compact::states(bytes, active)?;
+    let words = Words::from_body(body)?;
     #[cfg(target_arch = "x86_64")]
     if simd && !crate::v1::force_scalar() {
         use archmage::SimdToken;
@@ -812,37 +749,6 @@ pub(in crate::lossy) fn decode_coefficient_unit(
     Ok((wp, words.len))
 }
 
-/// [`aq_dequant`] without the copy when the block has no multiplier or
-/// multiplier 1 (identical factors: x * 1.0 == x): `dq` itself, else the
-/// scaled factors in `buf`.
-#[cfg(all(target_arch = "x86_64", feature = "avx512"))]
-#[inline(always)]
-pub(crate) fn aq_dequant_in<'a>(
-    dq: &'a [f32; 64],
-    s: Option<f32>,
-    buf: &'a mut [f32; 64],
-) -> &'a [f32; 64] {
-    match s {
-        Some(s) if s != 1.0 => {
-            *buf = aq_dequant(dq, Some(s));
-            buf
-        }
-        _ => dq,
-    }
-}
-
-/// Normative AQ dequantization factors: AC factors times the block's
-/// multiplier, the DC factor unchanged.
-pub(crate) fn aq_dequant(dq: &[f32; 64], s: Option<f32>) -> [f32; 64] {
-    let mut d = *dq;
-    if let Some(s) = s {
-        for v in &mut d[1..] {
-            *v *= s;
-        }
-    }
-    d
-}
-
 /// Copies the stripe's DCs (`dc`: the stripe's rows of the DC image) into
 /// `q`.
 pub(in crate::lossy) fn fill_dc(q: &mut [i32], dc: &[i32], nby: usize, bw: usize) {
@@ -858,12 +764,11 @@ pub(in crate::lossy) fn fill_dc(q: &mut [i32], dc: &[i32], nby: usize, bw: usize
 /// Reconstructs stripe `s` from its decoded coefficients (`q`, zeroed as
 /// read when `p.clear_q` is true, and `eobs`) into `out`.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::lossy) fn recon_stripe_mode<const BOUNDED: bool>(
+pub(in crate::lossy) fn recon_stripe<const BOUNDED: bool>(
     p: &Reconstruction<'_>,
     g: &Geom,
     s: usize,
-    aq: &[f32],
-    modes: layout::ModeMap<'_>,
+    skip: &[u8],
     out: &mut [&mut [u8]],
     simd: bool,
     q: &mut [i32],
@@ -902,22 +807,21 @@ pub(in crate::lossy) fn recon_stripe_mode<const BOUNDED: bool>(
     let kind = InputKind::of(p.info).unwrap();
     let wide = kind == InputKind::U16;
     let xyb16 = p.xfer16.as_ref();
+    let has_skip = !skip.is_empty();
     for r in 0..by1 - by0 {
-        // Per-block AQ step multipliers of this block row (empty: none).
-        let aqr = if aq.is_empty() {
-            &[][..]
+        let skipr = if has_skip {
+            &skip[r * g.bw..(r + 1) * g.bw]
         } else {
-            &aq[r * g.bw..(r + 1) * g.bw]
+            &[][..]
         };
         let y0 = (by0 + r) * 8;
         let rows = 8.min(g.h - y0);
-        let skip = p.code0_skips;
-        for (bx0, bx1) in coded_runs(skip, aqr, g.bw, cw) {
+        for (bx0, bx1) in coded_runs(skipr, g.bw, cw) {
             let t = prof::start();
-            if skip && p.clear_q {
-                // Kept blocks: clear their coefficients (left all zero for
+            if has_skip && p.clear_q {
+                // Bypassed blocks: clear their coefficients (left all zero for
                 // the next stripe).
-                let end = runs_end(bx1, aqr, g.bw);
+                let end = runs_end(bx1, skipr, g.bw);
                 for bx in bx1..end {
                     let b = r * g.bw + bx;
                     q[b * NCH * 64..(b + 1) * NCH * 64].fill(0);
@@ -942,7 +846,7 @@ pub(in crate::lossy) fn recon_stripe_mode<const BOUNDED: bool>(
             ) else {
                 continue;
             };
-            if simd && p.layouts == [LossyChannelLayout::default(); 3] && small.split.is_empty() {
+            if simd && small.split.is_empty() {
                 simd::recon_block_row_with_mode(
                     q,
                     eobs,
@@ -951,59 +855,16 @@ pub(in crate::lossy) fn recon_stripe_mode<const BOUNDED: bool>(
                     bx0,
                     bx1,
                     p.dq,
-                    aqr,
                     planes,
                     ps,
                     simd::Small::NONE,
                     p.clear_q,
                     p.mode,
                 );
-            } else if p.layouts == [LossyChannelLayout::default(); 3] {
+            } else {
                 // 4x4 planes (small transforms), or the scalar route of 8x8
                 // blocks: the reference.
-                superblock::recon8(
-                    p,
-                    q,
-                    eobs,
-                    r,
-                    g.bw,
-                    (bx0, bx1),
-                    aqr,
-                    planes,
-                    0,
-                    ps,
-                    simd,
-                    small,
-                );
-            } else {
-                for bx in bx0..bx1 {
-                    let b = r * g.bw + bx;
-                    for ch in 0..NCH {
-                        let mut blk = [0.0f32; 64];
-                        let qq = &mut q[(b * NCH + ch) * 64..][..64];
-                        let l = p.layouts[ch].layout(modes.get(b) & (1 << ch) != 0);
-                        if l == subblock::Layout::FULL8 {
-                            let dqs = aq_dequant(&p.dq[ch], aqr.get(bx).copied());
-                            for i in 0..64 {
-                                blk[i] = qq[i] as f32 * dqs[i];
-                            }
-                            dct::idct8x8(&mut blk);
-                        } else {
-                            let split = (modes.get(b) & (1 << ch) != 0) as usize;
-                            let steps = &p.layout_steps[ch][split];
-                            let aq = aqr.get(bx).copied().unwrap_or(1.0);
-                            for i in 0..64 {
-                                blk[i] = qq[i] as f32 * (steps[i] * if i == 0 { 1.0 } else { aq });
-                            }
-                            blk = l.inverse(&blk);
-                        }
-                        qq.fill(0);
-                        for y in 0..8 {
-                            planes[(ch * 8 + y) * ps + (bx - bx0) * 8..][..8]
-                                .copy_from_slice(&blk[y * 8..y * 8 + 8]);
-                        }
-                    }
-                }
+                superblock::recon8(p, q, eobs, r, g.bw, (bx0, bx1), planes, 0, ps, simd, small);
             }
             t.add(2);
             let t = prof::start();
@@ -1032,16 +893,10 @@ pub(in crate::lossy) fn recon_stripe_mode<const BOUNDED: bool>(
 /// The flat fast path of the reconstruction of run `bx0..bx1` of block row
 /// `r` (stripe-local; the stripe starts at block row `by0`). When every
 /// visible block of the run has `eobs == 0` in all three channels, each
-/// channel plane is a per-block constant `q[DC] * dq[0]` (AQ never scales
-/// DC), so every output pixel of an 8px group, in every row, is identical:
-/// compute one pixel per group, expand its bytes into the run's first output
-/// row, then copy it to the other rows; recon and the planes roundtrip are
-/// skipped entirely. Only a fully flat run earns this: partial masks
-/// fragment the wide color calls into narrow tails, which costs more than
-/// the saved math (+1..3% Ir measured). The scan exits on the first
-/// non-flat block. Chunks wider than 64 blocks take the ordinary path, as
-/// in the qualified timing (2026-10-06). Returns the stage timer when the
-/// run is not flat.
+/// channel plane is a per-block constant `q[DC] * dq[0]`, so every output
+/// pixel of an 8px group, in every row, is identical: compute one pixel per
+/// group, expand its bytes into the run's first output row, then copy it to
+/// the other rows; recon and the planes roundtrip are skipped entirely.
 #[inline(always)]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(in crate::lossy) fn flat_run(
@@ -1067,8 +922,7 @@ pub(in crate::lossy) fn flat_run(
     let n = (bx1 * 8).min(g.w) - x0;
     let rb = n * bpp;
     let ng = n.div_ceil(8);
-    let flat = p.layouts == [LossyChannelLayout::default(); 3]
-        && ng <= 64
+    let flat = ng <= 64
         && (bx0..bx0 + ng).all(|bx| eobs[(r * g.bw + bx) * NCH..][..NCH].iter().all(|&v| v == 0));
     if !flat {
         return Err(t);
@@ -1133,8 +987,7 @@ pub(in crate::lossy) fn flat_run(
 }
 
 pub(in crate::lossy) struct CodedRuns<'a> {
-    skip: bool,
-    aqr: &'a [f32],
+    skipr: &'a [u8],
     bw: usize,
     cw: usize,
     bx: usize,
@@ -1146,7 +999,7 @@ impl Iterator for CodedRuns<'_> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
-        if !self.skip {
+        if self.skipr.is_empty() {
             if self.bx >= self.bw {
                 return None;
             }
@@ -1159,35 +1012,34 @@ impl Iterator for CodedRuns<'_> {
             self.leading = false;
             return Some((0, 0));
         }
-        while self.bx < self.bw && self.aqr[self.bx] == 0.0 {
+        while self.bx < self.bw && self.skipr[self.bx] != 0 {
             self.bx += 1;
         }
         if self.bx >= self.bw {
             return None;
         }
         let a = self.bx;
-        while self.bx < self.bw && self.aqr[self.bx] != 0.0 && self.bx - a < self.cw {
+        while self.bx < self.bw && self.skipr[self.bx] == 0 && self.bx - a < self.cw {
             self.bx += 1;
         }
         Some((a, self.bx))
     }
 }
 
-pub(in crate::lossy) fn coded_runs(skip: bool, aqr: &[f32], bw: usize, cw: usize) -> CodedRuns<'_> {
+pub(in crate::lossy) fn coded_runs(skipr: &[u8], bw: usize, cw: usize) -> CodedRuns<'_> {
     CodedRuns {
-        skip,
-        aqr,
+        skipr,
         bw,
         cw,
         bx: 0,
-        leading: skip && (bw == 0 || aqr[0] == 0.0),
+        leading: !skipr.is_empty() && (bw == 0 || skipr[0] != 0),
     }
 }
 
-/// End of the kept blocks after a run ending at `b`.
-pub(in crate::lossy) fn runs_end(b: usize, aqr: &[f32], bw: usize) -> usize {
+/// End of the bypassed blocks after a run ending at `b`.
+pub(in crate::lossy) fn runs_end(b: usize, skipr: &[u8], bw: usize) -> usize {
     let mut e = b;
-    while e < bw && aqr[e] == 0.0 {
+    while e < bw && skipr[e] != 0 {
         e += 1;
     }
     e
@@ -1901,29 +1753,25 @@ mod split_and_runs_tests {
 
     #[test]
     fn coded_runs_iterator_matches_reference_cases() {
-        assert_eq!(coded_runs(false, &[], 0, 4).collect::<Vec<_>>(), vec![]);
+        assert_eq!(coded_runs(&[], 0, 4).collect::<Vec<_>>(), vec![]);
         assert_eq!(
-            coded_runs(false, &[], 10, 4).collect::<Vec<_>>(),
+            coded_runs(&[], 10, 4).collect::<Vec<_>>(),
             vec![(0, 4), (4, 8), (8, 10)]
         );
         assert_eq!(
-            coded_runs(true, &[], 0, 4).collect::<Vec<_>>(),
+            coded_runs(&[1, 1, 1], 3, 4).collect::<Vec<_>>(),
             vec![(0, 0)]
         );
         assert_eq!(
-            coded_runs(true, &[0.0, 0.0, 0.0], 3, 4).collect::<Vec<_>>(),
-            vec![(0, 0)]
-        );
-        assert_eq!(
-            coded_runs(true, &[0.0, 1.0, 1.0, 0.0, 1.0], 5, 4).collect::<Vec<_>>(),
+            coded_runs(&[1, 0, 0, 1, 0], 5, 4).collect::<Vec<_>>(),
             vec![(0, 0), (1, 3), (4, 5)]
         );
         assert_eq!(
-            coded_runs(true, &[1.0, 1.0, 0.0, 1.0], 4, 4).collect::<Vec<_>>(),
+            coded_runs(&[0, 0, 1, 0], 4, 4).collect::<Vec<_>>(),
             vec![(0, 2), (3, 4)]
         );
         assert_eq!(
-            coded_runs(true, &[1.0; 5], 5, 2).collect::<Vec<_>>(),
+            coded_runs(&[0; 5], 5, 2).collect::<Vec<_>>(),
             vec![(0, 2), (2, 4), (4, 5)]
         );
     }

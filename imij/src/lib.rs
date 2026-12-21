@@ -298,9 +298,6 @@ pub use frames::{
 };
 #[cfg(feature = "lab")]
 #[doc(hidden)]
-pub use lossy::LossyAqField;
-#[cfg(feature = "lab")]
-#[doc(hidden)]
 pub use lossy::LossyLabSwitches;
 #[cfg(feature = "lab")]
 #[doc(hidden)]
@@ -314,10 +311,7 @@ pub use lossy::chroma_lab;
 #[cfg(feature = "lab")]
 #[doc(hidden)]
 pub use lossy::lab_base_tables;
-pub use lossy::{
-    ButteraugliNorm, ChannelSampling, LossyChannelLayout, LossyColor, LossyEntropy, LossyQuality,
-    LossyTransform, QYbrParams,
-};
+pub use lossy::{ButteraugliNorm, LossyColor, LossyEntropy, LossyQuality, QYbrParams};
 pub use metadata::compress_metadata;
 pub use parse::header::{
     Coding, DecodeSpeed, Feature, Features, Header, Profile, ProfileVersion, supported_features,

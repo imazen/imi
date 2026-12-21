@@ -231,58 +231,6 @@ pub(crate) fn strengths(qf: &[f32]) -> Vec<f32> {
     qf.iter().map(|&q| (0.6 / q - 1.0).max(0.0)).collect()
 }
 
-/// AC step codes (`a`, multiplier a / 64) from the field `qf` of a
-/// `bw` x `bh` block grid: multiplier `(r / qf)^strength` with `r` the
-/// field's geometric mean (`relative`; only the spatial distribution moves)
-/// or jpegli's neutral 0.6, averaged in the log domain over `cell` x `cell`
-/// blocks (cells aligned to the grid's origin), snapped to `levels` steps
-/// per octave (0 = the a / 64 grid) and clamped to [1/4, 4].
-pub(crate) fn step_codes(
-    qf: &[f32],
-    bw: usize,
-    bh: usize,
-    strength: f32,
-    levels: u8,
-    cell: usize,
-    relative: bool,
-) -> Vec<u8> {
-    let cell = cell.max(1);
-    let lnq = |q: f32| ln(q.max(1e-6) as f64);
-    let log_ref = if relative {
-        qf.iter().map(|&q| lnq(q)).sum::<f64>() / qf.len().max(1) as f64
-    } else {
-        ln(0.6)
-    };
-    let (cw, ch) = (bw.div_ceil(cell), bh.div_ceil(cell));
-    let mut cells = vec![0f64; cw * ch];
-    let mut counts = vec![0u32; cw * ch];
-    for by in 0..bh {
-        for bx in 0..bw {
-            let c = (by / cell) * cw + bx / cell;
-            cells[c] += strength as f64 * (log_ref - lnq(qf[by * bw + bx]));
-            counts[c] += 1;
-        }
-    }
-    let ln2 = core::f64::consts::LN_2;
-    // Round half away from zero without std.
-    let round = |x: f64| (if x < 0.0 { x - 0.5 } else { x + 0.5 }) as i64 as f64;
-    let codes: Vec<u8> = cells
-        .iter()
-        .zip(&counts)
-        .map(|(&s, &n)| {
-            let mut log2m = s / n as f64 / ln2;
-            if levels > 0 {
-                log2m = round(log2m * levels as f64) / levels as f64;
-            }
-            let m = exp(log2m.clamp(-2.0, 2.0) * ln2);
-            round(m * 64.0).clamp(16.0, 255.0) as u8
-        })
-        .collect();
-    (0..bw * bh)
-        .map(|i| codes[(i / bw / cell) * cw + (i % bw) / cell])
-        .collect()
-}
-
 #[cfg(all(test, feature = "encode"))]
 mod tests {
     use super::*;
@@ -336,34 +284,5 @@ mod tests {
     #[test]
     fn strengths_follow_jpeglis_formula() {
         assert_eq!(strengths(&[0.3, 0.6, 1.2]), vec![1.0, 0.0, 0.0]);
-    }
-
-    /// AQ step codes from a field: a constant field is all ×1 (relative, or
-    /// absolute at jpegli's 0.6), cells share one code, levels snap.
-    #[test]
-    fn step_codes_from_a_field() {
-        let (bw, bh) = (9usize, 5usize);
-        assert!(
-            step_codes(&vec![0.37; bw * bh], bw, bh, 1.0, 0, 1, true)
-                .iter()
-                .all(|&a| a == 64)
-        );
-        assert!(
-            step_codes(&vec![0.6; bw * bh], bw, bh, 2.0, 4, 2, false)
-                .iter()
-                .all(|&a| a == 64)
-        );
-        let qf: Vec<f32> = (0..bw * bh).map(|i| 0.2 + 0.05 * (i % 7) as f32).collect();
-        let c = step_codes(&qf, bw, bh, 1.0, 0, 3, true);
-        for i in 0..bw * bh {
-            let tl = (i / bw / 3 * 3) * bw + (i % bw) / 3 * 3;
-            assert_eq!(c[i], c[tl]);
-        }
-        // Larger field values (finer quantization asked) get smaller codes.
-        let c1 = step_codes(&qf, bw, bh, 1.0, 0, 1, true);
-        assert!(c1[0] > c1[6], "{} {}", c1[0], c1[6]);
-        for &a in &step_codes(&qf, bw, bh, 1.0, 2, 1, true) {
-            assert!([45u8, 64, 91, 128, 32].contains(&a), "{a}");
-        }
     }
 }

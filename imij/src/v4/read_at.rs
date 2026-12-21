@@ -244,7 +244,6 @@ pub(crate) struct IndexedFile<R> {
     header: Header,
     root: Root,
     models: Vec<lossy::ModelSpan>,
-    next_models: Vec<(u64, u8, u64)>,
     cached_models: Vec<usize>,
     cache_memory: V4Retained,
     _model_memory: V4Retained,
@@ -710,8 +709,7 @@ impl<R: ReadAt> IndexedFile<R> {
             .try_reserve_exact(tile_count)
             .map_err(|_| Error::TooLarge)?;
         tiles.resize(tile_count, None);
-        let (models, next_models, model_memory) =
-            lossy::index(&checked, &root, &mut tiles, session)?;
+        let (models, model_memory) = lossy::index(&checked, &root, &mut tiles, session)?;
         drop(setup);
         drop(setup_memory);
         drop(header_bytes);
@@ -754,7 +752,6 @@ impl<R: ReadAt> IndexedFile<R> {
             header: parsed.header,
             root,
             models,
-            next_models,
             cached_models: Vec::new(),
             cache_memory: V4Retained::default(),
             _model_memory: model_memory,

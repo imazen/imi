@@ -71,7 +71,6 @@ impl Selector {
             b: usize,
             q8: [[i32; 64]; NCH],
             nz8: [u64; NCH],
-            aq8: Option<u8>,
             ok: bool,
             solo: Solo,
         }
@@ -106,7 +105,6 @@ impl Selector {
             j: 0.0,
             units: [[[0; 64]; 4]; NCH],
             dcs: [[[0; 2]; 2]; NCH],
-            aq: 64,
         };
         let dummy_solo = Solo {
             j: 0.0,
@@ -140,14 +138,14 @@ impl Selector {
                         cols,
                     };
                     let b_of = |py: usize, px: usize| (g.r + py) * bw + g.bx + px;
-                    let code = |b: usize| sc.aq.get(b).copied().unwrap_or(64);
+                    let bypassed = |b: usize| sc.bypass.get(b) == Some(&1);
                     let mut ok = [[false; 2]; 2];
                     for py in 0..g.rows {
                         for px in 0..g.cols {
                             let extreme = ext[py]
                                 .get(g.bx + px)
                                 .is_some_and(|&(white, black)| white == u64::MAX || black);
-                            ok[py][px] = code(b_of(py, px)) != 0 && !extreme;
+                            ok[py][px] = !bypassed(b_of(py, px)) && !extreme;
                         }
                     }
                     let all_ok = (0..g.rows).all(|py| (0..g.cols).all(|px| ok[py][px]));
@@ -160,11 +158,10 @@ impl Selector {
                                 if !ok[py][px] {
                                     continue;
                                 }
-                                let aq = code(b_of(py, px)) as f32 / 64.0;
                                 for ch in 0..NCH {
                                     let c = &coefs[py][(ch * bw + g.bx + px) * 64..][..64];
                                     let ac_energy: f32 = c[1..].iter().map(|&v| v * v).sum();
-                                    let thr = enc.min4[ch] * aq * (1.0 - round.abs());
+                                    let thr = enc.min4[ch] * (1.0 - round.abs());
                                     cand[py][px] |= ((ac_energy >= thr * thr) as u8) << ch;
                                 }
                             }
@@ -196,8 +193,7 @@ impl Selector {
                                 let c = &coefs[py][(ch * bw + g.bx + px) * 64..][..64];
                                 let e: f64 = c[1..].iter().map(|&v| (v as f64) * (v as f64)).sum();
                                 sum += e;
-                                let aq = code(b_of(py, px)) as f32 / 64.0;
-                                let d = enc.steps8[ch][1] * aq;
+                                let d = enc.steps8[ch][1];
                                 let ms = (e / 63.0) as f32 / (d * d);
                                 wt[ch][py][px] = FLAT_A0 / (FLAT_A0 + ms);
                             }
@@ -379,14 +375,12 @@ impl Selector {
                                 });
                                 let nz8: [u64; NCH] =
                                     core::array::from_fn(|ch| sc.nz[b * NCH + ch]);
-                                let aq8 = sc.aq.get(b).copied();
                                 try_push(
                                     &mut cg_backups[ci],
                                     MergedBackup {
                                         b,
                                         q8,
                                         nz8,
-                                        aq8,
                                         ok: ev.ok[py0 + py][px0 + px],
                                         solo: ev.solo[py0 + py][px0 + px],
                                     },
@@ -452,9 +446,6 @@ impl Selector {
                 if cg_merge_gain[ci] < map_bits {
                     for bk in &cg_backups[ci] {
                         sc.modes[bk.b] = 0;
-                        if let Some(a) = bk.aq8 {
-                            sc.aq[bk.b] = a;
-                        }
                         for ch in 0..NCH {
                             sc.q[(bk.b * NCH + ch) * 64..][..64].copy_from_slice(&bk.q8[ch]);
                             sc.nz[bk.b * NCH + ch] = bk.nz8[ch];
@@ -563,31 +554,23 @@ fn solo_parent_rdo(
     let tr_on = opts.rdo.trellis_select && opts.trellis;
     let bw = sc.bw;
     let b = (g.r + py) * bw + g.bx + px;
-    let aq = sc.aq.get(b).copied().unwrap_or(64) as f32 / 64.0;
     let r0 = prev_refs(sc, b);
 
     let mut q8: [[i32; 64]; NCH] =
         core::array::from_fn(|ch| sc.q[(b * NCH + ch) * 64..][..64].try_into().unwrap());
     let mut m8 = q8.map(|q| nonzero(&q));
-    if tr_on && sc.aq.get(b) != Some(&0) {
+    if tr_on && sc.bypass.get(b) != Some(&1) {
         let mut lref = r0;
         for ch in 0..NCH {
             let c: &[f32; 64] = coefs[py][(ch * bw + g.bx + px) * 64..][..64]
                 .try_into()
                 .unwrap();
-            let steps_aq: [f32; 64] = core::array::from_fn(|i| {
-                if i == 0 {
-                    enc.steps8[ch][0]
-                } else {
-                    enc.steps8[ch][i] * aq
-                }
-            });
             let mut nz = m8[ch] | u64::from(q8[ch][0] != 0);
             let rf = if ch == 0 { r0 } else { lref };
             trellis_unit(
                 coder,
                 c,
-                &steps_aq,
+                &enc.steps8[ch],
                 ch,
                 rf,
                 lam,
@@ -615,9 +598,9 @@ fn solo_parent_rdo(
             .try_into()
             .unwrap();
         let st = &enc.steps8[ch];
-        let first = st[1] * aq;
+        let first = st[1];
         let (d, en) = incant!(
-            terms_impl(c, &q8[ch], (&enc.inv8[ch], st), aq),
+            terms_impl(c, &q8[ch], (&enc.inv8[ch], st)),
             [v3, neon, wasm128, scalar]
         );
         let ring8 = RING * ring_unit(first, wt[ch][py][px], en);
@@ -630,30 +613,18 @@ fn solo_parent_rdo(
             }
             let cf = (opts.forward)(&pix);
             let (mut d_c4, mut en_c4) = incant!(
-                cand4_impl(
-                    &cf,
-                    (&enc.inv4[ch], &enc.steps4[ch]),
-                    (aq, round),
-                    &mut q4[ch]
-                ),
+                cand4_impl(&cf, (&enc.inv4[ch], &enc.steps4[ch]), round, &mut q4[ch]),
                 [v3, neon, wasm128, scalar]
             );
             q4[ch][0] = q8[ch][0];
             m4[ch] = nonzero(&q4[ch]);
-            if tr_on && sc.aq.get(b) != Some(&0) {
-                let steps4_aq: [f32; 64] = core::array::from_fn(|i| {
-                    if i == 0 {
-                        enc.steps4[ch][0]
-                    } else {
-                        enc.steps4[ch][i] * aq
-                    }
-                });
+            if tr_on && sc.bypass.get(b) != Some(&1) {
                 let mut nz = m4[ch] | u64::from(q4[ch][0] != 0);
                 let rf = if ch == 0 { r0 } else { lref4 };
                 trellis_unit(
                     coder,
                     &cf,
-                    &steps4_aq,
+                    &enc.steps4[ch],
                     ch,
                     rf,
                     lam,
@@ -668,7 +639,7 @@ fn solo_parent_rdo(
                     lref4 = Refs::of_mask(m4[0]);
                 }
                 let (dt, et) = incant!(
-                    terms_impl(&cf, &q4[ch], (&enc.inv4[ch], &enc.steps4[ch]), aq),
+                    terms_impl(&cf, &q4[ch], (&enc.inv4[ch], &enc.steps4[ch])),
                     [v3, neon, wasm128, scalar]
                 );
                 d_c4 = dt;
@@ -679,8 +650,8 @@ fn solo_parent_rdo(
             if opts.edge > 0.0 {
                 let first64 = first as f64;
                 let k = w[ch] * (opts.kappa * opts.edge) as f64 / (first64 * first64);
-                x8[ch] += k * inner_edge(&pix, &recon(&q8[ch], &enc.dq8[ch], aq, false));
-                x4[ch] += k * inner_edge(&pix, &recon(&q4[ch], &enc.dq4[ch], aq, true));
+                x8[ch] += k * inner_edge(&pix, &recon(&q8[ch], &enc.dq8[ch], false));
+                x4[ch] += k * inner_edge(&pix, &recon(&q4[ch], &enc.dq4[ch], true));
             }
         }
     }
@@ -818,15 +789,8 @@ fn merged_rdo(
     let tr_on = opts.rdo.trellis_select && opts.trellis;
     let bw = sc.bw;
     let b_of = |py: usize, px: usize| (g.r + py0 + py) * bw + g.bx + px0 + px;
-    let aqc = (0..s.ph())
-        .flat_map(|py| (0..s.pw()).map(move |px| (py, px)))
-        .map(|(py, px)| sc.aq.get(b_of(py, px)).copied().unwrap_or(64))
-        .min()
-        .unwrap();
-    let aq = aqc as f32 / 64.0;
     out.shape = s;
     out.j = 0.0;
-    out.aq = aqc;
     let si = s as usize;
     let gather = &enc.gather[si];
     let n_p = s.ph() * s.pw();
@@ -853,7 +817,7 @@ fn merged_rdo(
                 for z in 1..64 {
                     let idx = gather[p * 64 + z] as usize;
                     usrc[z] = c[idx];
-                    usteps[z] = st[idx] * aq;
+                    usteps[z] = st[idx];
                 }
                 let b = b_of(p / s.pw(), p % s.pw());
                 let rf = if ch == 0 { prev_refs(b) } else { lrefs[p] };
@@ -880,7 +844,6 @@ fn merged_rdo(
                 }
             }
             spec_err[ch].fill(0.0);
-            let inv_aq = 1.0 / aq;
             let mut d = 0.0f64;
             for v in 0..s.h() {
                 for u in 0..s.w() {
@@ -890,9 +853,9 @@ fn merged_rdo(
                     let idx = v * 16 + u;
                     let cv = c[idx];
                     let qv = qs[idx] as f32;
-                    let e_step = cv * inv[idx] * inv_aq - qv;
+                    let e_step = cv * inv[idx] - qv;
                     d += (e_step as f64) * (e_step as f64);
-                    spec_err[ch][idx] = (cv - qv * st[idx] * aq) * sc_k[idx];
+                    spec_err[ch][idx] = (cv - qv * st[idx]) * sc_k[idx];
                 }
             }
             out.j += w[ch] * d;
@@ -907,7 +870,7 @@ fn merged_rdo(
                     (s.h(), s.w() / 8),
                     c,
                     tabs,
-                    (aq, round),
+                    round,
                     &mut qs,
                     &mut spec_err[ch]
                 ),
@@ -934,7 +897,6 @@ fn merged_rdo(
         enc,
         s,
         (py0, px0),
-        aq,
         w,
         wt,
         coder,

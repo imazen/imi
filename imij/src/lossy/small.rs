@@ -502,22 +502,14 @@ mod kernel_tests {
                     }
                 }
             }
-            let aq: alloc::vec::Vec<f32> = if trial % 2 == 0 {
-                alloc::vec::Vec::new()
-            } else {
-                (0..bw)
-                    .map(|_| (32 + xorshift(&mut seed) % 96) as f32 / 64.0)
-                    .collect()
-            };
             let pw = bw * 8 + 16;
             // The scalar references.
             let mut want = alloc::vec![0.0f32; NCH * 8 * pw];
             for b in 0..bw {
-                let m = aq.get(b).copied();
                 for ch in 0..NCH {
                     let u = &q[(b * NCH + ch) * 64..][..64];
                     let four = split[b] >> ch & 1 != 0;
-                    let d = super::super::aq_dequant(if four { &dq4[ch] } else { &dq8[ch] }, m);
+                    let d = if four { &dq4[ch] } else { &dq8[ch] };
                     let mut x: [f32; 64] = core::array::from_fn(|i| u[i] as f32 * d[i]);
                     if eobs[b * NCH + ch] == 0 {
                         x = [u[0] as f32 * d[0]; 64];
@@ -542,17 +534,17 @@ mod kernel_tests {
                 let mut got = alloc::vec![f32::NAN; NCH * 8 * pw];
                 match tier {
                     0 => recon_block_row(
-                        &mut qq, &eobs, 0, bw, 0, bw, &dq8, &aq, &mut got, pw, small, true,
+                        &mut qq, &eobs, 0, bw, 0, bw, &dq8, &mut got, pw, small, true,
                     ),
                     1 => {
                         // AVX2 on AVX-512 hosts (`IMIJ_NO_AVX512` is a process
                         // switch; the scalar instantiation stands in elsewhere).
                         super::super::simd::recon_block_row_tier(
-                            1, &mut qq, &eobs, 0, bw, 0, bw, &dq8, &aq, &mut got, pw, small,
+                            1, &mut qq, &eobs, 0, bw, 0, bw, &dq8, &mut got, pw, small,
                         )
                     }
                     _ => super::super::simd::recon_block_row_tier(
-                        2, &mut qq, &eobs, 0, bw, 0, bw, &dq8, &aq, &mut got, pw, small,
+                        2, &mut qq, &eobs, 0, bw, 0, bw, &dq8, &mut got, pw, small,
                     ),
                 }
                 assert!(

@@ -372,11 +372,6 @@ pub(crate) fn kernel_bench(
     let pw = blocks * 8 + 16;
     let mut planes = alloc::vec![0.0f32; NCH * 8 * pw];
     let mut q = src.clone();
-    let l4 = super::subblock::Layout {
-        sx: 0,
-        sy: 0,
-        log_block: 2,
-    };
     let pass = |q: &mut [i32], planes: &mut [f32]| -> Result<(), crate::Error> {
         match kernel {
             "copy" => {}
@@ -388,7 +383,6 @@ pub(crate) fn kernel_bench(
                 0,
                 blocks,
                 &dq8,
-                &[],
                 planes,
                 pw,
                 simd::Small::NONE,
@@ -402,7 +396,6 @@ pub(crate) fn kernel_bench(
                 0,
                 blocks,
                 &dq8,
-                &[],
                 planes,
                 pw,
                 simd::Small {
@@ -413,7 +406,7 @@ pub(crate) fn kernel_bench(
                 true,
             ),
             "int4" => int_row(q, blocks, &dqi, planes, pw),
-            "ref4" | "ref8" | "dense4" => {
+            "ref4" | "ref8" => {
                 for bx in 0..blocks {
                     for ch in 0..NCH {
                         let qb = &mut q[(bx * NCH + ch) * 64..][..64];
@@ -421,8 +414,7 @@ pub(crate) fn kernel_bench(
                         let mut x: [f32; 64] = core::array::from_fn(|i| qb[i] as f32 * d[i]);
                         match kernel {
                             "ref4" => small::inverse_ref(&mut x),
-                            "ref8" => dct::idct8x8(&mut x),
-                            _ => x = l4.inverse(&x),
+                            _ => dct::idct8x8(&mut x),
                         }
                         qb.fill(0);
                         for y in 0..8 {

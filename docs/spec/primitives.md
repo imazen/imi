@@ -41,12 +41,9 @@ simpler decoders.
 | 4 | `near_lossless` | a lossless payload carries bounds | lossless head record 19 (2.6) |
 | 5 | `float_shift` | a coded channel uses map mode 8 | that map mode (2.1) |
 | 6 | `mixed_pages` | `aNIM` kind 3 | the kind-3 page grammar (1.3) |
-| 7 | `dequant_presets` | the lossy matrix id is 3, 4, 5 or 6 | those matrix ids (2.8) |
-| 8 | `explicit_tables` | the lossy matrix id is 63 | that id and lossy head record 13 |
 | 11 | `offset_map` | a coded channel uses map mode 7 | that map mode (32- and 64-bit samples only) |
 | 12 | `superblocks` | the lossy payload uses superblocks | partition settings and merged block reconstruction (2.9) |
 | 13 | `bilevel` | a lossless payload has bilevel stripes | lossless head record 25 and stripe layout bytes 0x81 and 0x82 (2.10) |
-| 14 | `channel_layouts` | the lossy payload has channel layouts | [plane plans](settings.md#3-one-settings-grammar) and per-plane sampling |
 | 15 | `samples_32` | implied by `sample` 3-5 and 8-10; declared for an i32 DC image (`dc_storage = 1`) and for frames or pages that need it | 32-bit sample coding: the 32-bit sample maps (2.1), `ctx_shift` (3.1/3.3), the second extra-bits pull (3.1), 32-bit arithmetic |
 | 16 | `lossy` | implied by `coding` 1 or 2; declared for frames or pages that are lossy when the outer header's `coding` is 0 | the lossy payload (2.8, docs/LOSSY.md) |
 | 17 | `small_transforms` | the lossy payload codes color planes as four 4x4 transforms | plane plans, joint partition map and 4x4 reconstruction (2.11) |
@@ -58,11 +55,8 @@ simpler decoders.
 | 24 | `template_palettes` | a lossless payload has template palette stripes | lossless head record 35 and stripe layout byte 0x83 (2.14) |
 | 25 | `value_tables` | a coded channel uses map mode 9 | that map mode and its table (2.1) |
 | 26 | `unit_ordinals` | Reserved. Must be zero. | Reject as `Corrupt`. |
-| 27 | `local_ans_contexts` | Reserved. Must be zero. | Reject as `Corrupt`. |
 | 28 | `seed_bank_ids` | Reserved. Must be zero. | Reject as `Corrupt`. |
-| 29 | `coding_defaults` | Reserved. Must be zero. | Reject as `Corrupt`. |
 | 30 | `model_references` | Reserved. Must be zero. | Reject as `Corrupt`. |
-| 31 | `dc_coverage` | Reserved. Must be zero. | Reject as `Corrupt`. |
 | 32 | `adaptive_color` | a lossless payload has adaptive pixel-color stripes | stripe layout byte 4 and its per-lane weight bitstream (2.4.1) |
 | 33 | `adaptive_models` | a V4 lossless payload uses the unified V4 Adaptive Model Table | V4 lossless head presence bit 7 and `AdaptiveModelTable` for baseline groups |
 | 34 | `zstd_groups` | a V4 lossless payload uses bounded single-segment Zstd filter groups | V4 lossless head presence bit 5 and [method 2](filters.md) |
@@ -101,17 +95,16 @@ simpler decoders.
   length limit (1.0), so ids never run out. `samples_32` and `lossy` sit in
   a mask only for lossy files above quality 100 and for documents with
   frames or pages.
-* Lossy 0.4: features 7 and 8 are implemented (matrix presets 3, 4, 5, and 6
-  with matrix 5's normative procedure in 2.8.1 and matrix 6's chroma cap in
-  2.8.2, plus explicit tables). Feature bits 9 (`recon_bias`) and 10
-  (`color_transform`) and lossy head records 15 and 17 were retired pre-freeze
-  and fail closed with `Unsupported`. `QYbr` defaults to matrix 6 with channel
-  multipliers 1.0, 1.4, 1.4; Annex K (matrix 0) stays a valid option and XYB
-  keeps matrix 2.
+* Quantization matrices: V4 defines two normative matrices with no extra
+  feature gate: matrix `0` (XYB default) and matrix `1` (QYbr default, with
+  jpegli's nonlinear distance law and 7.0 chroma cap, multipliers `1.0, 1.4,
+  1.4`). Feature bits 7 (`dequant_presets`), 8 (`explicit_tables`), 9
+  (`recon_bias`), 10 (`color_transform`), and 14 (`channel_layouts`) were
+  retired pre-freeze and fail closed with `Unsupported`.
 
-* Feature ids 26–31 are reserved (required zero in V4;
-  [SPEC_V4 §1](../../SPEC_V4.md#1-version-boundary-and-unchanged-parts)). Bits 9
-  and 10 are retired and bit 18 is unassigned.
+* Feature ids 26, 28, and 30 are reserved (required zero in V4;
+  [SPEC_V4 §1](../../SPEC_V4.md#1-version-boundary-and-unchanged-parts)). Bits
+  7–10, 14, 18, 27, 29, and 31 are retired/unassigned.
 
 ### 0.2 Profiles
 
@@ -256,21 +249,15 @@ table and the feature table against `imij/src/registry.rs`. Assignments
 | 10 | lossless and lossy heads | unit table hint | ignorable | none | HEAD_UNIT_TABLE |
 | 12 | lossless and lossy heads | unit table reservation | ignorable | none | HEAD_UNIT_RESERVE |
 | 5 | lossy head | exact blocks declaration | critical | exact_blocks | HEAD_EXACT |
-| 7 | lossy head | AQ block codes | critical | lossy | HEAD_AQ |
 | 9 | lossy head | keep blocks | critical | lossy | HEAD_KEEP |
 | 11 | lossy head | i32 DC image | critical | samples_32 | HEAD_DC32 |
-| 13 | lossy head | explicit quantization tables | critical | explicit_tables | HEAD_EXPLICIT |
 | 19 | lossless head | near-lossless bounds | critical | near_lossless | HEAD_NEAR |
 | 21 | lossy head | superblocks declaration | critical | superblocks | HEAD_SUPERBLOCKS |
 | 23 | lossy head | joint superblock and small-transform map | critical | small_transforms | HEAD_SMALL_TRANSFORMS |
 | 25 | lossless head | bilevel probability table | critical | bilevel | HEAD_BILEVEL |
 | 35 | lossless head | template palette tables | critical | template_palettes | HEAD_TEMPLATE |
 | 37 | lossless and lossy heads | unit record ordinals | critical | unit_ordinals | HEAD_UNIT_ORDINALS |
-| 39 | lossy head | independent AC unit ANS models | critical | local_ans_contexts | HEAD_LOCAL_ANS |
-| 41 | lossy head | scoped coding defaults | critical | coding_defaults | HEAD_CODING_DEFAULTS |
 | 43 | lossy head | typed independent DC and AC model references | critical | model_references | HEAD_MODEL_REFERENCES |
-| 45 | lossy head | consecutive DC coverage | critical | dc_coverage | HEAD_DC_COVERAGE |
-| 27 | lossy head | channel layouts | critical | channel_layouts | HEAD_LAYOUTS |
 | 111 | frame records | earlier image ordinal and decoded raster hash | critical | sequence_items | FRAME_REFERENCE |
 | 51 | unit records | DC image stripe | critical | lossy | UNIT_DC |
 | 53 | unit records | alpha image stripe | critical | lossy | UNIT_ALPHA |

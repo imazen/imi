@@ -237,7 +237,7 @@ impl FlagStats {
             return;
         }
         for b in 0..sc.nby * sc.bw {
-            if sc.modes.get(b).is_some_and(|&m| m != 0) || sc.aq.get(b) == Some(&0) {
+            if sc.modes.get(b).is_some_and(|&m| m != 0) || sc.bypass.get(b) == Some(&1) {
                 continue;
             }
             let split = sc.splits[b];

@@ -963,7 +963,7 @@ fn planar_exhaustive_negative_header_data_and_inter_tests() {
     ))
     .unwrap();
     assert_eq!(qybr_hdr.lossy_color, Some(imij::LossyColor::QYbr));
-    let mut f16_rec = valid_rec.clone();
+    let mut f16_rec = valid_rec;
     f16_rec[3] = SampleType::F16 as u8;
     assert!(matches!(
         imij::header(&craft_raw_planar_file(

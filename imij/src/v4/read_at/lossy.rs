@@ -4,8 +4,6 @@ use crate::lossy::v4::{Definition, Model, ModelResolver, StoredLossyUnit};
 
 pub(super) struct ModelSpan {
     pub(super) entry: LocatedEntry,
-    target: Option<u64>,
-    target_offset: Option<u64>,
     pub(super) cached: Option<Model>,
 }
 
@@ -14,7 +12,7 @@ pub(super) fn index<C: Fn() -> bool + Sync>(
     root: &Root,
     tiles: &mut [Option<TileSpan>],
     session: &DecodeSession<C>,
-) -> Result<(Vec<ModelSpan>, Vec<(u64, u8, u64)>, V4Retained), Error> {
+) -> Result<(Vec<ModelSpan>, V4Retained), Error> {
     let mut count = 0usize;
     directory.visit(session, |entry, _| {
         if entry.entry.kind.is_model() {
@@ -22,23 +20,16 @@ pub(super) fn index<C: Fn() -> bool + Sync>(
         }
         Ok(true)
     })?;
-    let memory = session.v4_working(
-        count as u128 * (size_of::<ModelSpan>() + size_of::<(u64, u8, u64)>()) as u128,
-    )?;
+    let memory = session.v4_working(count as u128 * size_of::<ModelSpan>() as u128)?;
     let mut models: Vec<ModelSpan> = Vec::new();
     models
         .try_reserve_exact(count)
         .map_err(|_| Error::TooLarge)?;
-    let mut next_models = Vec::new();
-    next_models
-        .try_reserve_exact(count)
-        .map_err(|_| Error::TooLarge)?;
     let mut roots = [false; 4];
-    let mut pending = None;
     let mut begin = None;
     let mut ignorable = 0;
     let mut units = [0u64; 4];
-    directory.visit_bindings(session, |entry, end, bytes, binding| {
+    directory.visit_positions(session, |entry, end, bytes| {
         let e = entry.entry;
         let numeric_role = |role: u8| match root {
             Root::Numeric(_) => role == 0,
@@ -56,13 +47,8 @@ pub(super) fn index<C: Fn() -> bool + Sync>(
             if e.id == 0 {
                 roots[e.role as usize] = true;
             }
-            if e.kind == EntryKind::NextModel {
-                pending = Some(models.len());
-            }
             models.push(ModelSpan {
                 entry,
-                target: None,
-                target_offset: None,
                 cached: None,
             });
         }
@@ -74,17 +60,6 @@ pub(super) fn index<C: Fn() -> bool + Sync>(
                 && (0..4).any(|r| numeric_role(r) && !roots[r as usize])
             {
                 return Err(Error::Corrupt("V4 indexed roots missing before main"));
-            }
-            if let Some(model) = binding {
-                let i = pending
-                    .take()
-                    .ok_or(Error::Corrupt("V4 indexed pending binding"))?;
-                if models[i].entry.entry != model {
-                    return Err(Error::Corrupt("V4 indexed pending identity"));
-                }
-                models[i].target = Some(e.id);
-                models[i].target_offset = Some(entry.offset);
-                next_models.push((entry.offset, model.role, model.id));
             }
             if e.role == 0
                 && let Root::Lossy { setup, .. } = root
@@ -145,7 +120,7 @@ pub(super) fn index<C: Fn() -> bool + Sync>(
     crate::util_sort::sort_slice_by(&mut models, |a, b| {
         (a.entry.entry.role, a.entry.entry.id) < (b.entry.entry.role, b.entry.entry.id)
     });
-    Ok((models, next_models, memory.retain()?))
+    Ok((models, memory.retain()?))
 }
 
 impl<R: ReadAt> IndexedFile<R> {
@@ -178,10 +153,7 @@ impl<R: ReadAt> IndexedFile<R> {
         };
         let definition = Definition::read(setup, body)?;
         let span = &self.models[self.model_index(definition.role, definition.id)?];
-        if span.entry.offset != expected.offset
-            || span.entry.entry != expected.entry
-            || definition.target != span.target
-        {
+        if span.entry.offset != expected.offset || span.entry.entry != expected.entry {
             return Err(Error::Corrupt(
                 "V4 indexed definition binding/lifetime/target",
             ));
@@ -369,27 +341,12 @@ impl<R: ReadAt, C: Fn() -> bool + Sync> ModelResolver for Resolver<'_, '_, R, C>
             .validate_definition(body, self.current)
             .map(|_| ())
     }
-    fn take(&mut self, role: u8, unit: u64, id: u64) -> Result<Model, Error> {
+    fn take(&mut self, role: u8, _unit: u64, id: u64) -> Result<Model, Error> {
         self.session.adapter_work(1)?;
         let i = self.file.model_index(role, id)?;
         let model = &self.file.models[i];
-        if model.entry.offset >= self.current.offset
-            || model.target.is_some_and(|target| target != unit)
-            || model.entry.entry.kind == EntryKind::NextModel
-                && (model.target != Some(unit) || model.target_offset != Some(self.current.offset))
-        {
+        if model.entry.offset >= self.current.offset {
             return Err(Error::Corrupt("V4 indexed model forward reference/target"));
-        }
-        // A selected persistent model must not bypass a pending next-main one.
-        if let Ok(i) = self
-            .file
-            .next_models
-            .binary_search_by_key(&self.current.offset, |v| v.0)
-        {
-            let (_, expected_role, expected_id) = self.file.next_models[i];
-            if (expected_role, expected_id) != (role, id) {
-                return Err(Error::Corrupt("V4 indexed pending model selection"));
-            }
         }
         self.file.load_model(i, Some(self.tile), self.session)
     }

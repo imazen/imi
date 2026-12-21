@@ -121,7 +121,6 @@ pub(crate) fn recon_block_row<const FMA: bool>(
     bx0: usize,
     bx1: usize,
     dq: &[[f32; 64]; 3],
-    aq: &[f32],
     planes: &mut [f32],
     pw: usize,
     clear_q: bool,
@@ -129,7 +128,6 @@ pub(crate) fn recon_block_row<const FMA: bool>(
     let plo = _mm512_loadu_si512(&PERM_LO);
     let phi = _mm512_loadu_si512(&PERM_HI);
     let zero_blk = [0i32; 64];
-    let (mut da, mut db) = ([0.0f32; 64], [0.0f32; 64]);
     for bx in (bx0..bx1).step_by(2) {
         let pair = bx + 1 < bx1;
         for ch in 0..3 {
@@ -138,7 +136,6 @@ pub(crate) fn recon_block_row<const FMA: bool>(
             let eb = if pair { eobs[(ba + 1) * 3 + ch] } else { 0 };
             let base = ch * 8 * pw + (bx - bx0) * 8;
             if ea == 0 && eb == 0 {
-                // Both flat (or a flat single): DC step is never AQ-scaled.
                 let dc_step = dq[ch][0];
                 for k in 0..1 + pair as usize {
                     let qi = ((ba + k) * 3 + ch) * 64;
@@ -152,14 +149,7 @@ pub(crate) fn recon_block_row<const FMA: bool>(
                 }
                 continue;
             }
-            let (d0, d1) = if aq.is_empty() {
-                (&dq[ch], &dq[ch])
-            } else {
-                (
-                    super::aq_dequant_in(&dq[ch], aq.get(bx).copied(), &mut da),
-                    super::aq_dequant_in(&dq[ch], aq.get(bx + 1).copied(), &mut db),
-                )
-            };
+            let dqc = &dq[ch];
             let qa = ((ba * 3) + ch) * 64;
             let qb = (((ba + 1) * 3) + ch) * 64;
             let mut v: [__m512; 8] = core::array::from_fn(|y| {
@@ -173,12 +163,9 @@ pub(crate) fn recon_block_row<const FMA: bool>(
                     _mm512_castsi256_si512(_mm256_loadu_si256(ia)),
                     _mm256_loadu_si256(ib),
                 );
-                let fa: &[f32; 8] = d0[y * 8..y * 8 + 8].try_into().unwrap();
-                let fb: &[f32; 8] = d1[y * 8..y * 8 + 8].try_into().unwrap();
-                let d = _mm512_insertf32x8::<1>(
-                    _mm512_castps256_ps512(_mm256_loadu_ps(fa)),
-                    _mm256_loadu_ps(fb),
-                );
+                let f: &[f32; 8] = dqc[y * 8..y * 8 + 8].try_into().unwrap();
+                let fv = _mm256_loadu_ps(f);
+                let d = _mm512_insertf32x8::<1>(_mm512_castps256_ps512(fv), fv);
                 let x = _mm512_cvtepi32_ps(i);
                 _mm512_mul_ps(x, d)
             });

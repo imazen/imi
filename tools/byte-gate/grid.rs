@@ -1,6 +1,9 @@
 // The byte-gate grid, included by main.rs and presence.rs (`include!`):
 // lossy and lossless encodes of one image per configuration.
-use imij::{ChannelSampling, Channels, DecodeSpeed, ImiEncoderConfig, ImageInfo, LossyChannelLayout, LossyColor, LossyEntropy, LossyTransform, Metadata, SampleType};
+use imij::{
+    Channels, DecodeSpeed, ImageInfo, ImiEncoderConfig, LossyColor, LossyEntropy, Metadata,
+    SampleType,
+};
 
 /// The gate's grid (shared by `main.rs` and `presence.rs` through
 /// `include!`): every encode of one image, in a fixed order, with its key
@@ -22,8 +25,6 @@ fn grid(path: &str, mut each: impl FnMut(String, Vec<u8>)) {
             .chunks_exact(3)
             .flat_map(|p| [p[0], p[1], p[2], p[1] / 2 + 64])
             .collect();
-        let sub = LossyChannelLayout::new(LossyTransform::Adaptive4, ChannelSampling::Full);
-        let half = LossyChannelLayout::new(LossyTransform::Dct8, ChannelSampling::HalfBoth);
         for effort in [0.0f32, 5.0, 7.5, 8.99, 9.0, 10.0] {
             for q in [3.0f32, 10.0, 30.0, 60.0, 90.0] {
                 let base = imij::ImiEncoderConfig::lossy(q).with_effort(effort);
@@ -36,7 +37,8 @@ fn grid(path: &str, mut each: impl FnMut(String, Vec<u8>)) {
                     ),
                     (
                         "xyb-shuf",
-                        base.clone().tune_lossy(|t| t.entropy = LossyEntropy::SplitHuf),
+                        base.clone()
+                            .tune_lossy(|t| t.entropy = LossyEntropy::SplitHuf),
                         false,
                     ),
                     (
@@ -67,14 +69,12 @@ fn grid(path: &str, mut each: impl FnMut(String, Vec<u8>)) {
                         false,
                     ),
                     (
-                        "layouts",
-                        base.clone().tune_lossy(|t| t.channel_layouts = [sub, half, half]),
+                        "small",
+                        base.clone().tune_lossy(|t| t.small_transforms = true),
                         false,
                     ),
                     ("rgba-t4", base.clone().with_threads(4), true),
                 ];
-                let aq = base.clone().tune_lossy(|t| t.aq_gamma = 0.5);
-                cfgs.push(("aq", aq, false));
                 let exact = base.clone().tune_lossy(|t| t.exact_blocks = Some(1.5));
                 cfgs.push(("exact", exact, false));
                 for (label, cfg, alpha) in cfgs {
@@ -84,9 +84,12 @@ fn grid(path: &str, mut each: impl FnMut(String, Vec<u8>)) {
                         (&rgb, Channels::Rgb)
                     };
                     let info = ImageInfo::new(w, h, ch, SampleType::U8);
-                    let out =
-                        cfg.encode_samples(imij::ImageRef::new(px, info.row_bytes(), &info), &Metadata::default())
-                            .unwrap();
+                    let out = cfg
+                        .encode_samples(
+                            imij::ImageRef::new(px, info.row_bytes(), &info),
+                            &Metadata::default(),
+                        )
+                        .unwrap();
                     each(format!("{name}\te{effort}\tq{q}\t{label}"), out);
                 }
             }
@@ -106,7 +109,11 @@ fn grid(path: &str, mut each: impl FnMut(String, Vec<u8>)) {
                     false,
                 ),
                 ("ll-csum", base.clone().with_checksum(true), false),
-                ("ll-near2", base.clone().tune_lossless(|t| t.max_error = [2; 4]), false),
+                (
+                    "ll-near2",
+                    base.clone().tune_lossless(|t| t.max_error = [2; 4]),
+                    false,
+                ),
             ];
             if effort == 7.5 {
                 cfgs.push((
@@ -122,8 +129,12 @@ fn grid(path: &str, mut each: impl FnMut(String, Vec<u8>)) {
                     (&rgb, Channels::Rgb)
                 };
                 let info = ImageInfo::new(w, h, ch, SampleType::U8);
-                let out =
-                    cfg.encode_samples(imij::ImageRef::new(px, info.row_bytes(), &info), &Metadata::default()).unwrap();
+                let out = cfg
+                    .encode_samples(
+                        imij::ImageRef::new(px, info.row_bytes(), &info),
+                        &Metadata::default(),
+                    )
+                    .unwrap();
                 each(format!("{name}\te{effort}\tlossless\t{label}"), out);
             }
         }

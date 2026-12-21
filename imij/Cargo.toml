@@ -128,10 +128,6 @@ name = "trellis_probe"
 required-features = ["encode", "std", "lab"]
 
 [[example]]
-name = "aq_trellis_encode_20261009"
-required-features = ["encode", "std", "lab"]
-
-[[example]]
 name = "sb_probe_20261010"
 required-features = ["encode", "std", "lab"]
 

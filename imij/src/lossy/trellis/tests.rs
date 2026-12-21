@@ -35,7 +35,7 @@ fn trellis_cancellation_interrupts_inside_the_first_stripe() {
         bw,
         q: vec![0; bw * 4 * NCH * 64],
         nz: vec![0; bw * 4 * NCH],
-        aq: Vec::new(),
+        bypass: Vec::new(),
         modes: Vec::new(),
         splits: Vec::new(),
     };
@@ -170,7 +170,7 @@ fn fixture_with(
         bw,
         q,
         nz,
-        aq: vec![],
+        bypass: vec![],
         modes: vec![],
 
         splits: Vec::new(),
@@ -337,7 +337,7 @@ fn huge_lambda_rounds_to_nearest_and_tiny_lambda_zeroes() {
     let mut sc = StripeCoefs {
         q: sc0.q.clone(),
         nz: sc0.nz.clone(),
-        aq: vec![],
+        bypass: vec![],
         modes: vec![],
 
         splits: Vec::new(),
@@ -509,7 +509,7 @@ fn huf_trellis_limits() {
     let fresh = || StripeCoefs {
         q: sc0.q.clone(),
         nz: sc0.nz.clone(),
-        aq: vec![],
+        bypass: vec![],
         modes: vec![],
 
         splits: Vec::new(),
@@ -851,7 +851,7 @@ mod difffuzz {
             bw,
             q,
             nz,
-            aq: vec![],
+            bypass: vec![],
             modes: vec![],
 
             splits: Vec::new(),
@@ -1129,7 +1129,7 @@ mod difffuzz {
             let mut start = StripeCoefs {
                 q: sc0.q.clone(),
                 nz: sc0.nz.clone(),
-                aq: vec![],
+                bypass: vec![],
                 modes: vec![],
 
                 splits: Vec::new(),
@@ -1142,7 +1142,7 @@ mod difffuzz {
             let mut sb_ = StripeCoefs {
                 q: start.q.clone(),
                 nz: start.nz.clone(),
-                aq: vec![],
+                bypass: vec![],
                 modes: vec![],
 
                 splits: Vec::new(),
@@ -1153,7 +1153,7 @@ mod difffuzz {
                 let mut s = StripeCoefs {
                     q: start.q.clone(),
                     nz: start.nz.clone(),
-                    aq: vec![],
+                    bypass: vec![],
                     modes: vec![],
 
                     splits: Vec::new(),

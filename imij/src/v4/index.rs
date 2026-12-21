@@ -15,8 +15,6 @@ pub enum EntryKind {
     TileBegin = 2,
     TileEnd = 3,
     Ignorable = 4,
-    /// Model consumed by the immediately following main unit.
-    NextModel = 5,
 }
 
 impl TryFrom<u64> for EntryKind {
@@ -28,7 +26,6 @@ impl TryFrom<u64> for EntryKind {
             2 => Ok(Self::TileBegin),
             3 => Ok(Self::TileEnd),
             4 => Ok(Self::Ignorable),
-            5 => Ok(Self::NextModel),
             _ => Err(Error::Unsupported("V4 directory entry kind")),
         }
     }
@@ -36,14 +33,7 @@ impl TryFrom<u64> for EntryKind {
 
 impl EntryKind {
     pub(crate) const fn is_model(self) -> bool {
-        matches!(self, Self::Model | Self::NextModel)
-    }
-    pub(crate) fn model_lifetime(lifetime: u64) -> Result<Self, Error> {
-        match lifetime {
-            0 => Ok(Self::Model),
-            1 => Ok(Self::NextModel),
-            _ => Err(Error::Unsupported("V4 model lifetime")),
-        }
+        matches!(self, Self::Model)
     }
 }
 
@@ -122,12 +112,7 @@ impl LocatedEntry {
             crate::registry::MODEL_DEFINITION => {
                 let role = r.varint()?;
                 let id = r.varint()?;
-                let identity_end = r.pos;
-                let kind = EntryKind::model_lifetime(r.varint()?)?;
-                // Preserve the return contract: model grammar starts with its
-                // lifetime, immediately after the two identity fields.
-                r.pos = identity_end;
-                (kind, role, id)
+                (EntryKind::Model, role, id)
             }
             65 => (EntryKind::TileBegin, 0, r.varint()?),
             67 => (EntryKind::TileEnd, 0, r.varint()?),
@@ -150,7 +135,6 @@ struct Schedule {
     model_ids: [Option<u64>; 4],
     unit_ids: [Option<u64>; 4],
     ignorable: u64,
-    pending_model: Option<Entry>,
     awaiting_main: bool,
     begun: bool,
 }
@@ -166,16 +150,12 @@ impl Schedule {
             model_ids: [None; 4],
             unit_ids: [None; 4],
             ignorable: 0,
-            pending_model: None,
             awaiting_main: false,
             begun: false,
         }
     }
 
-    fn push(
-        &mut self,
-        entry: Entry,
-    ) -> Result<(LocatedEntry, Option<TileExtent>, Option<Entry>), Error> {
+    fn push(&mut self, entry: Entry) -> Result<(LocatedEntry, Option<TileExtent>), Error> {
         if entry.role > 3 || entry.record_len < self.minimum_record {
             return Err(Error::Corrupt("V4 directory role/record length"));
         }
@@ -185,7 +165,6 @@ impl Schedule {
             .ok_or(Error::Corrupt("V4 directory extent overflow"))?;
         let mut tile_id = self.tile.map(|t| t.0);
         let mut closed = None;
-        let mut model_for_unit = None;
         match entry.kind {
             EntryKind::TileBegin => {
                 if self.tile.is_some()
@@ -214,15 +193,9 @@ impl Schedule {
                 self.tile = None;
                 self.ordinal += 1;
             }
-            EntryKind::Model | EntryKind::NextModel => {
-                if entry.id == 0 && (self.begun || entry.kind == EntryKind::NextModel) {
+            EntryKind::Model => {
+                if entry.id == 0 && self.begun {
                     return Err(Error::Corrupt("V4 directory root model placement/lifetime"));
-                }
-                if entry.kind == EntryKind::NextModel {
-                    if self.pending_model.is_some() {
-                        return Err(Error::Corrupt("V4 directory two pending models"));
-                    }
-                    self.pending_model = Some(entry);
                 }
                 self.awaiting_main = true;
                 let last = &mut self.model_ids[entry.role as usize];
@@ -232,13 +205,6 @@ impl Schedule {
                 *last = Some(entry.id);
             }
             EntryKind::Unit => {
-                if self
-                    .pending_model
-                    .is_some_and(|model| model.role != entry.role)
-                {
-                    return Err(Error::Corrupt("V4 directory next-model role"));
-                }
-                model_for_unit = self.pending_model.take();
                 self.awaiting_main = false;
                 self.begun = true;
                 let (id, _, _) = self
@@ -284,12 +250,11 @@ impl Schedule {
             tile_id,
         };
         self.offset = end;
-        Ok((located, closed, model_for_unit))
+        Ok((located, closed))
     }
 
     fn finish(&self, objects_len: u64) -> Result<(), Error> {
         if self.awaiting_main
-            || self.pending_model.is_some()
             || self.tile.is_some()
             || self.ordinal != self.layout.tile_count()
             || self.offset != objects_len
@@ -448,29 +413,13 @@ impl<'a> Directory<'a> {
         self.visit_positions(session, |entry, tile, _| visit(entry, tile))
     }
 
-    pub(super) fn visit_positions<C: Fn() -> bool + Sync>(
+    pub(crate) fn visit_positions<C: Fn() -> bool + Sync>(
         &self,
         session: &DecodeSession<C>,
         mut visit: impl FnMut(
             LocatedEntry,
             Option<TileExtent>,
             core::ops::Range<usize>,
-        ) -> Result<bool, Error>,
-    ) -> Result<(), Error> {
-        self.visit_bindings(session, |entry, tile, bytes, _| visit(entry, tile, bytes))
-    }
-
-    /// The consumed next-unit definition comes entirely from authoritative
-    /// directory metadata. A sparse loader still binds fetched definition and
-    /// unit fields to it; no preceding entropy or unit prefix is needed.
-    pub(crate) fn visit_bindings<C: Fn() -> bool + Sync>(
-        &self,
-        session: &DecodeSession<C>,
-        mut visit: impl FnMut(
-            LocatedEntry,
-            Option<TileExtent>,
-            core::ops::Range<usize>,
-            Option<Entry>,
         ) -> Result<bool, Error>,
     ) -> Result<(), Error> {
         let mut r = ByteReader::new(self.entries);
@@ -479,9 +428,9 @@ impl<'a> Directory<'a> {
             let start = r.pos;
             let entry = Entry::read(&mut r)?;
             session.adapter_work((r.pos - start) as u128 + 1)?;
-            let (entry, tile, model) = schedule.push(entry)?;
+            let (entry, tile) = schedule.push(entry)?;
             let base = crate::varint_len(self.count);
-            if !visit(entry, tile, base + start..base + r.pos, model)? {
+            if !visit(entry, tile, base + start..base + r.pos)? {
                 break;
             }
         }
@@ -510,9 +459,7 @@ impl<'a> Directory<'a> {
     }
 
     /// Resolve a unit in its tile, or a payload-wide model definition. Other
-    /// entry kinds use tile()/visit(). Model selects either model lifetime;
-    /// NextModel selects only next-unit definitions. The returned entry retains
-    /// the actual lifetime. This does not validate fetched bytes.
+    /// entry kinds use tile()/visit(). This does not validate fetched bytes.
     pub fn find<C: Fn() -> bool + Sync>(
         &self,
         kind: EntryKind,
@@ -522,10 +469,7 @@ impl<'a> Directory<'a> {
         session: &DecodeSession<C>,
     ) -> Result<LocatedEntry, Error> {
         if role > 3
-            || !matches!(
-                kind,
-                EntryKind::Unit | EntryKind::Model | EntryKind::NextModel
-            )
+            || !matches!(kind, EntryKind::Unit | EntryKind::Model)
             || (kind == EntryKind::Unit && tile_id.is_none())
             || (kind.is_model() && tile_id.is_some())
         {
@@ -533,8 +477,7 @@ impl<'a> Directory<'a> {
         }
         let mut result = None;
         self.visit(session, |entry, _| {
-            if (entry.entry.kind == kind
-                || (kind == EntryKind::Model && entry.entry.kind == EntryKind::NextModel))
+            if entry.entry.kind == kind
                 && entry.entry.role == role
                 && entry.entry.id == id
                 && (kind.is_model() || entry.tile_id == tile_id)

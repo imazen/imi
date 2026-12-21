@@ -176,21 +176,17 @@ fn header_reports_the_declared_features() {
             );
         }
     }
-    // The Lossy 0.4 dequantization features and superblocks (Compact) are
-    // implemented.
-    for f in [
-        Feature::DequantPresets,
-        Feature::ExplicitTables,
-        Feature::Superblocks,
-        Feature::SmallTransforms,
-    ] {
+    // Superblocks and small transforms (Compact) are implemented.
+    for f in [Feature::Superblocks, Feature::SmallTransforms] {
         assert!(supported_features().contains(f), "{f:?}");
     }
     assert_eq!(
         supported_features().contains(Feature::WideSamples),
         cfg!(feature = "extended")
     );
-    // Retired bits 9 & 10, unassigned bit 18, and the top bit are unknown to this decoder.
+    // Retired bits 7..=10, unassigned bit 18, and the top bit are unknown to this decoder.
+    assert_eq!(Features::from_bits(1 << 7), None);
+    assert_eq!(Features::from_bits(1 << 8), None);
     assert_eq!(Features::from_bits(1 << 9), None);
     assert_eq!(Features::from_bits(1 << 10), None);
     assert_eq!(Features::from_bits(1 << 18), None);

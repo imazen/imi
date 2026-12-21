@@ -19,7 +19,6 @@ pub(in crate::lossy) struct Input<'a> {
     pub rows: usize,
     pub columns: usize,
     pub params: envelope::Params,
-    pub layouts: [LossyChannelLayout; 3],
     pub dc_rows: usize,
     pub ac_head: &'a [u8],
     pub dc_head: &'a [u8],
@@ -27,21 +26,15 @@ pub(in crate::lossy) struct Input<'a> {
     pub exact: Option<ExactInput<'a>>,
     pub control: u64,
     pub dc32: bool,
-    pub scoped: bool,
-    pub local_ans: bool,
     pub references: bool,
     pub partitioned: bool,
-    pub retained: &'a [u8],
     pub max_bytes: usize,
 }
 
 pub(in crate::lossy) struct Encoder {
     writer: PayloadWriter,
     prefix_len: usize,
-    layouts: [LossyChannelLayout; 3],
     partitioned: bool,
-    scoped: bool,
-    local_ans: bool,
     references: bool,
     coder: LossyEntropy,
     columns: usize,
@@ -110,15 +103,7 @@ impl Encoder {
             TileOrder::Raster,
         )?;
         let mut setup = Vec::new();
-        setup
-            .try_reserve_exact(
-                input
-                    .retained
-                    .len()
-                    .checked_add(256)
-                    .ok_or(Error::TooLarge)?,
-            )
-            .map_err(|_| Error::TooLarge)?;
+        setup.try_reserve_exact(256).map_err(|_| Error::TooLarge)?;
         for value in [
             input.rows as u64,
             input.columns as u64,
@@ -132,22 +117,12 @@ impl Encoder {
         }
         blob(
             &mut setup,
-            &super::convert::quantizer(
-                &input.params,
-                input.color,
-                InputKind::of(input.info).ok_or(Error::Unsupported("lossy sample type"))?,
-            ),
+            &super::convert::quantizer(&input.params, input.color),
         );
         number(&mut setup, input.control);
         number(&mut setup, u64::from(input.dc32));
-        blob(
-            &mut setup,
-            &super::convert::encoder_image_settings(&input.layouts),
-        );
-        let mut coverage = Vec::new();
-        number(&mut coverage, 0);
-        number(&mut coverage, dc_k as u64);
-        blob(&mut setup, &coverage);
+        blob(&mut setup, &[0]);
+        number(&mut setup, dc_k as u64);
         number(&mut setup, 0); // These prepared bounded models use explicit tables.
         let (dc_lanes, _, dc) = numeric(input.dc_head)?;
         let alpha = input.alpha_head.map(numeric).transpose()?;
@@ -172,7 +147,6 @@ impl Encoder {
                 number(&mut setup, n);
             }
         }
-        blob(&mut setup, input.retained);
         let prefix_len = crate::varint_len(setup.len() as u64) + setup.len();
         let context = SetupContext::from_image_declaration(
             input.info,
@@ -195,7 +169,7 @@ impl Encoder {
         ] {
             if let Some(model) = model {
                 let mut body = Vec::new();
-                for n in [role, 0, 0, 0] {
+                for n in [role, 0, 0] {
                     number(&mut body, n);
                 }
                 blob(&mut body, model);
@@ -234,10 +208,7 @@ impl Encoder {
         Ok(Self {
             writer,
             prefix_len,
-            layouts: input.layouts,
             partitioned: input.partitioned,
-            scoped: input.scoped,
-            local_ans: input.local_ans,
             references: input.references,
             coder: input.params.entropy,
             columns,
@@ -255,14 +226,7 @@ impl Encoder {
             max_bytes: input.max_bytes,
         })
     }
-    fn define(
-        &mut self,
-        role: u8,
-        bank: u64,
-        bytes: &[u8],
-        transient: bool,
-        target: u64,
-    ) -> Result<u64, Error> {
+    fn define(&mut self, role: u8, bank: u64, bytes: &[u8]) -> Result<u64, Error> {
         if bank != 0 {
             return Err(Error::Corrupt("bounded model bank"));
         }
@@ -275,38 +239,27 @@ impl Encoder {
         };
         let bytes = model.as_deref().unwrap_or(bytes);
         let mut body = Vec::new();
-        for n in [u64::from(role), id, u64::from(transient)] {
+        for n in [u64::from(role), id, bank] {
             number(&mut body, n);
         }
-        if transient {
-            number(&mut body, target);
-        }
-        number(&mut body, bank);
         blob(&mut body, bytes);
         self.writer.object(
             crate::registry::MODEL_DEFINITION,
-            if transient {
-                EntryKind::NextModel
-            } else {
-                EntryKind::Model
-            },
+            EntryKind::Model,
             role,
             id,
             &body,
         )?;
         Ok(id)
     }
-    fn select<'a>(&mut self, role: u8, bytes: &'a [u8]) -> Result<(u64, bool, &'a [u8]), Error> {
+    fn select<'a>(&mut self, role: u8, bytes: &'a [u8]) -> Result<(u64, &'a [u8]), Error> {
         if self.references && matches!(role, 0 | 1) {
             let mut r = ByteReader::new(bytes);
-            let (selection, compact) = model_refs::prefix(&mut r, u64::from(role), self.coder)?;
+            let selection = model_refs::prefix(&mut r, u64::from(role), self.coder)?;
             let id = match selection {
                 model_refs::Selector::Root => 0,
-                model_refs::Selector::Inline(d) => {
-                    self.define(role, d.bank, d.bytes, true, self.next_group)?
-                }
                 model_refs::Selector::Define(d) => {
-                    let id = self.define(role, d.bank, d.bytes, false, self.next_group)?;
+                    let id = self.define(role, d.bank, d.bytes)?;
                     self.introduced.insert(self.source_ordinal, (role, id));
                     id
                 }
@@ -324,16 +277,9 @@ impl Encoder {
                     return Err(Error::Corrupt("bounded catalog model"));
                 }
             };
-            return Ok((id, compact, &bytes[r.pos..]));
+            return Ok((id, &bytes[r.pos..]));
         }
-        if role == 1 && self.local_ans {
-            let (model, compact, bytes) = local_ans::split(bytes)?;
-            let id = model.map_or(Ok(0), |model| {
-                self.define(1, 0, model, true, self.next_group)
-            })?;
-            return Ok((id, compact, bytes));
-        }
-        Ok((0, false, bytes))
+        Ok((0, bytes))
     }
     pub(in crate::lossy) fn push(
         &mut self,
@@ -374,26 +320,14 @@ impl Encoder {
             };
             let mut body = Vec::new();
             number(&mut body, self.next_group);
-            let entropy = if role == 1 {
+            if role == 1 {
                 let stripe = stripe.ok_or(Error::Corrupt("missing bounded transform choices"))?;
-                let settings = super::convert::encoder_settings_with_bypass(
-                    stripe,
-                    &self.layouts,
-                    self.partitioned,
-                    self.exact,
-                    false,
-                )?;
+                let settings =
+                    super::convert::encoder_settings_with_bypass(stripe, self.partitioned)?;
                 blob(&mut body, &settings);
-                let _ = self.scoped;
-                payload
-            } else {
-                payload
-            };
-            let (model, compact, entropy) = self.select(role, entropy)?;
-            number(&mut body, model);
-            if role == 1 && self.coder == LossyEntropy::RunLevel {
-                number(&mut body, u64::from(compact));
             }
+            let (model, entropy) = self.select(role, payload)?;
+            number(&mut body, model);
             crate::v4::emit::extend(&mut body, entropy, self.max_bytes)?;
             self.writer
                 .object(tag, EntryKind::Unit, role, self.next_group, &body)?;
@@ -418,10 +352,6 @@ impl Encoder {
     }
     pub(in crate::lossy) const fn prefix_len(&self) -> usize {
         self.prefix_len
-    }
-    #[cfg(feature = "lab")]
-    pub(in crate::lossy) fn opening_len(&self) -> usize {
-        self.writer.pending_len()
     }
     pub(in crate::lossy) fn take_output(&mut self) -> (Vec<u8>, Vec<u8>) {
         self.writer.take_output()

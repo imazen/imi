@@ -99,7 +99,7 @@ impl CodingProfile {
     pub(crate) fn check_lossy_control(self, control: u8, storage: u64) -> Result<(), Error> {
         let accepted = match self {
             Self::Fixed8x8Photo => control == 0 && storage == 0,
-            Self::NarrowStill => control < 3 && storage == 0,
+            Self::NarrowStill => control <= 1 && storage == 0,
             _ => true,
         };
         if accepted {
@@ -189,12 +189,11 @@ mod tests {
             let adaptive = encode(
                 &info,
                 &pixels,
-                &preset.tune_lossy(|tuning| {
-                    tuning.channel_layouts[0] = crate::LossyChannelLayout::new(
-                        crate::LossyTransform::Dct4,
-                        crate::ChannelSampling::Full,
-                    );
-                }),
+                &preset
+                    .with_decode_speed(crate::DecodeSpeed::Compact)
+                    .tune_lossy(|tuning| {
+                        tuning.small_transforms = true;
+                    }),
             );
             assert_eq!(
                 decode(&adaptive, CodingProfile::NarrowStill).unwrap().1,

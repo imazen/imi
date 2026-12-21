@@ -150,11 +150,8 @@ pub fn generate(dir: &Path) {
             let info = ImageInfo::new(w, h, ch, SampleType::U8);
             let px = samples(&info);
             let mut cfg = imij::ImiEncoderConfig::lossy(q);
-            cfg = cfg.tune_lossy(|t| {
-                t.set_aq_gamma(0.5);
-            });
             cfg = cfg.tune_lossy(|t| t.lab_mut().switches.superblocks = Some(true));
-            save(&mut f, format!("sb-aq-z{i}-q{q}"), &info, &px, &cfg, 7);
+            save(&mut f, format!("sb-z{i}-q{q}"), &info, &px, &cfg, 7);
             // Text-like ink on a flat page above the ramp: exact blocks.
             let mut page = px.clone();
             let n = ch.count();

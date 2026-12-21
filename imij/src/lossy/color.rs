@@ -98,21 +98,18 @@ impl LossyColor {
         }
     }
 
-    /// Wire default base matrix ID when quantizer bit 0 is clear.
+    /// Wire default base matrix ID when quantizer bit 0 is clear (0 = XYB, 1 = QYbr).
     pub(crate) const fn default_wire_matrix(self) -> u8 {
         match self {
-            Self::Xyb => 2,
-            Self::QYbr => 6,
+            Self::Xyb => 0,
+            Self::QYbr => 1,
         }
     }
 
     /// Default base matrix ID selected by the encoder when `cfg.matrix` is auto.
     #[cfg(feature = "encode")]
     pub(crate) const fn preferred_encoder_matrix(self) -> u8 {
-        match self {
-            Self::Xyb => 2,
-            Self::QYbr => 6,
-        }
+        self.default_wire_matrix()
     }
 
     /// Default DC step multipliers in 1/64 units (quantizer bit 1 clear).
@@ -123,15 +120,13 @@ impl LossyColor {
         }
     }
 
-    /// Default per-channel quantizer multipliers (quantizer bit 4 clear).
-    pub(crate) const fn default_channel_mul(self, matrix: u8) -> [f32; 3] {
-        match (self, matrix) {
-            // jpegli's own channel balance.
-            (Self::Xyb, 1) => [1.0, 1.0, 1.0],
+    /// Default per-channel quantizer multipliers (quantizer bit 3 clear).
+    pub(crate) const fn default_channel_mul(self) -> [f32; 3] {
+        match self {
             // B - Y slightly coarser: neutral on SSIMULACRA2, -1.5% at equal
             // zensim (benchmarks/lossy_qmul_2026-10-02.txt).
-            (Self::Xyb, _) => [1.0, 1.0, 1.4],
-            (Self::QYbr, _) => [1.0, 1.4, 1.4],
+            Self::Xyb => [1.0, 1.0, 1.4],
+            Self::QYbr => [1.0, 1.4, 1.4],
         }
     }
 }

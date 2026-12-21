@@ -73,17 +73,15 @@ pub enum LossyEntropy {
     RunLevel = 0,
     /// Split with the counts and widths in static Huffman codes (contexts
     /// that follow from the counts alone; see `huf`): no per-symbol state
-    /// machine; 1.6-3.7% larger files than the retired split rANS mode
-    /// (photo 1407 at XYB / YCoCg q50-q95), 8-19% faster to decode on one
-    /// thread (Zen 4).
-    SplitHuf = 3,
+    /// machine; faster to decode on one thread.
+    SplitHuf = 1,
 }
 
 impl LossyEntropy {
     pub(crate) fn from_u8(v: u8) -> Option<LossyEntropy> {
         match v {
             0 => Some(LossyEntropy::RunLevel),
-            3 => Some(LossyEntropy::SplitHuf),
+            1 => Some(LossyEntropy::SplitHuf),
             _ => None,
         }
     }
@@ -436,27 +434,6 @@ impl Tables {
             ctx_map,
             n_eob,
             freq,
-            #[cfg(feature = "encode")]
-            weights: Vec::new(),
-            #[cfg(feature = "encode")]
-            prec: Vec::new(),
-            #[cfg(feature = "encode")]
-            seeds: None,
-        }
-    }
-
-    /// No rANS tables (modes that code everything elsewhere): one table per
-    /// group, every context mapped to it.
-    pub(crate) fn placeholder(mode: LossyEntropy) -> Tables {
-        let mut ctx_map = vec![1u8; mode.nraw()];
-        ctx_map[..EOB_CTX].fill(0);
-        let mut f = vec![0u32; ALPHA];
-        f[0] = M;
-        Tables {
-            mode,
-            ctx_map,
-            n_eob: 1,
-            freq: vec![f.clone(), f],
             #[cfg(feature = "encode")]
             weights: Vec::new(),
             #[cfg(feature = "encode")]

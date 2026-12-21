@@ -3,8 +3,8 @@
 //! `lab::set_trellis_channel_shift`). One test, so no other test of this
 //! binary encodes while a switch is set; each switch ends at its default.
 use imij::{
-    Channels, DecodeSpeed, ImageInfo, ImiEncoderConfig, LossyAqField, LossyColor, LossyEntropy,
-    Metadata, SampleType,
+    Channels, DecodeSpeed, ImageInfo, ImiEncoderConfig, LossyColor, LossyEntropy, Metadata,
+    SampleType,
 };
 
 /// Smooth ramps, texture and hard edges (as `tests/trellis.rs`).
@@ -61,39 +61,6 @@ fn trellis_lab_switches() {
     }
     let info = ImageInfo::new(170, 122, Channels::Rgb, SampleType::U8);
     let px = image(&info);
-
-    // The lambda exponent per AQ multiplier moves AQ files and only them.
-    let mut aq = imij::ImiEncoderConfig::lossy(50.0).with_effort(10.0);
-    aq = aq.tune_lossy(|t| {
-        t.lab_mut().aq_field = Some(LossyAqField {
-            strength: 1.0,
-            levels: 4,
-            cell: 1,
-            relative: true,
-            fade: false,
-        });
-    });
-    let plain = encode(&px, &info, &aq);
-    imij::lab::set_trellis_aq_lambda_exp(2.0);
-    let exp = encode(&px, &info, &aq);
-    let no_aq = imij::ImiEncoderConfig::lossy(50.0).with_effort(10.0);
-    let off_a = encode(&px, &info, &no_aq);
-    imij::lab::set_trellis_aq_lambda_exp(0.0);
-    let off_b = encode(&px, &info, &no_aq);
-    assert_ne!(plain, exp, "exponent ignored");
-    assert_eq!(off_a, off_b, "exponent moved a file without AQ");
-    decoded(&exp, &info, "AQ exponent");
-
-    // The same exponent moves split-Huffman AQ files.
-    let aq_sh = aq
-        .clone()
-        .tune_lossy(|t| t.set_entropy(LossyEntropy::SplitHuf));
-    let plain_sh = encode(&px, &info, &aq_sh);
-    imij::lab::set_trellis_aq_lambda_exp(2.0);
-    let exp_sh = encode(&px, &info, &aq_sh);
-    imij::lab::set_trellis_aq_lambda_exp(0.0);
-    assert_ne!(plain_sh, exp_sh, "split-Huffman exponent ignored");
-    decoded(&exp_sh, &info, "split-Huffman AQ exponent");
 
     // The split-Huffman rate model (on by default): off, split-Huffman keeps
     // the default quantization (the pixels of effort 8.99); on, the trellis

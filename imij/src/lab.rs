@@ -911,13 +911,6 @@ pub fn decode_into_threads_with_pulse(
     crate::v1::decode_into_threads_observed(data, out, stride, threads, pulse)
 }
 
-/// LAB: the effort trellis's per-block lambda factor m^k for AQ step
-/// multipliers m (0 = off, the default). Process-global; change only
-/// between calls.
-pub fn set_trellis_aq_lambda_exp(k: f32) {
-    crate::lossy::trellis::AQ_LAMBDA_EXP.store(k.to_bits(), core::sync::atomic::Ordering::Relaxed);
-}
-
 /// LAB: per-channel offsets of the AC trellis's `lambda_log_scale1`
 /// (channel 0 luma, 1 and 2 chroma; 0 = none, the default): +1 doubles the
 /// channel's distortion weight against bits (the trellis keeps more of its

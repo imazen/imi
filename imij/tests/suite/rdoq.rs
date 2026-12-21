@@ -162,16 +162,13 @@ fn unsupported_policies_and_invalid_lambda_fail_early() {
             Err(Error::Unsupported(_))
         ));
     }
-    for case in 0..3 {
+    for case in 0..2 {
         let mut cfg = imij::ImiEncoderConfig::lossy(90.0);
         cfg = cfg.tune_lossy(|t| {
             t.lab_mut().rdoq_lambda = 0.1;
         });
         cfg = match case {
-            0 => cfg.tune_lossy(|t| {
-                t.set_aq_gamma(0.5);
-            }),
-            1 => cfg.with_decode_speed(imij::DecodeSpeed::Fast),
+            0 => cfg.with_decode_speed(imij::DecodeSpeed::Fast),
             _ => cfg.tune_lossy(|t| t.lab_mut().lf_pred = 1),
         };
         assert!(matches!(

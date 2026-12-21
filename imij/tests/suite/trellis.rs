@@ -4,9 +4,8 @@
 //! effort, and every configuration encodes (the trellis applies or is
 //! skipped, never an error). Lab: the `ImiEncoderConfig::trellis` override.
 use imij::{
-    ChannelSampling, Channels, DecodeSpeed, FrameConfig, FrameDecoder, FrameDuration, FrameEncoder,
-    ImageInfo, ImiEncoderConfig, LossyChannelLayout, LossyColor, LossyEntropy, LossyTransform,
-    Metadata, SampleType,
+    Channels, DecodeSpeed, FrameConfig, FrameDecoder, FrameDuration, FrameEncoder, ImageInfo,
+    ImiEncoderConfig, LossyColor, LossyEntropy, Metadata, SampleType,
 };
 
 /// The lowest effort that runs the trellis (`effort::TRELLIS_ONE_PASS`).
@@ -189,31 +188,9 @@ fn every_configuration_encodes_and_the_trellis_runs_on_xyb_run_level_and_split_h
             runs,
         ));
     }
-    // Adaptive quantization: the trellis uses each block's scaled steps.
-    let mut aq = base.clone();
-    aq = aq.tune_lossy(|t| {
-        t.set_aq_gamma(0.5);
-    });
-    cfgs.push(("aq".into(), aq, Some(true)));
     let mut grouped = base.clone();
     grouped = grouped.with_column_groups(Some(24));
     cfgs.push(("groups".into(), grouped, Some(true)));
-    // Subblock layouts skip the trellis.
-    let sub = LossyChannelLayout::new(LossyTransform::Adaptive4, ChannelSampling::Full);
-    for layouts in [
-        [
-            sub,
-            LossyChannelLayout::default(),
-            LossyChannelLayout::default(),
-        ],
-        [LossyChannelLayout::default(), sub, sub],
-    ] {
-        cfgs.push((
-            "layouts".into(),
-            base.clone().tune_lossy(|t| t.set_channel_layouts(layouts)),
-            Some(false),
-        ));
-    }
     for (name, cfg, runs) in &cfgs {
         let below = pixels(&cfg.clone().with_effort(BELOW));
         let (_, on) = encode_checked(&px, &info, &cfg.clone().with_effort(10.0), name);
@@ -456,21 +433,6 @@ mod lab {
         assert!(split_huffman > 0, "no case coded split-Huffman");
         assert!(moved > 0, "no split-Huffman tier file took the trellis");
         eprintln!("split-Huffman tier files: {split_huffman}, trellis pixels: {moved}");
-    }
-
-    #[test]
-    fn lab_modes_encode_with_the_trellis_effort() {
-        let info = ImageInfo::new(32, 32, Channels::Rgb, SampleType::U8);
-        let px = image(&info);
-        let base = imij::ImiEncoderConfig::lossy(70.0).with_effort(10.0);
-        // A caller AQ map scales the steps the trellis prices. (Lab RDOQ
-        // also replaces the trellis; its debug source check fails on main
-        // since DC rounding and deringing changed, so it is not run here.)
-        let mut c = base.clone();
-        c = c.tune_lossy(|t| {
-            t.lab_mut().aq_map = Some((0..16).map(|i| [48u8, 64, 96, 128][i % 4]).collect());
-        });
-        encode_checked(&px, &info, &c, "aq_map");
     }
 
     #[test]

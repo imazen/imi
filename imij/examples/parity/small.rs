@@ -181,11 +181,8 @@ pub fn generate(dir: &Path) {
             let px = samples(&info);
             for a in [0usize, 4] {
                 let mut cfg = imij::ImiEncoderConfig::lossy(q);
-                cfg = cfg.tune_lossy(|t| {
-                    t.set_aq_gamma(0.5);
-                });
                 arm(&mut cfg, a);
-                save(&mut f, format!("st-aq-a{a}-z{i}-q{q}"), &info, &px, &cfg, a);
+                save(&mut f, format!("st-a{a}-z{i}-q{q}"), &info, &px, &cfg, a);
                 let mut cfg = imij::ImiEncoderConfig::lossy(q).with_effort(10.0);
                 arm(&mut cfg, if a == 4 { 3 } else { 0 });
                 save(

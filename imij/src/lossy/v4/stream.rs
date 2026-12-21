@@ -518,14 +518,13 @@ impl<'s, C: Fn() -> bool + Sync> LossyGroupDecoder<'s, C> {
                     let role =
                         u8::try_from(r.varint()?).map_err(|_| Error::Corrupt("V4 model role"))?;
                     let id = r.varint()?;
-                    let kind = EntryKind::model_lifetime(r.varint()?)?;
                     if let Some(resolver) = resolver {
                         resolver.define(object.body)?;
                     } else {
                         self.models.define(object.body)?;
                     }
                     return Ok(LossyEvent::Definition {
-                        entry: located(extent, kind, role, id),
+                        entry: located(extent, EntryKind::Model, role, id),
                     });
                 }
                 let role = match object.kind {

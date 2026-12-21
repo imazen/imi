@@ -115,25 +115,10 @@ impl Default for LossyTrellis {
     }
 }
 
-/// LAB: the exponent k of the per-block lambda factor m^k for AQ multipliers
-/// m (f32 bits; 0 = off). Process-global (`lab::set_trellis_aq_lambda_exp`).
-#[cfg(feature = "lab")]
-pub(crate) static AQ_LAMBDA_EXP: core::sync::atomic::AtomicU32 =
-    core::sync::atomic::AtomicU32::new(0);
-
-/// LAB: per-channel offsets of `lambda_log_scale1` (f32 bits; 0 = none),
-/// distortion weights per channel (`lab::set_trellis_channel_shift`).
-#[cfg(feature = "lab")]
-pub(crate) static CH_SHIFT: [core::sync::atomic::AtomicU32; 3] =
-    [const { core::sync::atomic::AtomicU32::new(0) }; 3];
-
 /// Lab switches the trellis reads, fixed for one encode
 /// ([`crate::lossy::LossyLabSwitches`]); empty without `lab`.
 #[derive(Clone, Copy, Default)]
 pub(in crate::lossy) struct Lab {
-    /// Exponent k of the lambda factor m^k per AQ multiplier m (0 = off).
-    #[cfg(feature = "lab")]
-    pub(super) aq_exp: f32,
     /// Per-channel lambda log scale 1 offsets.
     #[cfg(feature = "lab")]
     shift: [f32; 3],
@@ -145,10 +130,6 @@ impl Lab {
         {
             use core::sync::atomic::Ordering::Relaxed;
             Self {
-                aq_exp: cfg
-                    .lab
-                    .trellis_aq_lambda_exp
-                    .unwrap_or_else(|| f32::from_bits(AQ_LAMBDA_EXP.load(Relaxed))),
                 shift: cfg.lab.trellis_channel_shift.unwrap_or_else(|| {
                     CH_SHIFT.each_ref().map(|s| f32::from_bits(s.load(Relaxed)))
                 }),
@@ -160,17 +141,13 @@ impl Lab {
             Self {}
         }
     }
-
-    /// Non-zero lab AQ lambda exponent: `block` then adjusts `(set, pw)`
-    /// per AQ multiplier, so no block-invariant settings exist to cache.
-    #[inline]
-    fn aq_lambda_exp(&self) -> f32 {
-        #[cfg(feature = "lab")]
-        return self.aq_exp;
-        #[cfg(not(feature = "lab"))]
-        0.0
-    }
 }
+
+/// LAB: per-channel offsets of `lambda_log_scale1` (f32 bits; 0 = none),
+/// distortion weights per channel (`lab::set_trellis_channel_shift`).
+#[cfg(feature = "lab")]
+pub(crate) static CH_SHIFT: [core::sync::atomic::AtomicU32; 3] =
+    [const { core::sync::atomic::AtomicU32::new(0) }; 3];
 
 /// The settings for channel `ch` (lab: with its channel offset).
 #[inline]
@@ -312,10 +289,9 @@ impl Pass {
         // `2^s1`/`2^s2` are constant for the whole call; lab AQ coupling or a
         // channel shift recompute them per settings value.
         let pw0 = set.powers();
-        // Channel settings/powers are block-invariant without AQ coupling
-        // or a lab AQ lambda exponent (which adjusts `set` per block).
-        let cspw: Option<[(LossyTrellis, Powers); NCH]> =
-            (huf_model && set.aq_coupling == 0.0 && lab.aq_lambda_exp() == 0.0).then(|| {
+        // Channel settings/powers are block-invariant without AQ coupling.
+        let cspw: Option<[(LossyTrellis, Powers); NCH]> = (huf_model && set.aq_coupling == 0.0)
+            .then(|| {
                 core::array::from_fn(|ch| {
                     let cs = for_channel(set, ch, &lab);
                     (cs, if cs == *set { pw0 } else { cs.powers() })
@@ -982,14 +958,6 @@ fn check_sources(
     cfg: &LossyConfig,
 ) {
     let bw = sc.bw;
-    let aq: Vec<f32> = if sc.aq.is_empty() {
-        Vec::new()
-    } else {
-        sc.aq[r * bw..][..bw]
-            .iter()
-            .map(|&a| a.max(1) as f32 * (1.0 / 64.0))
-            .collect()
-    };
     let mut q = vec![0i32; bw * NCH * 64];
     let mut nz = vec![0u64; bw * NCH];
     let base_round = cfg.round.clamp(0.0, 0.5);
@@ -1005,7 +973,6 @@ fn check_sources(
             bw,
             ch,
             &inv,
-            &aq,
             round,
             &mut q,
             &mut nz,
@@ -1013,7 +980,7 @@ fn check_sources(
     }
     for x in 0..bw {
         let b = r * bw + x;
-        if sc.aq.get(b) == Some(&0) || sc.modes.get(b).is_some_and(|&m| m != 0) {
+        if sc.bypass.get(b) == Some(&1) || sc.modes.get(b).is_some_and(|&m| m != 0) {
             continue;
         }
         for ch in 0..NCH {

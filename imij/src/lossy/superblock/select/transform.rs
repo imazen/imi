@@ -147,9 +147,9 @@ fn spectra_impl(token: Token, b: &Bases, x: &[[f32; 16]; 16], out: &mut Spectra)
 }
 
 /// Quantizes one plane of a candidate spectrum `c` over `rows` rows of
-/// `octets` column octets: `q = trunc(min(|c| inv / aq + round, 2^22 - 1))`
-/// with c's sign into `q` (spectrum layout), and the error `(|c| - q step
-/// aq) esc` with c's sign into `err`. `inv` and `esc` are zero in the LLF
+/// `octets` column octets: `q = trunc(min(|c| inv + round, 2^22 - 1))`
+/// with c's sign into `q` (spectrum layout), and the error `(|c| - q step)
+/// esc` with c's sign into `err`. `inv` and `esc` are zero in the LLF
 /// corner, which so quantizes to zero with no error. Returns the squared
 /// error in quantizer steps.
 #[magetypes(define(f32x8, i32x8), v3, neon, wasm128, scalar)]
@@ -159,13 +159,12 @@ pub(super) fn quant_impl(
     (rows, octets): (usize, usize),
     c: &[f32; 256],
     (inv, st, esc): (&[f32; 256], &[f32; 256], &[f32; 256]),
-    (aq, round): (f32, f32),
+    round: f32,
     q: &mut [i32; 256],
     err: &mut [f32; 256],
 ) -> f32 {
     let z = f32x8::zero_t(token);
     let iz = i32x8::zero_t(token);
-    let (inv_aq, aqv) = (f32x8::splat_t(token, 1.0 / aq), f32x8::splat_t(token, aq));
     let freq_zb = round < 0.0;
     let (rv, cap) = (
         f32x8::splat_t(token, round.abs()),
@@ -195,13 +194,12 @@ pub(super) fn quant_impl(
             };
             let cv = f32x8::load_t(token, &cc[k]);
             let mag = cv.abs();
-            let a = mag * (f32x8::load_t(token, &ic[k]) * inv_aq);
+            let a = mag * f32x8::load_t(token, &ic[k]);
             let qa = (a + row_rv).min(cap).to_i32();
             let qf = f32x8::from_i32x8_t(token, qa);
             let e = a - qf;
             d += e * e;
-            let er =
-                (mag - qf * (f32x8::load_t(token, &sc[k]) * aqv)) * f32x8::load_t(token, &ec[k]);
+            let er = (mag - qf * f32x8::load_t(token, &sc[k])) * f32x8::load_t(token, &ec[k]);
             let neg = cv.simd_lt(z);
             f32x8::blend(neg, z - er, er).store(&mut eo[k]);
             i32x8::blend(neg.bitcast_to_i32(), iz - qa, qa).store(&mut qo[k]);
@@ -211,18 +209,15 @@ pub(super) fn quant_impl(
 }
 
 /// The AC terms of a unit `q` of coefficients `c` in one pass: [`dtilde`]
-/// (reciprocal steps `inv`, AQ `1 / aq`) and [`energy`] (steps `st`, AQ
-/// `aq`), with their lane sums.
+/// (reciprocal steps `inv`) and [`energy`] (steps `st`), with their lane sums.
 #[magetypes(define(f32x8, i32x8), v3, neon, wasm128, scalar)]
 pub(super) fn terms_impl(
     token: Token,
     c: &[f32; 64],
     q: &[i32; 64],
     (inv, st): (&[f32; 64], &[f32; 64]),
-    aq: f32,
 ) -> (f64, f64) {
     let iz = i32x8::zero_t(token);
-    let (inv_aq, aqv) = (f32x8::splat_t(token, 1.0 / aq), f32x8::splat_t(token, aq));
     let (cc, qc, ic, sc) = (
         c.as_chunks::<8>().0,
         q.as_chunks::<8>().0,
@@ -236,8 +231,8 @@ pub(super) fn terms_impl(
         let mag = f32x8::load_t(token, &cc[r]).abs();
         let qv = i32x8::load_t(token, &qc[r]);
         let qf = f32x8::from_i32x8_t(token, i32x8::blend(qv.simd_lt(iz), iz - qv, qv));
-        let ed = mag * (f32x8::load_t(token, &ic[r]) * inv_aq) - qf;
-        let ee = mag - qf * (f32x8::load_t(token, &sc[r]) * aqv);
+        let ed = mag * f32x8::load_t(token, &ic[r]) - qf;
+        let ee = mag - qf * f32x8::load_t(token, &sc[r]);
         let (mut dd, mut de) = (ed * ed, ee * ee);
         if r == 0 {
             // No DC term (the scalar sums add 0 for it).
@@ -252,20 +247,18 @@ pub(super) fn terms_impl(
     (sum(d), sum(e))
 }
 
-/// The 4x4 candidate of coefficients `cf` in one pass: its AC units as
-/// [`layout::quantize`] computes them into `q4` (the DC slot is left for the
-/// caller), and their terms as [`terms_impl`].
+/// The 4x4 candidate of coefficients `cf` in one pass into `q4` (the DC slot
+/// is left for the caller), and their terms as [`terms_impl`].
 #[magetypes(define(f32x8, i32x8), v3, neon, wasm128, scalar)]
 pub(super) fn cand4_impl(
     token: Token,
     cf: &[f32; 64],
     (inv, st): (&[f32; 64], &[f32; 64]),
-    (aq, round): (f32, f32),
+    round: f32,
     q4: &mut [i32; 64],
 ) -> (f64, f64) {
     let z = f32x8::zero_t(token);
     let iz = i32x8::zero_t(token);
-    let (inv_aq, aqv) = (f32x8::splat_t(token, 1.0 / aq), f32x8::splat_t(token, aq));
     let freq_zb = round < 0.0;
     let (rv, cap) = (
         f32x8::splat_t(token, round.abs()),
@@ -297,11 +290,11 @@ pub(super) fn cand4_impl(
         };
         let cv = f32x8::load_t(token, &cc[r]);
         let mag = cv.abs();
-        let s = f32x8::load_t(token, &sc[r]) * aqv;
+        let s = f32x8::load_t(token, &sc[r]);
         let qa = (mag / s + row_rv).min(cap).to_i32();
         i32x8::blend(cv.simd_lt(z).bitcast_to_i32(), iz - qa, qa).store(&mut qo[r]);
         let qf = f32x8::from_i32x8_t(token, qa);
-        let ed = mag * (f32x8::load_t(token, &ic[r]) * inv_aq) - qf;
+        let ed = mag * f32x8::load_t(token, &ic[r]) - qf;
         let ee = mag - qf * s;
         let (mut dd, mut de) = (ed * ed, ee * ee);
         if r == 0 {
@@ -464,7 +457,6 @@ pub(super) struct MCand {
     pub(super) j: f64,
     pub(super) units: [[[i32; 64]; 4]; NCH],
     pub(super) dcs: [[[i32; 2]; 2]; NCH],
-    pub(super) aq: u8,
 }
 
 /// One worker's selector buffers, reused from group to group: every plane's
@@ -483,7 +475,6 @@ impl Work {
             j: 0.0,
             units: [[[0; 64]; 4]; NCH],
             dcs: [[[0; 2]; 2]; NCH],
-            aq: 64,
         };
         alloc::boxed::Box::new(Self {
             sp: core::array::from_fn(|_| Spectra {
@@ -498,10 +489,9 @@ impl Work {
 }
 
 /// The decoder's reconstruction of one plane from its units (`four`: 4x4
-/// planes, else 8x8), AQ multiplier `aq` on the AC.
-pub(super) fn recon(q: &[i32; 64], dq: &[f32; 64], aq: f32, four: bool) -> [f32; 64] {
-    let mut x: [f32; 64] =
-        core::array::from_fn(|i| q[i] as f32 * if i == 0 { dq[0] } else { dq[i] * aq });
+/// planes, else 8x8).
+pub(super) fn recon(q: &[i32; 64], dq: &[f32; 64], four: bool) -> [f32; 64] {
+    let mut x: [f32; 64] = core::array::from_fn(|i| q[i] as f32 * dq[i]);
     if four {
         small::inverse_ref(&mut x);
     } else {

@@ -596,7 +596,7 @@ HEADING_DIAGRAMS = {
     "imi-1-0-header": DIAGRAM_HEADER,
     "imi-1-1-chunks": DIAGRAM_CHUNKS,
     "imi-2-data-chunk": DIAGRAM_LOSSLESS,
-    "imi-2-8-lossy-quantization-and-matrix-5": DIAGRAM_LOSSY,
+    "imi-2-8-lossy-quantization-and-matrix-1": DIAGRAM_LOSSY,
     "imi-3-entropy-coding-interleaved-rans": DIAGRAM_RANS,
     "imi-0-primitives-features-and-profiles": wire("Interpretation before payload",
         (("meta", "Primitive values", "varints and byte order"), ("feat", "Required features", "capability admission"),
@@ -1111,7 +1111,7 @@ WIRE_EXAMPLES_HTML = r"""
             <div class="wire-field b-feat"><span class="f-label">present=0x01</span></div>
             <div class="wire-field b-cod"><span class="f-label">coding=2</span><span class="f-size">QYbr</span></div>
             <div class="wire-field b-geom"><span class="f-label">W H</span></div>
-            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: <a href="#imi-2-8-lossy-quantization-and-matrix-5" class="wire-link" style="color:#bbf7d0">lossy head</a> + DC/AC units</span></div>
+            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: <a href="#imi-2-8-lossy-quantization-and-matrix-1" class="wire-link" style="color:#bbf7d0">lossy head</a> + DC/AC units</span></div>
           </div>
         </div>
       </div>

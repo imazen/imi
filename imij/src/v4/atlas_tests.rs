@@ -113,7 +113,6 @@ fn lossy_atlas_traces_models_settings_dependencies_and_checksum_outcomes() {
             .with_checksum(true)
             .with_column_groups(Some(16))
             .tune_lossy(|t| {
-                t.coding_defaults = true;
                 t.entropy = entropy;
                 t.stripe_block_rows = 2;
             });
@@ -127,11 +126,7 @@ fn lossy_atlas_traces_models_settings_dependencies_and_checksum_outcomes() {
                 .iter()
                 .any(|node| node["label"] == "immutable model definition")
         );
-        assert!(
-            nodes
-                .iter()
-                .any(|node| node["label"] == "image defaults and reusable settings")
-        );
+        assert!(nodes.iter().any(|node| node["label"] == "image defaults"));
         let groups: Vec<_> = nodes
             .iter()
             .filter(|node| node["kind"] == "record" && node["label"] == "AC group")
@@ -158,7 +153,6 @@ fn lossy_atlas_traces_models_settings_dependencies_and_checksum_outcomes() {
                 runs[0][2],
                 serde_json::json!([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])
             );
-            assert_eq!(runs[0][3], serde_json::json!([0, 0, 0, 0]));
             assert!(
                 group["notes"]
                     .as_array()

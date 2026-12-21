@@ -18,11 +18,6 @@ fn config(entropy: LossyEntropy) -> ImiEncoderConfig {
         t.lab_mut().switches = LossyLabSwitches::defaults();
     });
     cfg = cfg.tune_lossy(|t| t.lab_mut().switches.dc_step = Some([64; 2]));
-    cfg = cfg.tune_lossy(|t| {
-        t.lab_mut().switches.explicit_matrix = Some(Box::new(core::array::from_fn(|ch| {
-            core::array::from_fn(|i| (1 + i * 3 + ch * 97) as f32)
-        })))
-    });
     cfg = cfg.tune_lossy(|t| t.lab_mut().switches.dering = Some(false));
     cfg = cfg.tune_lossy(|t| t.lab_mut().switches.superblocks = Some(false));
     cfg
@@ -100,10 +95,6 @@ fn coefficient_input_rejects_stages_that_need_source_pixels() {
     let info = ImageInfo::new(8, 8, Channels::Rgb, SampleType::U8);
     let q = [0; 192];
     let cfg = config(LossyEntropy::RunLevel);
-    let mut aq = cfg.clone();
-    aq = aq.tune_lossy(|t| {
-        t.set_aq_gamma(0.5);
-    });
     let mut exact = cfg.clone();
     exact = exact.tune_lossy(|t| {
         t.set_exact_blocks(Some(1.0));
@@ -112,7 +103,7 @@ fn coefficient_input_rejects_stages_that_need_source_pixels() {
     rdoq = rdoq.tune_lossy(|t| {
         t.lab_mut().rdoq_lambda = 1.0;
     });
-    for bad in [aq, exact, rdoq] {
+    for bad in [exact, rdoq] {
         assert!(imij::lab::encode_lossy_quantized(&info, &Metadata::default(), &bad, &q).is_err());
     }
     assert!(

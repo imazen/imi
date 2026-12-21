@@ -10,10 +10,9 @@ import subprocess
 import sys
 
 KERNELS = (
-    "dct::idct8x8",
     "simd::recon_block_row_inner",
-    "recon_stripe_mode::<false>",
-    "recon_stripe_mode::<true>",
+    "recon_stripe::<false>",
+    "recon_stripe::<true>",
     "recon_unit::<false>",
     "simd::xyb_row_linear",
     "qybr::block_rows_u8_wasm128::<true>",
@@ -21,7 +20,7 @@ KERNELS = (
     "recon_portable::go16::<3usize, false>",
     "v4::decode::decode_file_into::<fn() -> bool>",
 )
-LEGACY_TILE_KERNELS = ("recon_stripe_mode::<false>", "recon_unit::<false>")
+LEGACY_TILE_KERNELS = ("recon_stripe::<false>", "recon_unit::<false>")
 WIDE_ROWS = (
     "StripeCore<u32>",
     "StripeState<u32>",

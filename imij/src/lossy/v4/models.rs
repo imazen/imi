@@ -20,20 +20,12 @@ struct Plane {
     payload: Vec<(u64, Model)>,
 }
 
-struct Transient {
-    role: u8,
-    id: u64,
-    target: u64,
-    model: Model,
-}
-
 /// Forward V4 model namespace. The owning driver supplies complete definition
 /// bodies in physical order and visits every main unit. Directory binding and
 /// group geometry are separate validation obligations.
 pub struct LossyModels<'s, C> {
     setup: Arc<LossySetup>,
     planes: [Plane; 4],
-    pending: Option<Transient>,
     begun: bool,
     awaiting_main: bool,
     session: &'s DecodeSession<C>,
@@ -43,7 +35,6 @@ pub struct LossyModels<'s, C> {
 pub(crate) struct ModelsState {
     setup: Arc<LossySetup>,
     planes: [Plane; 4],
-    pending: Option<Transient>,
     begun: bool,
     awaiting_main: bool,
 }
@@ -56,7 +47,6 @@ impl ModelsState {
         LossyModels {
             setup: self.setup,
             planes: self.planes,
-            pending: self.pending,
             begun: self.begun,
             awaiting_main: self.awaiting_main,
             session,
@@ -70,7 +60,6 @@ impl<'s, C: Fn() -> bool + Sync> LossyModels<'s, C> {
         ModelsState {
             setup: self.setup,
             planes: self.planes,
-            pending: self.pending,
             begun: self.begun,
             awaiting_main: self.awaiting_main,
         }
@@ -79,7 +68,6 @@ impl<'s, C: Fn() -> bool + Sync> LossyModels<'s, C> {
         Self {
             setup,
             planes: core::array::from_fn(|_| Plane::default()),
-            pending: None,
             begun: false,
             awaiting_main: false,
             session,
@@ -99,41 +87,24 @@ impl<'s, C: Fn() -> bool + Sync> LossyModels<'s, C> {
     pub fn define(&mut self, body: &[u8]) -> Result<(), Error> {
         self.session.adapter_work(body.len() as u128 + 1)?;
         let definition = Definition::read(&self.setup, body)?;
-        let Definition {
-            role, id, target, ..
-        } = definition;
-        let transient = target.is_some();
+        let Definition { role, id, .. } = definition;
         let plane = &mut self.planes[role as usize];
         if plane.high_water.is_some_and(|old| id <= old) {
             return Err(Error::Corrupt("V4 model ID reuse/order"));
         }
-        if id == 0 && (self.begun || transient) || id != 0 && plane.high_water.is_none() {
+        if id == 0 && self.begun || id != 0 && plane.high_water.is_none() {
             return Err(Error::Corrupt("V4 root model placement/lifetime"));
         }
-        if transient && self.pending.is_some() {
-            return Err(Error::Corrupt("two pending V4 next-unit models"));
-        }
-        if !transient {
-            self.session
-                .v4_models()
-                .hint(core::mem::size_of::<(u64, Model)>())?;
-            plane
-                .payload
-                .try_reserve_exact(1)
-                .map_err(|_| Error::TooLarge)?;
-        }
+        self.session
+            .v4_models()
+            .hint(core::mem::size_of::<(u64, Model)>())?;
+        plane
+            .payload
+            .try_reserve_exact(1)
+            .map_err(|_| Error::TooLarge)?;
         let model = definition.expand(&self.setup, self.session)?;
         plane.high_water = Some(id);
-        if let Some(target) = target {
-            self.pending = Some(Transient {
-                role,
-                id,
-                target,
-                model,
-            });
-        } else {
-            plane.payload.push((id, model));
-        }
+        plane.payload.push((id, model));
         self.awaiting_main = true;
         Ok(())
     }
@@ -149,19 +120,11 @@ impl<'s, C: Fn() -> bool + Sync> LossyModels<'s, C> {
         Ok(())
     }
 
-    pub(super) fn take(&mut self, role: u8, unit: u64, id: u64) -> Result<Model, Error> {
+    pub(super) fn take(&mut self, role: u8, _unit: u64, id: u64) -> Result<Model, Error> {
         self.session.adapter_work(1)?;
         self.roots()?;
         if role >= 4 || role != 1 && self.setup.numeric[role as usize].is_none() {
             return Err(Error::Corrupt("V4 main plane role"));
-        }
-        if let Some(pending) = &self.pending {
-            if (pending.role, pending.target, pending.id) != (role, unit, id) {
-                return Err(Error::Corrupt("V4 next-unit model target/use"));
-            }
-            self.begun = true;
-            self.awaiting_main = false;
-            return Ok(self.pending.take().unwrap().model);
         }
         let plane = &self.planes[role as usize];
         let i = plane
@@ -175,7 +138,7 @@ impl<'s, C: Fn() -> bool + Sync> LossyModels<'s, C> {
 
     pub fn finish(&self) -> Result<(), Error> {
         self.roots()?;
-        if self.pending.is_some() || self.awaiting_main {
+        if self.awaiting_main {
             return Err(Error::Corrupt(
                 "V4 definition without a following main unit",
             ));
@@ -187,7 +150,6 @@ impl<'s, C: Fn() -> bool + Sync> LossyModels<'s, C> {
 pub(crate) struct Definition<'a> {
     pub role: u8,
     pub id: u64,
-    pub target: Option<u64>,
     bank: u64,
     bytes: &'a [u8],
 }
@@ -203,16 +165,6 @@ impl<'a> Definition<'a> {
             return Err(Error::Corrupt("V4 model for absent plane"));
         }
         let id = crate::trace::tf!("model ID", r, r.varint()?);
-        let transient = match crate::trace::tf!("model lifetime", r, r.varint()?) {
-            0 => false,
-            1 => true,
-            _ => return Err(Error::Unsupported("V4 model lifetime")),
-        };
-        let target = if transient {
-            Some(crate::trace::tf!("next unit target", r, r.varint()?))
-        } else {
-            None
-        };
         let bank = crate::trace::tf!("seed bank ID", r, r.varint()?);
         if bank != 0 && setup.banks.binary_search(&bank).is_err() {
             return Err(Error::Corrupt("undeclared V4 model bank"));
@@ -232,7 +184,6 @@ impl<'a> Definition<'a> {
         Ok(Self {
             role,
             id,
-            target,
             bank,
             bytes: definition,
         })

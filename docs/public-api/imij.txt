@@ -392,6 +392,7 @@ pub const fn imij::planar::PlanarInfo::chroma_siting(&self) -> imij::planar::Chr
 pub const fn imij::planar::PlanarInfo::cicp(&self) -> imij::Cicp
 pub const fn imij::planar::PlanarInfo::crop_origin(&self) -> (u32, u32)
 pub fn imij::planar::PlanarInfo::effective_plane_coding(&self, usize, imij::Coding) -> imij::Coding
+pub fn imij::planar::PlanarInfo::effective_plane_lossy_color(&self, usize, imij::Coding, core::option::Option<imij::LossyColor>) -> core::option::Option<imij::LossyColor>
 pub fn imij::planar::PlanarInfo::has_alpha(&self) -> bool
 pub const fn imij::planar::PlanarInfo::has_per_plane_coding(&self) -> bool
 pub fn imij::planar::PlanarInfo::has_specified_cicp(&self) -> bool
@@ -436,12 +437,14 @@ impl imij::planar::PlaneSpec
 pub const fn imij::planar::PlaneSpec::coding(self) -> core::option::Option<imij::Coding>
 pub fn imij::planar::PlaneSpec::effective_bits(self) -> u8
 pub const fn imij::planar::PlaneSpec::hx(self) -> u8
+pub const fn imij::planar::PlaneSpec::lossy_color(self) -> core::option::Option<imij::LossyColor>
 pub const fn imij::planar::PlaneSpec::new(imij::planar::PlanarRole, imij::SampleType) -> Self
 pub const fn imij::planar::PlaneSpec::role(self) -> imij::planar::PlanarRole
 pub const fn imij::planar::PlaneSpec::sample(self) -> imij::SampleType
 pub const fn imij::planar::PlaneSpec::significant_bits(self) -> u8
 pub const fn imij::planar::PlaneSpec::vy(self) -> u8
 pub const fn imij::planar::PlaneSpec::with_coding(self, imij::Coding) -> Self
+pub const fn imij::planar::PlaneSpec::with_lossy_color(self, imij::LossyColor) -> Self
 pub fn imij::planar::PlaneSpec::with_significant_bits(self, u8) -> Self
 pub const fn imij::planar::PlaneSpec::with_subsampling(self, u8, u8) -> Self
 pub fn imij::planar::decode_planar(&[u8]) -> core::result::Result<imij::planar::PlanarImage, whereat::at::At<imij::Error>>
@@ -1011,7 +1014,6 @@ impl imij::stream_encode::BoundedLossySession
 pub fn imij::stream_encode::BoundedLossySession::fail(&mut self, imij::stream_encode::StreamEncodeError)
 pub fn imij::stream_encode::BoundedLossySession::new(imij::ImageInfo, &imij::Metadata, &imij::ImiEncoderConfig, u64) -> core::result::Result<Self, imij::stream_encode::StreamEncodeError>
 pub fn imij::stream_encode::BoundedLossySession::one_pass(imij::ImageInfo, &imij::Metadata, &imij::ImiEncoderConfig, u64, u64) -> core::result::Result<Self, imij::stream_encode::StreamEncodeError>
-pub fn imij::stream_encode::BoundedLossySession::one_pass_budgeted(imij::ImageInfo, &imij::Metadata, &imij::ImiEncoderConfig, u64, u64, u64, u64) -> core::result::Result<Self, imij::stream_encode::StreamEncodeError>
 pub fn imij::stream_encode::BoundedLossySession::passes(&self) -> imij::stream_encode::BoundedLossyPasses
 pub fn imij::stream_encode::BoundedLossySession::step(&mut self) -> core::result::Result<imij::stream_encode::BoundedLossyStep<'_>, imij::stream_encode::StreamEncodeError>
 pub fn imij::stream_encode::BoundedLossySession::with_directory(imij::ImageInfo, &imij::Metadata, &imij::ImiEncoderConfig, imij::v4::DirectoryPlacement, u64, u64) -> core::result::Result<Self, imij::stream_encode::StreamEncodeError>
@@ -1108,7 +1110,6 @@ pub fn imij::v4::DirectoryPlacement::try_from(u64) -> core::result::Result<Self,
 #[non_exhaustive] #[repr(u8)] pub enum imij::v4::EntryKind
 pub imij::v4::EntryKind::Ignorable = 4
 pub imij::v4::EntryKind::Model = 1
-pub imij::v4::EntryKind::NextModel = 5
 pub imij::v4::EntryKind::TileBegin = 2
 pub imij::v4::EntryKind::TileEnd = 3
 pub imij::v4::EntryKind::Unit = 0
@@ -1197,7 +1198,7 @@ pub fn imij::v4::TileOrder::try_from(u64) -> core::result::Result<Self, Self::Er
 pub struct imij::v4::AcModel
 impl imij::v4::AcModel
 pub const fn imij::v4::AcModel::coder(&self) -> imij::LossyEntropy
-pub fn imij::v4::AcModel::decode_into<C: core::ops::function::Fn() -> bool + core::marker::Sync>(&self, u32, u32, bool, &[u8], &mut [i32], usize, &imij::decode_resources::DecodeSession<C>) -> core::result::Result<(), imij::Error>
+pub fn imij::v4::AcModel::decode_into<C: core::ops::function::Fn() -> bool + core::marker::Sync>(&self, u32, u32, &[u8], &mut [i32], usize, &imij::decode_resources::DecodeSession<C>) -> core::result::Result<(), imij::Error>
 pub fn imij::v4::AcModel::read<C: core::ops::function::Fn() -> bool + core::marker::Sync>(imij::LossyEntropy, u64, &[u8], &imij::decode_resources::DecodeSession<C>) -> core::result::Result<Self, imij::Error>
 #[non_exhaustive] pub struct imij::v4::BoundedLossyConfig
 pub imij::v4::BoundedLossyConfig::directory: imij::v4::DirectoryPlacement
@@ -1210,7 +1211,6 @@ pub const fn imij::v4::BoundedLossyConfig::with_front_directory(self, u64) -> Se
 pub const fn imij::v4::BoundedLossyConfig::without_directory(self) -> Self
 pub struct imij::v4::CellSettings
 impl imij::v4::CellSettings
-pub const fn imij::v4::CellSettings::ac_codes(self) -> [u8; 4]
 pub const fn imij::v4::CellSettings::partition(self) -> u8
 pub const fn imij::v4::CellSettings::plane_plans(self) -> [u8; 12]
 pub struct imij::v4::CheckCoverage
@@ -1563,11 +1563,6 @@ pub fn imij::validation::validate<R: imij::planes::ReadAt, S: alloc::io::read::R
 #[non_exhaustive] pub enum imij::ButteraugliNorm
 pub imij::ButteraugliNorm::Max
 pub imij::ButteraugliNorm::P3
-#[non_exhaustive] pub enum imij::ChannelSampling
-pub imij::ChannelSampling::Full
-pub imij::ChannelSampling::HalfBoth
-pub imij::ChannelSampling::HalfHorizontal
-pub imij::ChannelSampling::HalfVertical
 #[non_exhaustive] #[repr(u8)] pub enum imij::Channels
 pub imij::Channels::Cmyk = 5
 pub imij::Channels::Gray = 1
@@ -1653,15 +1648,9 @@ pub imij::Feature::AdaptiveColor = 32
 pub imij::Feature::AdaptiveModels = 33
 pub imij::Feature::AlphaInterpretation = 20
 pub imij::Feature::Bilevel = 13
-pub imij::Feature::ChannelLayouts = 14
-pub imij::Feature::CodingDefaults = 29
-pub imij::Feature::DcCoverage = 31
-pub imij::Feature::DequantPresets = 7
 pub imij::Feature::ExactBlocks = 1
-pub imij::Feature::ExplicitTables = 8
 pub imij::Feature::FastLz = 36
 pub imij::Feature::FloatShift = 5
-pub imij::Feature::LocalAnsContexts = 27
 pub imij::Feature::Lossy = 16
 pub imij::Feature::MixedPages = 6
 pub imij::Feature::ModelReferences = 30
@@ -1717,7 +1706,7 @@ pub imij::LossyColor::QYbr = 1
 pub imij::LossyColor::Xyb = 0
 #[non_exhaustive] pub enum imij::LossyEntropy
 pub imij::LossyEntropy::RunLevel = 0
-pub imij::LossyEntropy::SplitHuf = 3
+pub imij::LossyEntropy::SplitHuf = 1
 #[non_exhaustive] pub enum imij::LossyQuality
 pub imij::LossyQuality::Butteraugli
 pub imij::LossyQuality::Butteraugli::distance: f32
@@ -1734,11 +1723,6 @@ pub fn imij::LossyQuality::approx_ssim2(self, imij::LossyColor, u32, u32) -> f32
 pub fn imij::LossyQuality::to_scale(self, imij::LossyColor, u32, u32) -> f32
 impl core::convert::From<f32> for imij::LossyQuality
 pub fn imij::LossyQuality::from(f32) -> Self
-#[non_exhaustive] pub enum imij::LossyTransform
-pub imij::LossyTransform::Adaptive4
-pub imij::LossyTransform::Dct2
-pub imij::LossyTransform::Dct4
-pub imij::LossyTransform::Dct8
 #[non_exhaustive] #[repr(u8)] pub enum imij::PerceptualSpace
 pub imij::PerceptualSpace::CieLab = 1
 pub imij::PerceptualSpace::CieLch = 2
@@ -2259,39 +2243,26 @@ pub fn imij::LosslessTuning::with_raw_bytes_only(self, bool) -> Self
 pub fn imij::LosslessTuning::with_stripe_rows(self, core::option::Option<u32>) -> Self
 impl core::default::Default for imij::LosslessTuning
 pub fn imij::LosslessTuning::default() -> Self
-pub struct imij::LossyChannelLayout
-impl imij::LossyChannelLayout
-pub const fn imij::LossyChannelLayout::new(imij::LossyTransform, imij::ChannelSampling) -> Self
-pub const fn imij::LossyChannelLayout::sampling(self) -> imij::ChannelSampling
-pub const fn imij::LossyChannelLayout::transform(self) -> imij::LossyTransform
 #[non_exhaustive] pub struct imij::LossyTuning
 impl imij::LossyTuning
 pub const fn imij::LossyTuning::ac_scale(&self) -> f32
 pub fn imij::LossyTuning::adaptive_partitions(&self) -> bool
-pub fn imij::LossyTuning::channel_layouts(&self) -> [imij::LossyChannelLayout; 3]
-pub fn imij::LossyTuning::coding_defaults(&self) -> bool
 pub fn imij::LossyTuning::color(&self) -> imij::LossyColor
 pub fn imij::LossyTuning::compact_streams(&self) -> bool
-pub fn imij::LossyTuning::dc_coverage(&self) -> core::option::Option<&[alloc::vec::Vec<u32>]>
 pub fn imij::LossyTuning::entropy(&self) -> imij::LossyEntropy
 pub fn imij::LossyTuning::exact_blocks(&self) -> core::option::Option<f32>
 pub fn imij::LossyTuning::freq_zero_bias(&self) -> bool
 pub fn imij::LossyTuning::lab(&self) -> &LossyLab
 pub fn imij::LossyTuning::lab_mut(&mut self) -> &mut LossyLab
-pub const fn imij::LossyTuning::local_ans_contexts(&self) -> bool
 pub fn imij::LossyTuning::model_references(&self) -> bool
 pub fn imij::LossyTuning::qybr_params(&self) -> core::option::Option<imij::QYbrParams>
 pub fn imij::LossyTuning::set_ac_scale(&mut self, f32)
 pub fn imij::LossyTuning::set_adaptive_partitions(&mut self, bool)
-pub fn imij::LossyTuning::set_channel_layouts(&mut self, [imij::LossyChannelLayout; 3])
-pub fn imij::LossyTuning::set_coding_defaults(&mut self, bool)
 pub fn imij::LossyTuning::set_color(&mut self, imij::LossyColor)
 pub fn imij::LossyTuning::set_compact_streams(&mut self, bool)
-pub fn imij::LossyTuning::set_dc_coverage(&mut self, core::option::Option<alloc::vec::Vec<alloc::vec::Vec<u32>>>)
 pub fn imij::LossyTuning::set_entropy(&mut self, imij::LossyEntropy)
 pub fn imij::LossyTuning::set_exact_blocks(&mut self, core::option::Option<f32>)
 pub fn imij::LossyTuning::set_freq_zero_bias(&mut self, bool)
-pub fn imij::LossyTuning::set_local_ans_contexts(&mut self, bool)
 pub fn imij::LossyTuning::set_model_references(&mut self, bool)
 pub fn imij::LossyTuning::set_qybr_params(&mut self, core::option::Option<imij::QYbrParams>)
 pub fn imij::LossyTuning::set_small_transforms(&mut self, bool)
@@ -2300,15 +2271,11 @@ pub fn imij::LossyTuning::small_transforms(&self) -> bool
 pub fn imij::LossyTuning::stripe_block_rows(&self) -> u32
 pub fn imij::LossyTuning::with_ac_scale(self, f32) -> Self
 pub fn imij::LossyTuning::with_adaptive_partitions(self, bool) -> Self
-pub fn imij::LossyTuning::with_channel_layouts(self, [imij::LossyChannelLayout; 3]) -> Self
-pub fn imij::LossyTuning::with_coding_defaults(self, bool) -> Self
 pub fn imij::LossyTuning::with_color(self, imij::LossyColor) -> Self
 pub fn imij::LossyTuning::with_compact_streams(self, bool) -> Self
-pub fn imij::LossyTuning::with_dc_coverage(self, alloc::vec::Vec<alloc::vec::Vec<u32>>) -> Self
 pub fn imij::LossyTuning::with_entropy(self, imij::LossyEntropy) -> Self
 pub fn imij::LossyTuning::with_exact_blocks(self, core::option::Option<f32>) -> Self
 pub fn imij::LossyTuning::with_freq_zero_bias(self, bool) -> Self
-pub fn imij::LossyTuning::with_local_ans_contexts(self, bool) -> Self
 pub fn imij::LossyTuning::with_model_references(self, bool) -> Self
 pub fn imij::LossyTuning::with_qybr_params(self, core::option::Option<imij::QYbrParams>) -> Self
 pub fn imij::LossyTuning::with_small_transforms(self, bool) -> Self
@@ -2436,6 +2403,7 @@ pub const fn imij::planar::PlanarInfo::chroma_siting(&self) -> imij::planar::Chr
 pub const fn imij::planar::PlanarInfo::cicp(&self) -> imij::Cicp
 pub const fn imij::planar::PlanarInfo::crop_origin(&self) -> (u32, u32)
 pub fn imij::planar::PlanarInfo::effective_plane_coding(&self, usize, imij::Coding) -> imij::Coding
+pub fn imij::planar::PlanarInfo::effective_plane_lossy_color(&self, usize, imij::Coding, core::option::Option<imij::LossyColor>) -> core::option::Option<imij::LossyColor>
 pub fn imij::planar::PlanarInfo::has_alpha(&self) -> bool
 pub const fn imij::planar::PlanarInfo::has_per_plane_coding(&self) -> bool
 pub fn imij::planar::PlanarInfo::has_specified_cicp(&self) -> bool
@@ -2480,12 +2448,14 @@ impl imij::planar::PlaneSpec
 pub const fn imij::planar::PlaneSpec::coding(self) -> core::option::Option<imij::Coding>
 pub fn imij::planar::PlaneSpec::effective_bits(self) -> u8
 pub const fn imij::planar::PlaneSpec::hx(self) -> u8
+pub const fn imij::planar::PlaneSpec::lossy_color(self) -> core::option::Option<imij::LossyColor>
 pub const fn imij::planar::PlaneSpec::new(imij::planar::PlanarRole, imij::SampleType) -> Self
 pub const fn imij::planar::PlaneSpec::role(self) -> imij::planar::PlanarRole
 pub const fn imij::planar::PlaneSpec::sample(self) -> imij::SampleType
 pub const fn imij::planar::PlaneSpec::significant_bits(self) -> u8
 pub const fn imij::planar::PlaneSpec::vy(self) -> u8
 pub const fn imij::planar::PlaneSpec::with_coding(self, imij::Coding) -> Self
+pub const fn imij::planar::PlaneSpec::with_lossy_color(self, imij::LossyColor) -> Self
 pub fn imij::planar::PlaneSpec::with_significant_bits(self, u8) -> Self
 pub const fn imij::planar::PlaneSpec::with_subsampling(self, u8, u8) -> Self
 pub struct imij::ProfileVersion

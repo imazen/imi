@@ -138,8 +138,6 @@ fn reconstruct_two_rows(
                     continue;
                 };
                 for &(s, py0, px0) in superblock::BLOCKS[sym as usize] {
-                    let b0 = (r0 + py0) * sbw + gx + px0;
-                    let aq = sc.aq.get(b0).copied().unwrap_or(64) as f32 * (1.0 / 64.0);
                     let si = s as usize;
                     for ch in 0..NCH {
                         let mut spec = [0.0f32; 256];
@@ -167,7 +165,7 @@ fn reconstruct_two_rows(
                                         ((p / s.pw()) * 8 + z / 8, (p % s.pw()) * 8 + z % 8)
                                     };
                                     let idx = vv * 16 + uu;
-                                    spec[idx] = qv as f32 * sb_tables.dq[ch][si][idx] * aq;
+                                    spec[idx] = qv as f32 * sb_tables.dq[ch][si][idx];
                                 }
                             }
                         }
@@ -197,22 +195,18 @@ fn reconstruct_two_rows(
                     continue;
                 }
                 let b = (r0 + dy) * sbw + x;
-                let aq_code = sc.aq.get(b).copied().unwrap_or(64);
-                if aq_code == 0 {
+                if sc.bypass.get(b) == Some(&1) {
                     // Exact or inter-keep block: skip reconstruction (its AC is
                     // zeroed on exact blocks or inherited from a prior frame);
                     // seam feedback excludes `skip_blk` boundaries.
                     continue;
                 }
-                let aq = aq_code as f32 * (1.0 / 64.0);
                 let split = sc.splits.get(b).copied().unwrap_or(0);
                 for ch in 0..NCH {
                     let u = &sc.q[(b * NCH + ch) * 64..][..64];
                     let four = (split >> ch & 1) != 0;
                     let dq = if four { &dq4[ch] } else { &dq8[ch] };
-                    let mut buf: [f32; 64] = core::array::from_fn(|i| {
-                        u[i] as f32 * if i == 0 { dq[0] } else { dq[i] * aq }
-                    });
+                    let mut buf: [f32; 64] = core::array::from_fn(|i| u[i] as f32 * dq[i]);
                     if four {
                         small::inverse_ref(&mut buf);
                     } else {
@@ -291,13 +285,13 @@ pub(in crate::lossy) fn closed_loop_stripe_errors(
     let mut blk_err = try_vec(snb, 0.0f64)?;
     let mut skip_blk = try_vec(snb, false)?;
     for (g, sc) in refs.iter().enumerate() {
-        if sc.aq.is_empty() {
+        if sc.bypass.is_empty() {
             continue;
         }
         let bx0 = g * group_bw;
         for r in 0..sc.nby {
             for x in 0..sc.bw {
-                if sc.aq[r * sc.bw + x] == 0 {
+                if sc.bypass[r * sc.bw + x] == 1 {
                     skip_blk[r * image_bw + bx0 + x] = true;
                 }
             }

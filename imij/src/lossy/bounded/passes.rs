@@ -343,7 +343,7 @@ pub(super) fn dc_band(
                     put(dc, c, if fits16 { v + 32768 } else { v });
                 }
                 if codes {
-                    put(dc, 3, sc.aq[b] as i32);
+                    put(dc, 3, sc.bypass[b] as i32);
                 }
             }
         }
@@ -691,7 +691,7 @@ pub(super) fn prepare_pilot_band(
     if let Some(sel) = sel {
         sel.band(p, &mut stripes, band, y0, by0, by1, cfg.threads);
     }
-    p.merge_internal(
+    p.merge(
         pilot_sel,
         stripes,
         band,
@@ -751,8 +751,8 @@ pub(super) async fn pass1<I: PassIo>(
     // The current DC stripe's DC images (three channels; four with block
     // codes) and whether its DCs fit U16.
     let (mut dc3_acc, mut dc4_acc, mut stripe_fits) = (Vec::new(), Vec::new(), true);
-    // With exact blocks or AQ the DC image carries block codes.
-    let dc4_measure = if sel.is_some() || p.aq_on() {
+    // With exact blocks the DC image carries bypass flags.
+    let dc4_measure = if sel.is_some() {
         Some(
             GroupEncodeSession::nested(p.dc_layout(true, true).0, dc_cfg)?
                 .0
@@ -863,8 +863,6 @@ pub(super) async fn pass1<I: PassIo>(
                 by1,
                 &p.steps,
                 &band_open_lambda,
-                sel.is_some(),
-                false,
                 io.stop(),
             )?;
             if p.ends_dc_stripe(by1) {
@@ -1120,7 +1118,7 @@ pub(super) async fn pass1<I: PassIo>(
     };
     // The nested DC image: lossless groups with tables measured in this pass
     // (fixed tables when a DC needs I32, whose counts were not collected).
-    let codes = sel.is_some() || p.aq_on();
+    let codes = sel.is_some();
     let (dc_info, dc_cfg) = p.dc_layout(fits16, codes);
     let (dc_session, dc_head) = if fits16 {
         let hists = match &dc4_hists {
@@ -1238,8 +1236,6 @@ pub(super) async fn pass1<I: PassIo>(
                     by1,
                     &p.steps,
                     &band_open_lambda,
-                    codes,
-                    false,
                     io.stop(),
                 )?;
             } else {
@@ -1354,7 +1350,7 @@ pub(super) async fn pass2<I: PassIo>(
     let split = p.split_dc();
     let k = p.dc_rows / p.sb as usize;
     let dcs = if prep.fits16 { 2 } else { 4 };
-    let codes = prep.exact.is_some() || p.aq_on();
+    let codes = prep.exact.is_some();
     let dch = if codes { 4 } else { NCH };
     if let Some(e) = &mut prep.exact {
         e.sel.begin();
@@ -1449,8 +1445,6 @@ pub(super) async fn pass2<I: PassIo>(
                     by1,
                     &p.steps,
                     &band_open_lambda,
-                    codes,
-                    false,
                     io.stop(),
                 )?;
                 dc_rdo_acc.finish_stripe(p.g.bw, p.gcols / 8, io.stop())?;
@@ -1513,7 +1507,7 @@ pub(super) async fn pass2<I: PassIo>(
             for (gi, u) in units.into_iter().enumerate() {
                 if si.is_multiple_of(k) {
                     if cfg.model_references {
-                        let mut record = vec![0, 0];
+                        let mut record = vec![0];
                         record.extend_from_slice(&dc_records[gi]);
                         io.emit(R_DC, &record).await?;
                     } else {
@@ -1524,36 +1518,26 @@ pub(super) async fn pass2<I: PassIo>(
                     io.emit(crate::parse::records::R_ALPHA, a).await?;
                 }
                 let mut out = Vec::new();
-                // With any merge or split, every V3 unit's record leads with
-                // its map, as `encode_lossy_frame` writes them. Direct V4
-                // writers serialize decisions from `StripeCoefs` directly.
+                // Direct V4 writers serialize decisions from `StripeCoefs` directly.
                 debug_assert!(io.is_v4());
                 match (&prep.ac, &encoder_rl) {
                     (Ac::Rl(_), Some(encoder)) => {
                         let mut lanes: [Vec<Sym>; NL] = core::array::from_fn(|_| Vec::new());
                         stripe_symbols(&u, u.bw, &mut lanes);
-                        let map_prefix = out.len();
-                        encode_lanes_tables(encoder, &lanes, u.bw.min(NL), &mut out);
                         if cfg.model_references {
+                            let mut global = Vec::new();
+                            encode_lanes_tables(encoder, &lanes, u.bw.min(NL), &mut global);
                             let body = model_refs::encode_causal_ans(
                                 &lanes,
                                 u.bw.min(NL),
                                 cfg,
                                 crate::effort::Effort::new(cfg.effort)?,
-                                &out[map_prefix..],
+                                &global,
                             )?;
-                            out.truncate(map_prefix);
                             out.extend_from_slice(&body);
-                        } else if cfg.local_ans_contexts {
-                            let body = local_ans::encode(
-                                &lanes,
-                                u.bw.min(NL),
-                                cfg,
-                                crate::effort::Effort::new(cfg.effort)?,
-                                &out[map_prefix..],
-                            )?;
-                            out.truncate(map_prefix);
-                            out.extend_from_slice(&body);
+                        } else {
+                            out.push(0); // compact.rs tag 0 (raw restart states)
+                            encode_lanes_tables(encoder, &lanes, u.bw.min(NL), &mut out);
                         }
                     }
                     (Ac::Huf(t), _) => {
@@ -1603,7 +1587,7 @@ pub(super) async fn pass2<I: PassIo>(
     Ok(())
 }
 
-/// The feature bits required by this payload (both V3 and V4).
+/// The feature bits required by this payload.
 pub(super) fn file_features(cfg: &LossyConfig, p: &Plan, prep: &Prepared) -> crate::Features {
     use crate::parse::header::Feature;
     let mut features = crate::v1::head_features(&prep.dc_info, &prep.dc_head);
@@ -1612,12 +1596,6 @@ pub(super) fn file_features(cfg: &LossyConfig, p: &Plan, prep: &Prepared) -> cra
     }
     if !prep.fits16 {
         features = features.with(Feature::Samples32);
-    }
-    if cfg.local_ans_contexts {
-        features = features.with(Feature::LocalAnsContexts);
-    }
-    if cfg.coding_defaults {
-        features = features.with(Feature::CodingDefaults);
     }
     if cfg.model_references {
         features = features.with(Feature::ModelReferences);
@@ -1631,12 +1609,6 @@ pub(super) fn file_features(cfg: &LossyConfig, p: &Plan, prep: &Prepared) -> cra
     }
     if maps.joint() {
         features = features.with(Feature::SmallTransforms);
-    }
-    if p.layouts != [LossyChannelLayout::default(); 3] {
-        features = features.with(Feature::ChannelLayouts);
-    }
-    if (3..=MATRIX_LAST_PRESET).contains(&p.qp.matrix) {
-        features = features.with(Feature::DequantPresets);
     }
     features
 }

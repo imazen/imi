@@ -686,38 +686,9 @@ pub(super) fn block_norm<'a>(
     // block-invariant (no AQ coupling).
     cspw: Option<&[(LossyTrellis, Powers); NCH]>,
 ) -> Option<[(u32, [u8; PK_GROUPS]); NCH]> {
-    let scaled: [[f32; 64]; 3];
-    let steps = match sc.aq.get(b) {
-        Some(0) => return None,
-        Some(&a) if a != 64 => {
-            let m = a as f32 * (1.0 / 64.0);
-            scaled = core::array::from_fn(|c| {
-                core::array::from_fn(|i| if i == 0 { steps[c][0] } else { steps[c][i] * m })
-            });
-            &scaled
-        }
-        _ => steps,
-    };
-    // LAB: lambda times m^k for an AQ multiplier m (k = 2 weighs the
-    // distortion in the unscaled table's steps, as flat weights do).
-    // `pw` belongs to `set`; an adjusted settings value carries its own.
-    #[cfg(feature = "lab")]
-    let adjusted;
-    #[cfg(feature = "lab")]
-    let (set, pw) = {
-        let k = lab.aq_exp;
-        let m = sc.aq.get(b).map_or(1.0, |&a| a as f32 * (1.0 / 64.0));
-        if k != 0.0 && m != 1.0 {
-            let log2m = crate::lossy::transfer::ln(m as f64) / core::f64::consts::LN_2;
-            adjusted = LossyTrellis {
-                lambda_log_scale1: set.lambda_log_scale1 + (k as f64 * log2m) as f32,
-                ..*set
-            };
-            (&adjusted, adjusted.powers())
-        } else {
-            (set, pw)
-        }
-    };
+    if sc.bypass.get(b) == Some(&1) {
+        return None;
+    }
     let prices = match rates {
         Rates::RunLevel(p) => p,
         Rates::Huf(hp) => {

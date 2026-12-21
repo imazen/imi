@@ -403,51 +403,31 @@ fn single_pass_sessions_move_after_answered_source_without_replaying_it() {
         .with_effort(0.0)
         .with_checksum(true)
         .tune_lossy(|t| t.set_stripe_block_rows(1));
-    for budgeted in [false, true] {
-        let make = || {
-            if budgeted {
-                BoundedLossySession::one_pass_budgeted(
-                    info.clone(),
-                    &Metadata::default(),
-                    &cfg,
-                    64 << 20,
-                    64 << 20,
-                    64 << 20,
-                    64 << 20,
-                )
-            } else {
-                BoundedLossySession::one_pass(
-                    info.clone(),
-                    &Metadata::default(),
-                    &cfg,
-                    64 << 20,
-                    64 << 20,
-                )
-            }
+    let make = || {
+        BoundedLossySession::one_pass(info.clone(), &Metadata::default(), &cfg, 64 << 20, 64 << 20)
             .unwrap()
-        };
-        let expected = drive(make(), &info, &src);
-        let mut session = make();
-        let first = match session.step().unwrap() {
-            BoundedLossyStep::Rows { pass, y0, rows } => {
-                assert_eq!((pass, y0), (2, 0));
-                let count = rows.len() / info.row_bytes();
-                rows.copy_from_slice(&src[..rows.len()]);
-                (pass, y0, count)
-            }
-            _ => panic!("expected the first source band"),
-        };
-        let (bytes, mut rows) = std::thread::scope(|scope| {
-            let info = &info;
-            let src = &src;
-            scope
-                .spawn(move || drive(session, info, src))
-                .join()
-                .unwrap()
-        });
-        rows.insert(0, first);
-        assert_eq!(bytes, expected.0);
-        assert_eq!(rows, expected.1);
-        assert!(rows.iter().all(|(pass, _, _)| *pass == 2));
-    }
+    };
+    let expected = drive(make(), &info, &src);
+    let mut session = make();
+    let first = match session.step().unwrap() {
+        BoundedLossyStep::Rows { pass, y0, rows } => {
+            assert_eq!((pass, y0), (2, 0));
+            let count = rows.len() / info.row_bytes();
+            rows.copy_from_slice(&src[..rows.len()]);
+            (pass, y0, count)
+        }
+        _ => panic!("expected the first source band"),
+    };
+    let (bytes, mut rows) = std::thread::scope(|scope| {
+        let info = &info;
+        let src = &src;
+        scope
+            .spawn(move || drive(session, info, src))
+            .join()
+            .unwrap()
+    });
+    rows.insert(0, first);
+    assert_eq!(bytes, expected.0);
+    assert_eq!(rows, expected.1);
+    assert!(rows.iter().all(|(pass, _, _)| *pass == 2));
 }

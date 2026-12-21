@@ -33,8 +33,8 @@ fn nonzero_mask_matches_the_gather() {
 }
 
 /// The fused term and 4x4 candidate kernels equal the scalar
-/// references (`dtilde`, `energy`, `layout::quantize`) bit for bit, on
-/// the dispatched tier and the scalar instantiation.
+/// references (`dtilde`, `energy`) bit for bit, on the dispatched tier
+/// and the scalar instantiation.
 #[test]
 fn term_kernels_match_the_references() {
     let mut seed = 0x510e_527fu32;
@@ -46,23 +46,25 @@ fn term_kernels_match_the_references() {
         let st: [f32; 64] =
             core::array::from_fn(|i| 0.5 + (xorshift(&mut seed) % 400) as f32 / 10.0 + i as f32);
         let inv = st.map(|v| 1.0 / v);
-        let aq = (16 + xorshift(&mut seed) % 160) as f32 / 64.0;
         let round = [0.5f32, 0.38, 0.2][trial / 3 % 3];
-        let mut want_q = layout::quantize(&c, &st, aq, round, 0.5);
-        want_q[0] = 0;
+        let mut want_q = [0i32; 64];
+        for i in 1..64 {
+            let m = (c[i].abs() / st[i] + round).min(4_194_303.0) as i32;
+            want_q[i] = if c[i] < 0.0 { -m } else { m };
+        }
         let want = (
-            dtilde(&c, &want_q, &inv, 1.0 / aq),
-            energy(&c, &want_q, &st, aq),
+            dtilde(&c, &want_q, &inv, 1.0),
+            energy(&c, &want_q, &st, 1.0),
         );
         for tier in 0..2 {
             let mut q4 = [0i32; 64];
             let got = if tier == 0 {
                 incant!(
-                    cand4_impl(&c, (&inv, &st), (aq, round), &mut q4),
+                    cand4_impl(&c, (&inv, &st), round, &mut q4),
                     [v3, neon, wasm128, scalar]
                 )
             } else {
-                cand4_impl_scalar(ScalarToken, &c, (&inv, &st), (aq, round), &mut q4)
+                cand4_impl_scalar(ScalarToken, &c, (&inv, &st), round, &mut q4)
             };
             q4[0] = 0;
             assert_eq!(q4, want_q, "trial {trial} tier {tier}: units");
@@ -79,11 +81,11 @@ fn term_kernels_match_the_references() {
             // The terms of given units (pass 1's 8x8 units).
             let got = if tier == 0 {
                 incant!(
-                    terms_impl(&c, &want_q, (&inv, &st), aq),
+                    terms_impl(&c, &want_q, (&inv, &st)),
                     [v3, neon, wasm128, scalar]
                 )
             } else {
-                terms_impl_scalar(ScalarToken, &c, &want_q, (&inv, &st), aq)
+                terms_impl_scalar(ScalarToken, &c, &want_q, (&inv, &st))
             };
             assert_eq!(
                 got.0.to_bits(),

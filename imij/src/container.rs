@@ -259,11 +259,8 @@ pub(crate) fn write_head_v4_features(
     use crate::parse::header::Feature;
     let features = features
         .without(Feature::UnitOrdinals)
-        .without(Feature::LocalAnsContexts)
         .without(Feature::SeedBankIds)
-        .without(Feature::CodingDefaults)
-        .without(Feature::ModelReferences)
-        .without(Feature::DcCoverage);
+        .without(Feature::ModelReferences);
     write_head_form(
         out, info, meta, coding, color, speed, features, false, 4, false,
     )
@@ -552,11 +549,8 @@ pub(crate) fn write_planar_head(
     }
     let mut features = features
         .without(Feature::UnitOrdinals)
-        .without(Feature::LocalAnsContexts)
         .without(Feature::SeedBankIds)
-        .without(Feature::CodingDefaults)
         .without(Feature::ModelReferences)
-        .without(Feature::DcCoverage)
         .union(planar.required_sample_features(outer_coding));
     if alpha_mode >= 2 {
         features = features.with(Feature::AlphaInterpretation);

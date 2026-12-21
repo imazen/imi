@@ -20,7 +20,7 @@
 //! The default sRGB / BT.709 parameter set occupies 0 extra wire bytes;
 //! non-default sets (Display P3, BT.2020, BT.601, HLG, PQ, Linear, or
 //! `ParametricCicp` custom primaries) carry 5 little-endian `f32` values
-//! (20 bytes) under V4 quantizer bit 5 so decoding is 100% self-describing
+//! (20 bytes) under V4 quantizer bit 4 so decoding is 100% self-describing
 //! and bit-identical across x86-64 AVX-512 VBMI, x86-64 AVX2, AArch64 NEON,
 //! Wasm SIMD128 (strict and bit-exact relaxed-SIMD), and scalar.
 
@@ -40,7 +40,7 @@ use archmage::prelude::*;
 
 /// V4 quantizer presence bit for explicit `QYbrParams` (5 x `f32`, 20 bytes).
 /// Omitted when all 5 parameters bitwise match [`QYbrParams::SRGB`].
-pub(super) const QUANTIZER_BIT: u64 = 1 << 5;
+pub(super) const QUANTIZER_BIT: u64 = 1 << 4;
 
 /// Default U8 / U32 plane scales (`p0 = s_cl`, `p1 = 0.5389094 * by`,
 /// `p2 = 0.5 * rg`).
