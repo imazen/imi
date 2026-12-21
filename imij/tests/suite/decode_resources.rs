@@ -1,7 +1,7 @@
 //! Public bounded decoding regressions using small valid hostile layouts.
 //! The ordinary reader, stream and frame APIs retain their own contracts.
 use crate::common;
-use common::{put_chunk, put_varint, read_varint};
+use common::{put_chunk, read_varint};
 use core::sync::atomic::{AtomicUsize, Ordering};
 use imij::decode_resources::{DecodePolicy, DecodeSession};
 use imij::{
@@ -373,7 +373,7 @@ fn borrowed_previews_frames_and_ignored_planes_still_count_as_chunks() {
     let (mut file, px) = legacy_lossless(&info, &imij::ImiEncoderConfig::default());
     // The ordinary still-image decoder borrows these descriptors or ignores
     // auxiliary plane records; it does not decode their nested payloads.
-    for tag in [b"pRVW", b"pDAT", b"pIDX", b"sLOC"] {
+    for tag in [b"pRVW", b"pREC", b"pIDX", b"sLOC"] {
         put_chunk(&mut file, tag, &[42; 7]);
     }
     let mut session = DecodeSession::new(DecodePolicy::default().with_max_chunks(5));
@@ -385,20 +385,14 @@ fn borrowed_previews_frames_and_ignored_planes_still_count_as_chunks() {
 #[test]
 fn compressed_metadata_is_charged_at_expanded_size() {
     let info = ImageInfo::new(1, 1, Channels::Gray, SampleType::U8);
-    let (mut file, px) = legacy_lossless(&info, &imij::ImiEncoderConfig::default());
-    // Seeded LZ4: 8 literal bytes, a 504-byte offset-1 match, 8 final
-    // literals. The 520-byte expansion is far larger than this record.
-    let mut packed = b"iCCP".to_vec();
-    packed.extend([1, 1]); // method and immutable seed
-    put_varint(&mut packed, 520);
-    packed.extend([0x8F]);
-    packed.extend([42; 8]);
-    packed.extend([1, 0, 255, 230]); // 4 + 15 + 255 + 230 = 504
-    packed.push(0x80);
-    packed.extend([42; 8]);
-    assert!(packed.len() < 40);
-    put_chunk(&mut file, b"mCMP", &packed);
-    assert_eq!(imij::decode(&file).unwrap().1, px);
+    let mut meta = Metadata::default();
+    meta.set_icc(Some(vec![42; 520]));
+    let raw_file = imij::ImiEncoderConfig::default()
+        .encode_samples(imij::ImageRef::packed(&[7], &info), &meta)
+        .unwrap();
+    let file = imij::compress_metadata(&raw_file, 16 * 1024).unwrap();
+    assert!(file.len() < raw_file.len() - 400);
+    assert_eq!(imij::decode(&file).unwrap().1, vec![7]);
     let mut session = DecodeSession::new(DecodePolicy::default().with_max_metadata_bytes(520));
     session.decode(&file).unwrap();
     assert_eq!(session.usage().metadata_bytes, 520);

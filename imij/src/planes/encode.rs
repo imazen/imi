@@ -20,25 +20,25 @@ pub struct PlaneSetBuilder {
     science: Vec<(u32, ScienceRecords)>,
     // Opaque ignorable directory records retained by encoded-domain upgrades.
     extra_records: Vec<(u64, Vec<u8>)>,
-    page_records: Option<u32>,
+    page_records: u32,
 }
 impl PlaneSetBuilder {
     #[cfg(feature = "encode")]
     pub fn new(primary: &[u8]) -> Result<Self, Error> {
         Self::new_with_limits(primary, PlaneSetLimits::default())
     }
+    #[cfg(test)]
     pub(super) fn encode_directory(&self) -> Result<Vec<u8>, Error> {
-        self.encode_directory_pages(None)
+        let (root, _) = record_pages::RecordPages::build(
+            &self.dir,
+            self.page_records,
+            self.bytes.len() as u64,
+            self.limits,
+        )?;
+        self.encode_directory_pages(&root)
     }
-    fn encode_directory_pages(
-        &self,
-        pages: Option<&record_pages::RecordPages>,
-    ) -> Result<Vec<u8>, Error> {
-        let raw = if let Some(pages) = pages {
-            wire::encode_with_pages(&self.dir, self.limits, self.version, Some(pages))?
-        } else {
-            wire::encode(&self.dir, self.limits, self.version)?
-        };
+    fn encode_directory_pages(&self, pages: &record_pages::RecordPages) -> Result<Vec<u8>, Error> {
+        let raw = wire::encode_with_pages(&self.dir, self.limits, self.version, pages)?;
         if self.extra_records.is_empty() {
             return Ok(raw);
         }
@@ -68,74 +68,23 @@ impl PlaneSetBuilder {
         }
         Ok(out)
     }
-    /// Select the V4 paged record authority. Pixel payloads retain their codec
-    /// bytes; each pREC carries its canonical record ID for local binding.
-    /// This builder retains encoded bytes; the forward writer owns its scratch.
+    /// Configure records per directory page (a power of two in `16..=4096`;
+    /// defaults to 256). Each `pREC` carries its canonical record ID for local
+    /// binding. This builder retains encoded bytes; the forward writer owns
+    /// its scratch.
     #[cfg(feature = "encode")]
     pub fn set_record_pages(&mut self, records_per_page: u32) -> Result<(), Error> {
         if self.version != 4 {
             return Err(Error::InvalidInput("paged records require V4"));
         }
         record_pages::RecordPages::check_page_records(records_per_page)?;
-        self.page_records = Some(records_per_page);
-        Ok(())
-    }
-    fn bind_record_ids(&mut self) -> Result<(), Error> {
-        if self.page_records.is_none() {
-            return Ok(());
-        }
-        if self.dir.records.is_empty() {
-            return Err(Error::InvalidInput("paged record directory is empty"));
-        }
-        let mut bytes = Vec::new();
-        append(&mut bytes, &self.bytes[..self.dir.primary_len as usize])?;
-        for (id, record) in self.dir.records.iter_mut().enumerate() {
-            let end = record
-                .offset
-                .checked_add(wire::chunk_len(record.len)?)
-                .ok_or(Error::TooLarge)?;
-            let payload = wire::payload(
-                self.bytes
-                    .get(
-                        record.offset as usize
-                            ..usize::try_from(end).map_err(|_| Error::TooLarge)?,
-                    )
-                    .ok_or(Error::Corrupt("plane record extent"))?,
-                &wire::DATA,
-            )?;
-            let mut identity = Vec::new();
-            identity.try_reserve_exact(5).map_err(|_| Error::TooLarge)?;
-            crate::put_varint(&mut identity, id as u64);
-            let len = (payload.len() as u64)
-                .checked_add(identity.len() as u64)
-                .ok_or(Error::TooLarge)?;
-            let limit = (bytes.len() as u64)
-                .checked_add(wire::chunk_len(len)?)
-                .ok_or(Error::TooLarge)?;
-            if limit > self.limits.max_file_bytes {
-                return Err(Error::TooLarge);
-            }
-            record.offset = bytes.len() as u64;
-            record.len = len;
-            append(&mut bytes, &record_pages::RECORD_TAG)?;
-            let mut size = Vec::new();
-            size.try_reserve_exact(10).map_err(|_| Error::TooLarge)?;
-            crate::put_varint(&mut size, len + 1);
-            append(&mut bytes, &size)?;
-            append(&mut bytes, &identity)?;
-            append(&mut bytes, payload)?;
-        }
-        self.bytes = bytes;
+        self.page_records = records_per_page;
         Ok(())
     }
     fn packed_index(&self, data_end: u64, stored: bool) -> Result<(Vec<u8>, Vec<u8>), Error> {
-        let (raw, pages) = if let Some(n) = self.page_records {
-            let (root, pages) =
-                record_pages::RecordPages::build(&self.dir, n, data_end, self.limits)?;
-            (self.encode_directory_pages(Some(&root))?, pages)
-        } else {
-            (self.encode_directory()?, Vec::new())
-        };
+        let (root, pages) =
+            record_pages::RecordPages::build(&self.dir, self.page_records, data_end, self.limits)?;
+        let raw = self.encode_directory_pages(&root)?;
         let packed = if stored {
             crate::metadata_pack::pack_stored(&raw)?
         } else {
@@ -269,7 +218,7 @@ impl PlaneSetBuilder {
             checksum_at,
             science: Vec::new(),
             extra_records: Vec::new(),
-            page_records: None,
+            page_records: 256,
         })
     }
     /// Configure bounds before adding descriptors or records.
@@ -694,19 +643,31 @@ impl PlaneSetBuilder {
     }
 
     fn push_record(&mut self, payload: &[u8]) -> Result<u32, Error> {
-        let len = wire::chunk_len(payload.len() as u64)?;
+        let id = u32::try_from(self.dir.records.len()).map_err(|_| Error::TooLarge)?;
+        let mut identity = Vec::new();
+        identity.try_reserve_exact(5).map_err(|_| Error::TooLarge)?;
+        crate::put_varint(&mut identity, id as u64);
+        let body_len = (payload.len() as u64)
+            .checked_add(identity.len() as u64)
+            .ok_or(Error::TooLarge)?;
+        let len = wire::chunk_len(body_len)?;
         if (self.bytes.len() as u64)
             .checked_add(len)
             .is_none_or(|n| n > self.limits.max_file_bytes)
         {
             return Err(Error::TooLarge);
         }
-        let id = u32::try_from(self.dir.records.len()).map_err(|_| Error::TooLarge)?;
         let rec = Record {
             offset: self.bytes.len() as u64,
-            len: payload.len() as u64,
+            len: body_len,
         };
-        wire::chunk(&mut self.bytes, &wire::DATA, payload)?;
+        let mut head = Vec::new();
+        head.try_reserve_exact(19).map_err(|_| Error::TooLarge)?;
+        head.extend_from_slice(&record_pages::RECORD_TAG);
+        crate::put_varint(&mut head, body_len + 1);
+        head.extend_from_slice(&identity);
+        append(&mut self.bytes, &head)?;
+        append(&mut self.bytes, payload)?;
         self.dir.records.push(rec);
         Ok(id)
     }
@@ -735,7 +696,6 @@ impl PlaneSetBuilder {
             )?;
         }
         wire::validate(&self.dir, self.limits, self.bytes.len() as u64)?;
-        self.bind_record_ids()?;
         let Some((record_at, algo)) = self.checksum_at else {
             let (packed, pages) = self.packed_index(self.bytes.len() as u64, false)?;
             append(&mut self.bytes, &pages)?;

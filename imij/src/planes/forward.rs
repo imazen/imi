@@ -286,7 +286,14 @@ impl<W: Write, S: Read + Write + Seek> PlaneSetWriter<W, S> {
             None
         })?;
         let n = self.declared.div_ceil(self.per_page) as usize;
-        let base = wire::encode(&self.dir, self.limits, 4)?.len();
+        let empty = record_pages::RecordPages {
+            count: 0,
+            per_page: self.per_page,
+            data_end: self.dir.primary_len,
+            pages: Vec::new(),
+            lengths: Vec::new(),
+        };
+        let base = wire::encode_with_pages(&self.dir, self.limits, 4, &empty)?.len();
         let reserve = n
             .checked_mul(36)
             .and_then(|v| v.checked_add(base))
@@ -449,9 +456,8 @@ impl<W: Write, S: Read + Write + Seek> PlaneSetWriter<W, S> {
             self.allow_packed_lengths,
         )?;
         self.index.replay(|bytes| emitter.feed(bytes))?;
-        let (pages, packed_lengths) = emitter.complete(data_end)?;
+        let pages = emitter.complete(data_end)?;
         let root = record_pages::RecordPages {
-            packed_lengths,
             count: self.declared,
             per_page: self.per_page,
             data_end,
@@ -459,7 +465,7 @@ impl<W: Write, S: Read + Write + Seek> PlaneSetWriter<W, S> {
             lengths: self.attachments,
         };
         root.validate_attachments(&self.dir.attachments)?;
-        let raw = wire::encode_with_pages(&self.dir, self.limits, 4, Some(&root))?;
+        let raw = wire::encode_with_pages(&self.dir, self.limits, 4, &root)?;
         let packed = crate::metadata_pack::pack(&raw)?;
         if packed.len() > self.limits.max_index_bytes {
             return Err(Error::TooLarge.into());
@@ -500,7 +506,6 @@ struct PageEmitter<'a, W> {
     data_bytes: u64,
     lengths: Vec<u64>,
     allow_packed_lengths: bool,
-    packed_lengths: bool,
     var: [u8; 10],
     used: usize,
     pages: Vec<record_pages::Page>,
@@ -535,7 +540,6 @@ impl<'a, W: Write> PageEmitter<'a, W> {
             data_bytes: 0,
             lengths,
             allow_packed_lengths,
-            packed_lengths: false,
             var: [0; 10],
             used: 0,
             pages,
@@ -566,12 +570,11 @@ impl<'a, W: Write> PageEmitter<'a, W> {
         Ok(())
     }
     fn emit(&mut self) -> Result<(), StreamEncodeError> {
-        let (packed, compact) = record_pages::pack_lengths(
+        let (packed, _) = record_pages::pack_lengths(
             self.first.into(),
             self.lengths.iter().copied(),
             self.allow_packed_lengths,
         )?;
-        self.packed_lengths |= compact;
         if packed.len() > record_pages::MAX_PAGE_BYTES {
             return Err(Error::TooLarge.into());
         }
@@ -602,11 +605,11 @@ impl<'a, W: Write> PageEmitter<'a, W> {
         self.lengths.clear();
         Ok(())
     }
-    fn complete(self, data_end: u64) -> Result<(Vec<record_pages::Page>, bool), Error> {
+    fn complete(self, data_end: u64) -> Result<Vec<record_pages::Page>, Error> {
         if self.used != 0 || self.count != 0 || self.first != self.total || self.data_at != data_end
         {
             return Err(Error::Corrupt("native plane scratch coverage"));
         }
-        Ok((self.pages, self.packed_lengths))
+        Ok(self.pages)
     }
 }

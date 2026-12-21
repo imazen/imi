@@ -15,7 +15,6 @@ pub(super) struct Page {
     pub digest: [u8; 16],
 }
 pub(super) struct RecordPages {
-    pub packed_lengths: bool,
     pub count: u32,
     pub per_page: u32,
     #[cfg_attr(not(feature = "encode"), allow(dead_code))]
@@ -50,7 +49,7 @@ impl RecordPages {
         out.try_reserve_exact(40 + self.pages.len() * 36 + self.lengths.len() * 15)
             .map_err(|_| Error::TooLarge)?;
         for n in [
-            if self.packed_lengths { 2 } else { 1 },
+            1u64,
             u64::from(self.count),
             u64::from(self.per_page),
             self.data_end,
@@ -79,15 +78,13 @@ impl RecordPages {
         limits: PlaneSetLimits,
     ) -> Result<Self, Error> {
         let mut r = ByteReader::new(raw);
-        let packed_lengths = match r.varint()? {
-            1 => false,
-            2 => true,
-            _ => return Err(Error::Unsupported("plane record page schema")),
-        };
+        if r.varint()? != 1 {
+            return Err(Error::Unsupported("plane record page schema"));
+        }
         let count = r.var_u32()?;
         let per_page = r.var_u32()?;
         let data_end = r.varint()?;
-        if !valid_count(per_page) || count == 0 {
+        if !valid_count(per_page) {
             return Err(Error::Corrupt("plane record page geometry"));
         }
         if count as usize > limits.max_records {
@@ -102,7 +99,11 @@ impl RecordPages {
         if n > r.remaining() / 18 {
             return Err(Error::Corrupt("plane page count exceeds root"));
         }
-        if data_end < primary_len || data_end >= index_offset {
+        if count == 0 {
+            if data_end != primary_len || data_end != index_offset {
+                return Err(Error::Corrupt("plane page data bounds"));
+            }
+        } else if data_end < primary_len || data_end >= index_offset {
             return Err(Error::Corrupt("plane page data bounds"));
         }
         let mut pages = Vec::new();
@@ -159,7 +160,6 @@ impl RecordPages {
             return Err(Error::Corrupt("plane page root trailing bytes"));
         }
         Ok(Self {
-            packed_lengths,
             count,
             per_page,
             data_end,
@@ -209,7 +209,7 @@ impl RecordPages {
             return Err(Error::Corrupt("plane page record identity"));
         }
         let first_len = r.varint()?;
-        let compact = if first_len == 0 && self.packed_lengths {
+        let compact = if first_len == 0 {
             let minimum = r.varint()?;
             let width = u32::from(r.u8()?);
             if minimum == 0 || width > 32 {
@@ -274,7 +274,16 @@ impl RecordPages {
         Self::check_page_records(per_page)?;
         let count = u32::try_from(dir.records.len()).map_err(|_| Error::TooLarge)?;
         if count == 0 {
-            return Err(Error::InvalidInput("paged record directory is empty"));
+            return Ok((
+                Self {
+                    count: 0,
+                    per_page,
+                    data_end,
+                    pages: Vec::new(),
+                    lengths: Vec::new(),
+                },
+                Vec::new(),
+            ));
         }
         let mut pages = Vec::new();
         let mut encoded = Vec::new();
@@ -283,12 +292,10 @@ impl RecordPages {
         pages.try_reserve_exact(n).map_err(|_| Error::TooLarge)?;
         payloads.try_reserve_exact(n).map_err(|_| Error::TooLarge)?;
         let mut offset = data_end;
-        let mut packed_lengths = false;
         for (i, records) in dir.records.chunks(per_page as usize).enumerate() {
             let first = i * per_page as usize;
-            let (packed, compact) =
+            let (packed, _) =
                 pack_lengths(first as u64, records.iter().map(|record| record.len), true)?;
-            packed_lengths |= compact;
             if packed.len() > MAX_PAGE_BYTES {
                 return Err(Error::TooLarge);
             }
@@ -327,7 +334,6 @@ impl RecordPages {
         }
         crate::util_sort::sort_slice_by(&mut lengths, |a, b| a.0 < b.0);
         let mut value = Self {
-            packed_lengths,
             count,
             per_page,
             data_end,
@@ -409,7 +415,7 @@ pub(super) fn page_digest(
 mod tests {
     use super::*;
 
-    fn lookup(raw: &[u8], packed_lengths: bool) -> Result<Vec<Record>, Error> {
+    fn lookup(raw: &[u8]) -> Result<Vec<Record>, Error> {
         let packed = crate::metadata_pack::pack(raw)?;
         let mut page = Page {
             data_offset: 100,
@@ -420,7 +426,6 @@ mod tests {
         };
         page.digest = page_digest(0, 2, &page, &packed)?;
         let root = RecordPages {
-            packed_lengths,
             count: 2,
             per_page: 16,
             data_end: 125,
@@ -434,14 +439,13 @@ mod tests {
 
     #[test]
     fn packed_lengths_validate_admitted_width_padding_and_coverage() {
-        let result = lookup(&[0, 2, 0, 7, 1, 2], true).unwrap();
+        let result = lookup(&[0, 2, 0, 7, 1, 2]).unwrap();
         assert_eq!((result[0].offset, result[0].len), (100, 7));
         assert_eq!((result[1].offset, result[1].len), (112, 8));
-        assert!(lookup(&[0, 2, 0, 7, 1, 2], false).is_err());
-        assert!(lookup(&[0, 2, 0, 0, 1, 2], true).is_err());
-        assert!(lookup(&[0, 2, 0, 7, 33], true).is_err());
-        assert!(lookup(&[0, 2, 0, 7, 1, 0x82], true).is_err());
-        assert!(lookup(&[0, 2, 0, 7, 1], true).is_err());
-        assert!(lookup(&[0, 2, 0, 7, 1, 0, 0], true).is_err());
+        assert!(lookup(&[0, 2, 0, 0, 1, 2]).is_err());
+        assert!(lookup(&[0, 2, 0, 7, 33]).is_err());
+        assert!(lookup(&[0, 2, 0, 7, 1, 0x82]).is_err());
+        assert!(lookup(&[0, 2, 0, 7, 1]).is_err());
+        assert!(lookup(&[0, 2, 0, 7, 1, 0, 0]).is_err());
     }
 }

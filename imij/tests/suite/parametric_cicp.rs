@@ -918,6 +918,7 @@ fn header_resource_hint_roundtrip_admission_and_anti_deception() {
     smdt_payload.push(2); // format = Cbor
     smdt_payload.push(4); // schema len = 4
     smdt_payload.extend_from_slice(b"test");
+    smdt_payload.push(0); // instance_key_len = 0 (None)
     smdt_payload.push(0); // metadata_pack mode 0 (raw)
     smdt_payload.push(5); // metadata_pack decoded_len = 5
     smdt_payload.extend_from_slice(&[0x81, 0x81, 0x81, 0x81, 0x00]);

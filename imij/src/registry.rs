@@ -105,7 +105,6 @@ record_ids! {
     UNIT_EXACT_SIDE = 76, "unit side records", "exact side record", "ignorable", "none";
     UNIT_STRIPE_SIDE = 78, "unit side records", "lossless stripe side record", "ignorable", "none";
     DIRECTORY_PRIMARY = 91, "plane directory", "primary image", "critical", "none";
-    DIRECTORY_TILES = 93, "plane directory", "tile data", "critical", "none";
     DIRECTORY_PLANES = 95, "plane directory", "plane descriptions", "critical", "none";
     DIRECTORY_ATTACHMENTS = 97, "plane directory", "attachments", "critical", "none";
     DIRECTORY_RECORD_PAGES = 99, "plane directory", "paged record authority", "critical", "none";

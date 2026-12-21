@@ -106,14 +106,11 @@ impl<R: ReadAt> PlaneSetReader<R> {
         self.dir.pages.is_some()
     }
     pub(super) fn record_by_id(&mut self, id: u32) -> Result<Record, Error> {
-        let Some(root) = &self.dir.pages else {
-            return self
-                .dir
-                .records
-                .get(id as usize)
-                .copied()
-                .ok_or(Error::Corrupt("plane record ID"));
-        };
+        let root = self
+            .dir
+            .pages
+            .as_ref()
+            .ok_or(Error::Corrupt("plane record pages missing"))?;
         if id >= root.count {
             return Err(Error::Corrupt("plane record ID"));
         }
@@ -225,11 +222,7 @@ impl<R: ReadAt> PlaneSetReader<R> {
     pub(super) fn payload_len(&self, id: u32, record: Record) -> Result<u64, Error> {
         record
             .len
-            .checked_sub(if self.dir.pages.is_some() {
-                crate::varint_len(id as u64) as u64
-            } else {
-                0
-            })
+            .checked_sub(crate::varint_len(id as u64) as u64)
             .ok_or(Error::Corrupt("bound plane record length"))
     }
 
@@ -365,11 +358,9 @@ impl<R: ReadAt> PlaneSetReader<R> {
 
     #[cfg(test)]
     pub(crate) fn read_raw_record_for_test(&mut self, record_id: u32) -> Result<Vec<u8>, Error> {
-        let rec = *self
-            .dir
-            .records
-            .get(record_id as usize)
-            .ok_or(Error::InvalidInput("plane record id out of range"))?;
+        let rec = self
+            .record_by_id(record_id)
+            .map_err(|_| Error::InvalidInput("plane record id out of range"))?;
         self.record(record_id, rec, self.limits.max_record_bytes)
             .map(|d| d.to_vec())
     }
@@ -528,9 +519,8 @@ impl<R: ReadAt> PlaneSetReader<R> {
         let (x0, x1, y0, y1) = (area.x0, area.x1, area.y0, area.y1);
         let nx = area.columns;
         self.page_read_bytes = 0;
-        let paged = self.dir.pages.is_some();
         let mut planned = Vec::new();
-        if paged {
+        {
             let count = u64::from(x1 - x0 + 1) * u64::from(y1 - y0 + 1);
             let bytes = count
                 .checked_mul(core::mem::size_of::<Record>() as u64)
@@ -557,9 +547,7 @@ impl<R: ReadAt> PlaneSetReader<R> {
                 if self.payload_len(id, rec)? > self.limits.max_record_bytes {
                     return Err(Error::TooLarge);
                 }
-                if paged {
-                    planned.push(rec)
-                }
+                planned.push(rec);
                 compressed = compressed
                     .checked_add(wire::chunk_len(rec.len)?)
                     .ok_or(Error::TooLarge)?;
@@ -602,47 +590,40 @@ impl<R: ReadAt> PlaneSetReader<R> {
                     .checked_add(u32::try_from(ri).map_err(|_| Error::TooLarge)?)
                     .ok_or(Error::TooLarge)?;
                 let ordinal = (ty - y0) as usize * (x1 - x0 + 1) as usize + (tx - x0) as usize;
-                let owned;
-                let data = if paged {
-                    let rec = planned[ordinal];
-                    let len = wire::chunk_len(rec.len)?;
-                    if ordinal == batch_end {
-                        batch_at = rec.offset;
-                        batch_end = ordinal + 1;
-                        let mut total = len;
-                        for next in &planned[batch_end..] {
-                            if next.offset != batch_at.checked_add(total).ok_or(Error::TooLarge)? {
-                                break;
-                            }
-                            let extended = total
-                                .checked_add(wire::chunk_len(next.len)?)
-                                .ok_or(Error::TooLarge)?;
-                            if extended > self.limits.max_record_bytes {
-                                break;
-                            }
-                            total = extended;
-                            batch_end += 1;
+                let rec = planned[ordinal];
+                let len = wire::chunk_len(rec.len)?;
+                if ordinal == batch_end {
+                    batch_at = rec.offset;
+                    batch_end = ordinal + 1;
+                    let mut total = len;
+                    for next in &planned[batch_end..] {
+                        if next.offset != batch_at.checked_add(total).ok_or(Error::TooLarge)? {
+                            break;
                         }
-                        let total = usize::try_from(total).map_err(|_| Error::TooLarge)?;
-                        batch
-                            .try_reserve_exact(total.saturating_sub(batch.len()))
-                            .map_err(|_| Error::TooLarge)?;
-                        batch.resize(total, 0);
-                        self.read_at(batch_at, &mut batch)?;
+                        let extended = total
+                            .checked_add(wire::chunk_len(next.len)?)
+                            .ok_or(Error::TooLarge)?;
+                        if extended > self.limits.max_record_bytes {
+                            break;
+                        }
+                        total = extended;
+                        batch_end += 1;
                     }
-                    let at = usize::try_from(rec.offset - batch_at).map_err(|_| Error::TooLarge)?;
-                    let end = at
-                        .checked_add(usize::try_from(len).map_err(|_| Error::TooLarge)?)
-                        .ok_or(Error::TooLarge)?;
-                    let framed = batch
-                        .get(at..end)
-                        .ok_or(Error::Corrupt("plane record span"))?;
-                    record_payload(record_id, framed, true)?
-                } else {
-                    let rec = self.dir.records[record_id as usize];
-                    owned = self.record(record_id, rec, self.limits.max_record_bytes)?;
-                    &owned
-                };
+                    let total = usize::try_from(total).map_err(|_| Error::TooLarge)?;
+                    batch
+                        .try_reserve_exact(total.saturating_sub(batch.len()))
+                        .map_err(|_| Error::TooLarge)?;
+                    batch.resize(total, 0);
+                    self.read_at(batch_at, &mut batch)?;
+                }
+                let at = usize::try_from(rec.offset - batch_at).map_err(|_| Error::TooLarge)?;
+                let end = at
+                    .checked_add(usize::try_from(len).map_err(|_| Error::TooLarge)?)
+                    .ok_or(Error::TooLarge)?;
+                let framed = batch
+                    .get(at..end)
+                    .ok_or(Error::Corrupt("plane record span"))?;
+                let data = record_payload(record_id, framed)?;
                 let (x, y) = (tx * tw, ty * th);
                 let (w, h) = (tw.min(width - x), th.min(height - y));
                 let n = sample_bytes(w, h, sample)?
@@ -829,12 +810,11 @@ impl<R: ReadAt> PlaneSetReader<R> {
             .attachments
             .get(id.0 as usize)
             .ok_or(Error::InvalidInput("attachment ID"))?;
-        if let Some(root) = &self.dir.pages {
-            root.attachment_len(a.record)
-                .ok_or(Error::Corrupt("plane attachment length declaration"))
-        } else {
-            Ok(self.dir.records[a.record as usize].len)
-        }
+        self.dir
+            .pages
+            .as_ref()
+            .and_then(|root| root.attachment_len(a.record))
+            .ok_or(Error::Corrupt("plane attachment length declaration"))
     }
     /// Copies only a requested byte range of an opaque attachment. No whole
     /// clip allocation or parsing occurs; work bounds apply to this range.
@@ -904,11 +884,7 @@ impl<R: ReadAt> PlaneSetReader<R> {
     }
     fn record_start(&mut self, id: u32, rec: Record) -> Result<u64, Error> {
         let mut expected = [0u8; 19];
-        expected[..4].copy_from_slice(if self.dir.pages.is_some() {
-            &record_pages::RECORD_TAG
-        } else {
-            &wire::DATA
-        });
+        expected[..4].copy_from_slice(&record_pages::RECORD_TAG);
         let mut n = rec.len.checked_add(1).ok_or(Error::TooLarge)?;
         let mut len = 4;
         loop {
@@ -919,15 +895,13 @@ impl<R: ReadAt> PlaneSetReader<R> {
                 break;
             }
         }
-        if self.dir.pages.is_some() {
-            let mut id = id;
-            loop {
-                expected[len] = (id & 127) as u8 | if id >= 128 { 128 } else { 0 };
-                len += 1;
-                id >>= 7;
-                if id == 0 {
-                    break;
-                }
+        let mut id = id;
+        loop {
+            expected[len] = (id & 127) as u8 | if id >= 128 { 128 } else { 0 };
+            len += 1;
+            id >>= 7;
+            if id == 0 {
+                break;
             }
         }
         let mut got = [0u8; 19];
@@ -945,24 +919,14 @@ impl<R: ReadAt> PlaneSetReader<R> {
         let total = wire::chunk_len(rec.len)?;
         let mut bytes = buffer(usize::try_from(total).map_err(|_| Error::TooLarge)?)?;
         self.read_at(rec.offset, &mut bytes)?;
-        let body = record_payload(id, &bytes, self.dir.pages.is_some())?;
+        let body = record_payload(id, &bytes)?;
         let start = body.as_ptr() as usize - bytes.as_ptr() as usize;
         Ok(RecordData { bytes, start })
     }
 }
 
-fn record_payload(id: u32, bytes: &[u8], paged: bool) -> Result<&[u8], Error> {
-    let body = wire::payload(
-        bytes,
-        if paged {
-            &record_pages::RECORD_TAG
-        } else {
-            &wire::DATA
-        },
-    )?;
-    if !paged {
-        return Ok(body);
-    }
+fn record_payload(id: u32, bytes: &[u8]) -> Result<&[u8], Error> {
+    let body = wire::payload(bytes, &record_pages::RECORD_TAG)?;
     let mut input = crate::ByteReader::new(body);
     if input.varint()? != u64::from(id) {
         return Err(Error::Corrupt("plane bound record identity"));
@@ -1476,7 +1440,7 @@ pub(crate) fn validate_all_tiles(
     let mut first = None;
     for chunk in chunks {
         match &chunk.tag {
-            b"pDAT" | b"pREC" => {
+            b"pREC" => {
                 first.get_or_insert(chunk.start);
                 let rec =
                     reader.record_by_id(u32::try_from(record).map_err(|_| Error::TooLarge)?)?;
@@ -1485,9 +1449,7 @@ pub(crate) fn validate_all_tiles(
                         "plane record framing differs from directory",
                     ));
                 }
-                if reader.dir.pages.is_some() {
-                    reader.record_start(record as u32, rec)?;
-                }
+                reader.record_start(record as u32, rec)?;
                 record += 1;
             }
             b"pIPG" => {

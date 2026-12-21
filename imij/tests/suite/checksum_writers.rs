@@ -606,7 +606,7 @@ fn plane_set_science_attachment_is_covered() {
     let (_, primary_px) = decode(&primary(false)).unwrap();
     assert_eq!(decode(&f).unwrap().1, primary_px);
     // The builder appends the records' attachment as the last plane record.
-    let last = chunks(&f).into_iter().rfind(|c| &c.1 == b"pDAT").unwrap().2;
+    let last = chunks(&f).into_iter().rfind(|c| &c.1 == b"pREC").unwrap().2;
     let mut bad = f.clone();
     bad[last.start + last.len() / 2] ^= 1;
     assert_eq!(decode(&bad).err(), Some(Into::into(MISMATCH)));
@@ -687,16 +687,22 @@ fn plane_sets_keep_the_index_next_to_the_locator() {
         .primary_len() as usize;
     assert!(end <= primary_len, "table inside the primary");
     let cs = chunks(&f);
-    let records: Vec<_> = cs.iter().filter(|c| &c.1 == b"pDAT").collect();
+    let records: Vec<_> = cs.iter().filter(|c| &c.1 == b"pREC").collect();
     assert_eq!(records[0].0, primary_len, "records from the primary's end");
     for w in records.windows(2) {
         assert_eq!(w[1].0, w[0].2.end, "contiguous records");
     }
+    let pages: Vec<_> = cs.iter().filter(|c| &c.1 == b"pIPG").collect();
+    assert!(!pages.is_empty(), "paged record directory");
     assert_eq!(
+        pages[0].0,
         records.last().unwrap().2.end,
-        offset,
-        "records up to the index"
+        "pages follow records"
     );
+    for w in pages.windows(2) {
+        assert_eq!(w[1].0, w[0].2.end, "contiguous pages");
+    }
+    assert_eq!(pages.last().unwrap().2.end, offset, "pages up to the index");
 }
 
 #[test]
@@ -737,7 +743,7 @@ fn plane_sets_put_the_table_in_the_primary_and_verify_reads() {
         (f.len(), None),
         "rebuilt plane file (at {at})"
     );
-    assert!(at < cs.iter().find(|c| &c.1 == b"pDAT").unwrap().0);
+    assert!(at < cs.iter().find(|c| &c.1 == b"pREC").unwrap().0);
     // The default verifies every piece a read overlaps; the partial-piece
     // policy is an explicit opt-in.
     let full = PlaneSetLimits::default();
@@ -757,7 +763,7 @@ fn plane_sets_put_the_table_in_the_primary_and_verify_reads() {
     // A changed tile byte: whole-file decoders fail, and so does the
     // indexed reader by default; the partial-piece policy checks only the
     // pieces wholly inside what it fetches.
-    let records: Vec<_> = cs.iter().filter(|c| &c.1 == b"pDAT").collect();
+    let records: Vec<_> = cs.iter().filter(|c| &c.1 == b"pREC").collect();
     let mut bad = f.clone();
     bad[records[0].2.start + 1] ^= 0x10;
     assert_eq!(decode(&bad).err(), Some(Into::into(MISMATCH)));

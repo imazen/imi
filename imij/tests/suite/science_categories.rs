@@ -137,12 +137,12 @@ fn colors_use_sixteen_bits_only_when_needed() {
     r.categories
         .push(vec![cat(0, Some([0, 0, 128, 128]), None, None)]);
     let narrow = with_records(&info, &r).chunks()[0].data.clone();
-    // version, flags 0, one channel, one entry, value 0, entry flags, RGBA.
-    assert_eq!(narrow, [1, 0, 1, 1, 0, 1, 0, 0, 128, 128]);
+    // version 1, 1 channel, pack(raw, 9): flags 0, mode 1 (sparse signed), 1 entry, value 0, entry flags 1, RGBA.
+    assert_eq!(narrow, [1, 1, 0, 9, 0, 1, 1, 0, 1, 0, 0, 128, 128]);
     // A TIFF ColorMap component that is not a multiple of 257.
     r.categories[0][0].color = Some([0, 1, 32896, 65535]);
     let wide = with_records(&info, &r);
-    assert_eq!(wide.chunks()[0].data[1], 1);
+    assert_eq!(wide.chunks()[0].data[4], 1);
     assert_eq!(wide.chunks()[0].data.len(), narrow.len() + 4);
     assert_eq!(ScienceRecords::from_metadata(&info, &wide).unwrap(), r);
 }
@@ -157,14 +157,14 @@ fn ngff_image_label_example_bytes() {
         cat(1, Some([0, 128, 0, 128]), Some("cell"), None),
     ]);
     let meta = with_records(&info, &r);
-    let mut want = vec![1u8, 0, 1, 2];
+    let mut want = vec![1u8, 1, 0, 40, 0, 1, 2];
     want.extend_from_slice(&[0, 3, 0, 0, 128, 128, 19]);
     want.extend_from_slice(b"intercellular space");
     want.extend_from_slice(&[2, 3, 0, 128, 0, 128, 4]);
     want.extend_from_slice(b"cell");
     assert_eq!(meta.chunks()[0].tag, *b"cATG");
     assert_eq!(meta.chunks()[0].data, want);
-    assert_eq!(want.len(), 41);
+    assert_eq!(want.len(), 44);
     assert_eq!(ScienceRecords::from_metadata(&info, &meta).unwrap(), r);
 }
 
@@ -281,19 +281,20 @@ fn malformed_categories_are_corrupt_but_pixels_decode() {
             data: d.to_vec(),
         }])
     };
-    assert!(one(&[3, 9, 9]).unwrap().is_empty()); // unknown version: skipped
-    assert!(one(&[1, 0, 1, 1, 0, 0]).unwrap().categories.len() == 1);
+    assert!(one(&[2, 1, 0, 0]).unwrap().is_empty()); // unknown version: skipped
+    // Valid cATG v1: [ver=1, ch_count=1, pack_mode=0, len=5, flags=0, ch_mode=1 (signed), count=1, val_zz=0, eflags=0]
+    assert!(one(&[1, 1, 0, 5, 0, 1, 1, 0, 0]).unwrap().categories.len() == 1);
     for bad in [
-        &[1, 2, 1, 1, 0, 0][..],            // reserved record flag
-        &[1, 0, 1, 1, 0, 8],                // reserved entry flag
-        &[1, 0, 0],                         // no channels
-        &[1, 0, 2, 1, 0, 0, 0],             // two channels on a Gray image
-        &[1, 0, 1, 0],                      // no categories at all
-        &[1, 0, 1, 2, 4, 0, 2, 0],          // values not increasing (2, 1)
-        &[1, 0, 1, 2, 2, 0, 2, 0],          // repeated value
-        &[1, 0, 1, 0xff, 0xff, 0x7f, 0, 0], // count beyond the payload
-        &[1, 0, 1, 1, 0, 2, 0],             // empty name
-        &[1, 0, 1, 1, 0, 0, 0],             // trailing byte
+        &[1, 1, 0, 5, 4, 1, 1, 0, 0][..],   // reserved record flag (bit 2)
+        &[1, 1, 0, 5, 0, 1, 1, 0, 8],       // reserved entry flag (bit 3)
+        &[1, 0, 0, 1, 0],                   // no channels
+        &[1, 2, 0, 6, 0, 1, 1, 0, 0, 0],    // two channels on a Gray image
+        &[1, 1, 0, 2, 0, 0],                // no categories at all
+        &[1, 1, 0, 7, 0, 1, 2, 4, 0, 2, 0], // values not increasing (2, 1)
+        &[1, 1, 0, 7, 0, 1, 2, 2, 0, 2, 0], // repeated value
+        &[1, 1, 0, 8, 0, 1, 0xff, 0xff, 0x7f, 0, 0, 0], // count beyond the payload
+        &[1, 1, 0, 6, 0, 1, 1, 0, 0, 0],    // trailing byte inside packed body
+        &[1, 1, 0, 5, 0, 1, 1, 0, 0, 0],    // trailing byte after packed body
     ] {
         assert!(matches!(one(bad), Err(Error::Corrupt(_))), "{bad:?}");
     }
@@ -344,7 +345,7 @@ fn writer_rejects_invalid_categories() {
             .find(|c| c.tag == *b"cATG")
             .unwrap()
             .data[0],
-        2
+        1
     );
     assert_eq!(ScienceRecords::from_metadata(&info, &meta).unwrap(), ok);
     let mut large = land_cover();

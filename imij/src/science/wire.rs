@@ -11,8 +11,6 @@ const MAX_SCHEMA: usize = 64;
 const MAX_AXES: usize = 32;
 const MAX_LEVELS: usize = 64;
 const MAX_NODATA: usize = 16;
-const MAX_CATEGORIES: usize = 65_536;
-const MAX_DESCRIPTION: usize = 1024;
 
 // Calibration entry flags.
 const C_LINEAR: u64 = 1;
@@ -26,7 +24,7 @@ const C_MASK: u64 = 1 << 7;
 const C_INTEGER_NODATA: u64 = 1 << 8;
 const C_INTEGER_VALID_RANGE: u64 = 1 << 9;
 const C_FLOAT_BITS_NODATA: u64 = 1 << 10;
-const C_V3_KNOWN: u64 = 0x7FF;
+const C_KNOWN: u64 = 0x7FF;
 // Axes record flags.
 const A_AREA: u64 = 1;
 const A_AFFINE: u64 = 1 << 1;
@@ -34,11 +32,11 @@ const A_METHOD: u64 = 1 << 2;
 // Categories record flags, then entry flags.
 const G_COLOR16: u64 = 1;
 const G_RAW_BYTES: u64 = 1 << 1;
-const G_V2_KNOWN: u64 = 0x03;
+const G_KNOWN: u64 = 0x03;
 const E_COLOR: u64 = 1;
 const E_NAME: u64 = 1 << 1;
 const E_DESCRIPTION: u64 = 1 << 2;
-const E_V2_KNOWN: u64 = 0x07;
+const E_KNOWN: u64 = 0x07;
 
 /// Raw record payloads collected for one target, before decoding.
 #[derive(Default)]
@@ -177,21 +175,7 @@ pub(super) fn encode_calibration(
     if cal.is_empty() || cal.len() > 255 {
         return Err(Error::InvalidInput("calibration channel count"));
     }
-    let needs_v3 = cal.len() > 4
-        || cal.iter().any(|c| {
-            c.integer_valid_range.is_some()
-                || c.float_bits_nodata.is_some()
-                || c.unit.as_deref().is_some_and(|s| s.len() > MAX_TEXT)
-                || c.quantity.as_deref().is_some_and(|s| s.len() > MAX_TEXT)
-        });
-    let version = if needs_v3 {
-        3
-    } else if cal.iter().any(|c| c.integer_nodata.is_some()) {
-        2
-    } else {
-        VERSION
-    };
-    let mut b = alloc::vec![version, cal.len() as u8];
+    let mut b = alloc::vec![VERSION, cal.len() as u8];
     for c in cal {
         let linear = c.slope != 1.0 || c.offset != 0.0 || c.offset.is_sign_negative();
         let flags = bit(linear, C_LINEAR)
@@ -366,30 +350,19 @@ fn decode_calibration(
     limits: crate::MetadataLimits,
 ) -> Result<Option<Vec<ChannelCalibration>>, Error> {
     let mut r = ByteReader::new(p);
-    let version = r.u8()?;
-    if !matches!(version, VERSION | 2 | 3) {
+    if r.u8()? != VERSION {
         return Ok(None);
     }
     let n = r.u8()? as usize;
-    let max_n = if version == 3 { 255 } else { 4 };
-    if !(1..=max_n).contains(&n) {
+    if !(1..=255).contains(&n) {
         return Err(Error::Corrupt("calibration channel count"));
     }
-    let max_str = if version == 3 {
-        usize::try_from(limits.max_string_bytes()).unwrap_or(usize::MAX)
-    } else {
-        MAX_TEXT
-    };
-    let policy_str = version == 3;
+    let max_str = usize::try_from(limits.max_string_bytes()).unwrap_or(usize::MAX);
     let mut out = Vec::with_capacity(n);
     for ch in 0..n {
         let flags = r.varint()?;
-        if version == 3 {
-            if flags & !C_V3_KNOWN != 0 {
-                return Err(Error::Unsupported("calibration v3 flags"));
-            }
-        } else if flags >> (if version == 2 { 9 } else { 8 }) != 0 {
-            return Err(Error::Corrupt("calibration reserved flags"));
+        if flags & !C_KNOWN != 0 {
+            return Err(Error::Corrupt("calibration flags"));
         }
         let has_int_range = flags & C_INTEGER_VALID_RANGE != 0;
         let has_float_bits = flags & C_FLOAT_BITS_NODATA != 0;
@@ -405,10 +378,10 @@ fn decode_calibration(
             c.offset = read_f64(&mut r)?;
         }
         if flags & C_UNIT != 0 {
-            c.unit = Some(read_str(&mut r, max_str, policy_str)?);
+            c.unit = Some(read_str(&mut r, max_str, true)?);
         }
         if flags & C_QUANTITY != 0 {
-            c.quantity = Some(read_str(&mut r, max_str, policy_str)?);
+            c.quantity = Some(read_str(&mut r, max_str, true)?);
         }
         c.quantity_is_standard_name = flags & C_STANDARD_NAME != 0;
         if flags & C_VALID_MIN != 0 {
@@ -597,44 +570,8 @@ fn decode_axes(p: &[u8], _limits: crate::MetadataLimits) -> Result<Option<Axes>,
     Ok(Some(a))
 }
 
-fn can_encode_catg_v1(channels: &[Vec<Category>]) -> bool {
-    if channels.len() > 4 {
-        return false;
-    }
-    let mut approx_bytes = 3usize;
-    for list in channels {
-        if list.len() > MAX_CATEGORIES {
-            return false;
-        }
-        for c in list {
-            if c.unsigned_value.is_some() || c.raw_name.is_some() {
-                return false;
-            }
-            if c.name.as_deref().is_some_and(|s| !text(s)) {
-                return false;
-            }
-            if c.description
-                .as_deref()
-                .is_some_and(|s| s.is_empty() || s.len() > MAX_DESCRIPTION || s.contains('\0'))
-            {
-                return false;
-            }
-            approx_bytes = approx_bytes
-                .saturating_add(4)
-                .saturating_add(c.name.as_ref().map_or(0, String::len))
-                .saturating_add(c.description.as_ref().map_or(0, String::len));
-            if approx_bytes > 512 {
-                return false;
-            }
-        }
-    }
-    true
-}
-
-/// `cATG`: emits compact v1 for small v1-compatible tables (`<= 512 B`), and
-/// packed `cATG` v2 (`metadata_pack` Mode 0/1/2, `1..=255` planes, Dense/Sparse,
-/// signed/unsigned keys, arbitrary strings including `""` and `'\0'`, and raw
-/// byte labels) otherwise.
+/// `cATG` v1: packed (`metadata_pack` Mode 0/2), `1..=255` channels,
+/// Dense/Sparse modes, signed/unsigned keys, arbitrary strings, and raw byte labels.
 pub(super) fn encode_categories(channels: &[Vec<Category>]) -> Result<Vec<u8>, Error> {
     if channels.is_empty() || channels.len() > 255 {
         return Err(Error::InvalidInput("categories channel count"));
@@ -645,34 +582,6 @@ pub(super) fn encode_categories(channels: &[Vec<Category>]) -> Result<Vec<u8>, E
         .filter_map(|c| c.color)
         .flatten()
         .any(|v| v % 257 != 0);
-    if can_encode_catg_v1(channels) {
-        let mut b = alloc::vec![VERSION];
-        put_varint(&mut b, bit(wide, G_COLOR16));
-        b.push(channels.len() as u8);
-        for list in channels {
-            put_varint(&mut b, list.len() as u64);
-            for c in list {
-                put_varint(&mut b, ((c.value << 1) ^ (c.value >> 63)) as u64);
-                let flags = bit(c.color.is_some(), E_COLOR)
-                    | bit(c.name.is_some(), E_NAME)
-                    | bit(c.description.is_some(), E_DESCRIPTION);
-                put_varint(&mut b, flags);
-                for v in c.color.into_iter().flatten() {
-                    if wide {
-                        b.extend_from_slice(&v.to_le_bytes());
-                    } else {
-                        b.push((v / 257) as u8);
-                    }
-                }
-                for s in [&c.name, &c.description].into_iter().flatten() {
-                    put_str(&mut b, s);
-                }
-            }
-        }
-        return Ok(b);
-    }
-
-    // cATG v2
     let raw_bytes = channels.iter().flatten().any(|c| c.raw_name.is_some());
     let mut body = Vec::new();
     put_varint(
@@ -785,7 +694,7 @@ pub(super) fn encode_categories(channels: &[Vec<Category>]) -> Result<Vec<u8>, E
     let mut out = Vec::new();
     out.try_reserve_exact(2 + packed.len())
         .map_err(|_| Error::TooLarge)?;
-    out.push(2);
+    out.push(VERSION);
     out.push(channels.len() as u8);
     out.extend_from_slice(&packed);
     Ok(out)
@@ -797,204 +706,144 @@ fn decode_categories(
     total_expanded: &mut u64,
 ) -> Result<Option<Vec<Vec<Category>>>, Error> {
     let mut r = ByteReader::new(p);
-    let version = r.u8()?;
-    match version {
-        VERSION => {
-            let flags = r.varint()?;
-            if flags >> 1 != 0 {
-                return Err(Error::Corrupt("categories reserved flags"));
-            }
-            let wide = flags & G_COLOR16 != 0;
-            let n = r.u8()? as usize;
-            if !(1..=4).contains(&n) {
-                return Err(Error::Corrupt("categories channel count"));
-            }
-            let mut out = Vec::with_capacity(n);
-            for _ in 0..n {
-                let k = r.var_usize()?;
-                // Each entry takes at least two bytes: bound before allocating.
-                if k > MAX_CATEGORIES || k > r.remaining() / 2 {
+    if r.u8()? != VERSION {
+        return Ok(None);
+    }
+    let count = r.u8()? as usize;
+    if !(1..=255).contains(&count) {
+        return Err(Error::Corrupt("categories channel count"));
+    }
+    let packed = &p[r.pos..];
+    let unpacked = crate::metadata_pack::unpacked_len(packed)?;
+    *total_expanded = total_expanded
+        .checked_add(unpacked as u64)
+        .ok_or(Error::TooLarge)?;
+    if *total_expanded > limits.max_metadata_bytes() {
+        return Err(Error::TooLarge);
+    }
+    let raw = crate::metadata_pack::unpack_with_limits(packed, limits)?;
+    let max_str = usize::try_from(limits.max_string_bytes()).unwrap_or(usize::MAX);
+    let mut br = ByteReader::new(&raw);
+    let flags = br.varint()?;
+    if flags & !G_KNOWN != 0 {
+        return Err(Error::Corrupt("categories flags"));
+    }
+    let wide = flags & G_COLOR16 != 0;
+    let raw_bytes = flags & G_RAW_BYTES != 0;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        let ch_mode = br.u8()?;
+        match ch_mode {
+            0 => out.push(Vec::new()),
+            1 | 2 => {
+                let unsigned = ch_mode == 2;
+                let k = br.var_usize()?;
+                if k == 0 || k > br.remaining() / 2 {
                     return Err(Error::Corrupt("category count"));
                 }
-                let mut list = Vec::with_capacity(k);
+                let mut list = Vec::new();
+                list.try_reserve_exact(k).map_err(|_| Error::TooLarge)?;
                 for _ in 0..k {
-                    let z = r.varint()?;
-                    let mut c = Category::new(((z >> 1) as i64) ^ -((z & 1) as i64));
-                    let e = r.varint()?;
-                    if e >> 3 != 0 {
-                        return Err(Error::Corrupt("category reserved flags"));
+                    let mut c = if unsigned {
+                        Category::new_unsigned(br.varint()?)
+                    } else {
+                        let z = br.varint()?;
+                        Category::new(((z >> 1) as i64) ^ -((z & 1) as i64))
+                    };
+                    let ef = br.varint()?;
+                    if ef & !E_KNOWN != 0 {
+                        return Err(Error::Corrupt("category entry flags"));
                     }
-                    if e & E_COLOR != 0 {
+                    if ef & E_COLOR != 0 {
                         let mut rgba = [0u16; 4];
                         for v in &mut rgba {
                             *v = if wide {
-                                r.u16()?
+                                br.u16()?
                             } else {
-                                u16::from(r.u8()?) * 257
+                                u16::from(br.u8()?) * 257
                             };
                         }
                         c.color = Some(rgba);
                     }
-                    if e & E_NAME != 0 {
-                        let s = read_str(&mut r, MAX_TEXT, false)?;
-                        if !text(&s) {
-                            return Err(Error::Corrupt("category order, name or description"));
+                    if ef & E_NAME != 0 {
+                        let len = br.var_usize()?;
+                        if len > max_str {
+                            return Err(Error::TooLarge);
                         }
-                        c.name = Some(s);
+                        let slice = br.bytes(len)?;
+                        if raw_bytes {
+                            let mut v = Vec::new();
+                            v.try_reserve_exact(len).map_err(|_| Error::TooLarge)?;
+                            v.extend_from_slice(slice);
+                            c.raw_name = Some(v);
+                        } else {
+                            let s = core::str::from_utf8(slice)
+                                .map_err(|_| Error::Corrupt("category name UTF-8"))?;
+                            c.name = Some(String::from(s));
+                        }
                     }
-                    if e & E_DESCRIPTION != 0 {
-                        let s = read_str(&mut r, MAX_DESCRIPTION, false)?;
-                        if s.is_empty() || s.contains('\0') {
-                            return Err(Error::Corrupt("category order, name or description"));
-                        }
-                        c.description = Some(s);
+                    if ef & E_DESCRIPTION != 0 {
+                        c.description = Some(read_str(&mut br, max_str, true)?);
                     }
                     list.push(c);
                 }
                 out.push(list);
             }
-            end(&r)?;
-            Ok(Some(out))
-        }
-        2 => {
-            let count = r.u8()? as usize;
-            if !(1..=255).contains(&count) {
-                return Err(Error::Corrupt("categories channel count"));
-            }
-            let packed = &p[r.pos..];
-            let unpacked = crate::metadata_pack::unpacked_len(packed)?;
-            *total_expanded = total_expanded
-                .checked_add(unpacked as u64)
-                .ok_or(Error::TooLarge)?;
-            if *total_expanded > limits.max_metadata_bytes() {
-                return Err(Error::TooLarge);
-            }
-            let raw = crate::metadata_pack::unpack_with_limits(packed, limits)?;
-            let max_str = usize::try_from(limits.max_string_bytes()).unwrap_or(usize::MAX);
-            let mut br = ByteReader::new(&raw);
-            let flags = br.varint()?;
-            if flags & !G_V2_KNOWN != 0 {
-                return Err(Error::Unsupported("categories v2 flags"));
-            }
-            let wide = flags & G_COLOR16 != 0;
-            let raw_bytes = flags & G_RAW_BYTES != 0;
-            let mut out = Vec::with_capacity(count);
-            for _ in 0..count {
-                let ch_mode = br.u8()?;
-                match ch_mode {
-                    0 => out.push(Vec::new()),
-                    1 | 2 => {
-                        let unsigned = ch_mode == 2;
-                        let k = br.var_usize()?;
-                        if k == 0 || k > br.remaining() / 2 {
-                            return Err(Error::Corrupt("category count"));
-                        }
-                        let mut list = Vec::new();
-                        list.try_reserve_exact(k).map_err(|_| Error::TooLarge)?;
-                        for _ in 0..k {
-                            let mut c = if unsigned {
-                                Category::new_unsigned(br.varint()?)
-                            } else {
-                                let z = br.varint()?;
-                                Category::new(((z >> 1) as i64) ^ -((z & 1) as i64))
-                            };
-                            let ef = br.varint()?;
-                            if ef & !E_V2_KNOWN != 0 {
-                                return Err(Error::Unsupported("category v2 entry flags"));
-                            }
-                            if ef & E_COLOR != 0 {
-                                let mut rgba = [0u16; 4];
-                                for v in &mut rgba {
-                                    *v = if wide {
-                                        br.u16()?
-                                    } else {
-                                        u16::from(br.u8()?) * 257
-                                    };
-                                }
-                                c.color = Some(rgba);
-                            }
-                            if ef & E_NAME != 0 {
-                                let len = br.var_usize()?;
-                                if len > max_str {
-                                    return Err(Error::TooLarge);
-                                }
-                                let slice = br.bytes(len)?;
-                                if raw_bytes {
-                                    let mut v = Vec::new();
-                                    v.try_reserve_exact(len).map_err(|_| Error::TooLarge)?;
-                                    v.extend_from_slice(slice);
-                                    c.raw_name = Some(v);
-                                } else {
-                                    let s = core::str::from_utf8(slice)
-                                        .map_err(|_| Error::Corrupt("category name UTF-8"))?;
-                                    c.name = Some(String::from(s));
-                                }
-                            }
-                            if ef & E_DESCRIPTION != 0 {
-                                c.description = Some(read_str(&mut br, max_str, true)?);
-                            }
-                            list.push(c);
-                        }
-                        out.push(list);
-                    }
-                    3 | 4 => {
-                        let unsigned = ch_mode == 3;
-                        let start_u = if unsigned { Some(br.varint()?) } else { None };
-                        let start_i = if !unsigned {
-                            let z = br.varint()?;
-                            Some(((z >> 1) as i64) ^ -((z & 1) as i64))
-                        } else {
-                            None
-                        };
-                        let k = br.var_usize()?;
-                        if k == 0 || k > br.remaining() {
-                            return Err(Error::Corrupt("category count"));
-                        }
-                        if let Some(s) = start_u {
-                            s.checked_add((k - 1) as u64)
-                                .ok_or(Error::Corrupt("category dense unsigned overflow"))?;
-                        }
-                        if let Some(s) = start_i {
-                            let end_val = i128::from(s) + (k - 1) as i128;
-                            if end_val > i128::from(i64::MAX) {
-                                return Err(Error::Corrupt("category dense signed overflow"));
-                            }
-                        }
-                        let mut list = Vec::new();
-                        list.try_reserve_exact(k).map_err(|_| Error::TooLarge)?;
-                        for i in 0..k {
-                            let mut c = if let Some(s) = start_u {
-                                Category::new_unsigned(s + i as u64)
-                            } else {
-                                Category::new((i128::from(start_i.unwrap()) + i as i128) as i64)
-                            };
-                            let len = br.var_usize()?;
-                            if len > max_str {
-                                return Err(Error::TooLarge);
-                            }
-                            let slice = br.bytes(len)?;
-                            if raw_bytes {
-                                let mut v = Vec::new();
-                                v.try_reserve_exact(len).map_err(|_| Error::TooLarge)?;
-                                v.extend_from_slice(slice);
-                                c.raw_name = Some(v);
-                            } else {
-                                let s = core::str::from_utf8(slice)
-                                    .map_err(|_| Error::Corrupt("category name UTF-8"))?;
-                                c.name = Some(String::from(s));
-                            }
-                            list.push(c);
-                        }
-                        out.push(list);
-                    }
-                    _ => return Err(Error::Unsupported("categories v2 channel mode")),
+            3 | 4 => {
+                let unsigned = ch_mode == 3;
+                let start_u = if unsigned { Some(br.varint()?) } else { None };
+                let start_i = if !unsigned {
+                    let z = br.varint()?;
+                    Some(((z >> 1) as i64) ^ -((z & 1) as i64))
+                } else {
+                    None
+                };
+                let k = br.var_usize()?;
+                if k == 0 || k > br.remaining() {
+                    return Err(Error::Corrupt("category count"));
                 }
+                if let Some(s) = start_u {
+                    s.checked_add((k - 1) as u64)
+                        .ok_or(Error::Corrupt("category dense unsigned overflow"))?;
+                }
+                if let Some(s) = start_i {
+                    let end_val = i128::from(s) + (k - 1) as i128;
+                    if end_val > i128::from(i64::MAX) {
+                        return Err(Error::Corrupt("category dense signed overflow"));
+                    }
+                }
+                let mut list = Vec::new();
+                list.try_reserve_exact(k).map_err(|_| Error::TooLarge)?;
+                for i in 0..k {
+                    let mut c = if let Some(s) = start_u {
+                        Category::new_unsigned(s + i as u64)
+                    } else {
+                        Category::new((i128::from(start_i.unwrap()) + i as i128) as i64)
+                    };
+                    let len = br.var_usize()?;
+                    if len > max_str {
+                        return Err(Error::TooLarge);
+                    }
+                    let slice = br.bytes(len)?;
+                    if raw_bytes {
+                        let mut v = Vec::new();
+                        v.try_reserve_exact(len).map_err(|_| Error::TooLarge)?;
+                        v.extend_from_slice(slice);
+                        c.raw_name = Some(v);
+                    } else {
+                        let s = core::str::from_utf8(slice)
+                            .map_err(|_| Error::Corrupt("category name UTF-8"))?;
+                        c.name = Some(String::from(s));
+                    }
+                    list.push(c);
+                }
+                out.push(list);
             }
-            end(&br)?;
-            Ok(Some(out))
+            _ => return Err(Error::Unsupported("categories channel mode")),
         }
-        _ => Ok(None),
     }
+    end(&br)?;
+    Ok(Some(out))
 }
 
 /// Borrowed `sMDT` identity, available before the packed metadata body.
@@ -1032,8 +881,7 @@ fn read_identity<'a>(r: &mut ByteReader<'a>) -> Result<&'a str, Error> {
 
 pub(crate) fn structured_head(p: &[u8]) -> Result<Option<(StructuredIdentity<'_>, &[u8])>, Error> {
     let mut r = ByteReader::new(p);
-    let version = r.u8()?;
-    if !matches!(version, VERSION | 2) {
+    if r.u8()? != VERSION {
         return Ok(None);
     }
     let format = match r.u8()? {
@@ -1043,10 +891,19 @@ pub(crate) fn structured_head(p: &[u8]) -> Result<Option<(StructuredIdentity<'_>
         _ => return Ok(None),
     };
     let schema = read_identity(&mut r)?;
-    let instance_key = if version == 2 {
-        Some(read_identity(&mut r)?)
-    } else {
+    let key_len = r.var_usize()?;
+    let instance_key = if key_len == 0 {
         None
+    } else {
+        if key_len > MAX_SCHEMA {
+            return Err(Error::Corrupt("structured metadata identity length"));
+        }
+        let value = core::str::from_utf8(r.bytes(key_len)?)
+            .map_err(|_| Error::Corrupt("structured metadata identity"))?;
+        if !valid_identity(value) {
+            return Err(Error::Corrupt("structured metadata identity"));
+        }
+        Some(value)
     };
     Ok(Some((
         StructuredIdentity {
@@ -1410,13 +1267,7 @@ pub(crate) fn check_strict_record(tag: [u8; 4], bytes: &[u8]) -> Result<usize, E
     if !super::is_science_tag(&tag) {
         return Ok(0);
     }
-    let valid_ver = match bytes.first().copied() {
-        Some(VERSION) => true,
-        Some(2) => matches!(tag, CALB | SMDT | CATG),
-        Some(3) => tag == CALB,
-        _ => false,
-    };
-    if !valid_ver {
+    if bytes.first().copied() != Some(VERSION) {
         return Err(Error::Unsupported("unknown science record version"));
     }
     if tag == SMDT {
@@ -1424,8 +1275,8 @@ pub(crate) fn check_strict_record(tag: [u8; 4], bytes: &[u8]) -> Result<usize, E
             .ok_or(Error::Unsupported("unknown structured metadata format"))?;
         return crate::metadata_pack::unpacked_len(body);
     }
-    if tag == CATG && bytes.first() == Some(&2) {
-        let count = *bytes.get(1).ok_or(Error::Corrupt("short cATG v2"))?;
+    if tag == CATG {
+        let count = *bytes.get(1).ok_or(Error::Corrupt("short cATG"))?;
         if count == 0 {
             return Err(Error::Corrupt("categories channel count"));
         }

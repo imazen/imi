@@ -345,7 +345,7 @@ mod tests {
     #[test]
     fn rejects_indexed_files_limits_duplicates_and_invalid_packing() {
         let baseline = image(&Metadata::default());
-        for tag in [b"pDAT", b"pIDX", b"sLOC"] {
+        for tag in [b"pREC", b"pIPG", b"pIDX", b"sLOC"] {
             let mut file = baseline.clone();
             container::put_chunk(&mut file, tag, &[]);
             assert!(matches!(

@@ -63,7 +63,7 @@ const ONCE: [[u8; 4]; 13] = [
 
 /// Plane records are consumed by the indexed API, never retained as metadata.
 pub(crate) fn is_plane_chunk(tag: &[u8; 4]) -> bool {
-    matches!(tag, b"pDAT" | b"pREC" | b"pIPG" | b"pIDX" | b"sLOC")
+    matches!(tag, b"pREC" | b"pIPG" | b"pIDX" | b"sLOC")
 }
 
 #[inline]
@@ -610,8 +610,8 @@ mod tests {
         );
         assert_eq!(
             ok(&[
-                c(b"pDAT", b"1"),
-                c(b"pDAT", b"2"),
+                c(b"pREC", b"1"),
+                c(b"pREC", b"2"),
                 c(b"pIDX", b"3"),
                 c(b"DATA", b"d")
             ]),

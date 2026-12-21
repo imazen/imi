@@ -453,7 +453,6 @@ mod tests {
             .insert("instrument".into(), Value::Unsigned(7));
         let mut defaults = Metadata::default();
         attributes.write_metadata(&mut defaults).unwrap();
-        defaults.chunks[0].tag = crate::item_metadata::LEGACY_TAG;
         encoder.set_metadata_defaults(&defaults.chunks).unwrap();
         assert_eq!(&encoder.defaults[1..5], &crate::item_metadata::TAG);
         assert_eq!(

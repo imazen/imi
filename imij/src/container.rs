@@ -88,7 +88,7 @@ use crate::parse::chunks::{
 // listed: the container carries them as ordinary ancillary chunks in
 // `Metadata::chunks`, and `science::ScienceRecords` reads and writes them.
 #[cfg_attr(not(any(feature = "encode", feature = "std")), allow(dead_code))]
-const KNOWN: [[u8; 4]; 21] = [
+const KNOWN: [[u8; 4]; 20] = [
     DATA,
     ICCP,
     EXIF,
@@ -104,7 +104,6 @@ const KNOWN: [[u8; 4]; 21] = [
     CSUM,
     SDEF,
     UIDX,
-    *b"pDAT",
     *b"pIPG",
     *b"pREC",
     *b"pIDX",
@@ -190,7 +189,7 @@ fn effective_resource_hint(meta: &crate::Metadata) -> Option<crate::ResourceHint
                 .flatten()
                 .and_then(|(_, b)| crate::metadata_pack::unpacked_len(b).ok())
                 .map_or(c.data.len() as u64, |n| n as u64),
-            b"cATG" if c.data.first() == Some(&2) => c
+            b"cATG" if c.data.first() == Some(&1) => c
                 .data
                 .get(2..)
                 .and_then(|b| crate::metadata_pack::unpacked_len(b).ok())
@@ -502,16 +501,7 @@ fn write_head_form(
                 "extra chunks need an unused ancillary tag (four letters, first lower case)",
             ));
         }
-        let tag = if crate::item_metadata::is_tag(&c.tag) {
-            if version >= 4 {
-                crate::item_metadata::TAG
-            } else {
-                crate::item_metadata::LEGACY_TAG
-            }
-        } else {
-            c.tag
-        };
-        put_chunk(out, &tag, &c.data);
+        put_chunk(out, &c.tag, &c.data);
     }
     Ok(())
 }
@@ -1178,7 +1168,6 @@ pub(crate) fn check_resource_hint_bytes(
             | b"pRVW"
             | b"aNIM"
             | b"fRAM"
-            | b"pDAT"
             | b"pIPG"
             | b"pREC"
             | b"pIDX"
@@ -1204,7 +1193,7 @@ pub(crate) fn check_resource_hint_bytes(
                 payload.len() as u64
             }
         }
-        b"cATG" if payload.first() == Some(&2) => {
+        b"cATG" if payload.first() == Some(&1) => {
             if let Some(body) = payload.get(2..)
                 && let Ok(unpacked) = crate::metadata_pack::unpacked_len(body)
             {

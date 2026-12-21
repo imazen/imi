@@ -304,11 +304,11 @@ fn malformed_records_are_corrupt_but_pixels_decode() {
         }])
     };
     // Unknown versions and structured formats are skipped.
-    assert!(one(b"cALB", &[4, 0xff]).unwrap().is_empty());
+    assert!(one(b"cALB", &[2, 0xff]).unwrap().is_empty());
     assert!(one(b"aXES", &[9]).unwrap().is_empty());
-    assert!(one(b"sMDT", &[1, 7, 1, b'a', 0, 0]).unwrap().is_empty());
+    assert!(one(b"sMDT", &[1, 7, 1, b'a', 0, 0, 0]).unwrap().is_empty());
     // Reserved flag bits, counts, kinds and bindings.
-    assert!(one(b"cALB", &[1, 1, 0x80, 0x02, 0]).is_err());
+    assert!(one(b"cALB", &[1, 1, 0x80, 0x10, 0]).is_err());
     assert!(one(b"cALB", &[1, 0]).is_err());
     assert!(one(b"cALB", &[1, 5]).is_err());
     assert!(one(b"cALB", &[1, 1, 0, 17]).is_err());
@@ -345,10 +345,10 @@ fn malformed_records_are_corrupt_but_pixels_decode() {
         parse(twice),
         Err(Error::Corrupt("structured metadata schema"))
     );
-    assert!(one(b"sMDT", &[1, 1, 1, b'j', 0, 1, 0xff]).is_err());
-    assert!(one(b"sMDT", &[1, 2, 1, b'c', 0, 1, 0xff]).is_ok());
-    assert!(one(b"sMDT", &[1, 0, 1, b'j', 9, 1, 0xff]).is_err());
-    assert!(one(b"sMDT", &[1, 0, 1, b' ', 0, 0]).is_err());
+    assert!(one(b"sMDT", &[1, 1, 1, b'j', 0, 0, 1, 0xff]).is_err());
+    assert!(one(b"sMDT", &[1, 2, 1, b'c', 0, 0, 1, 0xff]).is_ok());
+    assert!(one(b"sMDT", &[1, 0, 1, b'j', 0, 9, 1, 0xff]).is_err());
+    assert!(one(b"sMDT", &[1, 0, 1, b' ', 0, 0, 0]).is_err());
     // Non-finite or zero slope, NaN nodata, inverted range.
     let mut c = vec![1, 1, 1];
     c.extend_from_slice(&0f64.to_le_bytes());

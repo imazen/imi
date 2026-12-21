@@ -107,7 +107,6 @@ pub fn stripe_rows(file: &[u8]) -> usize {
     for _ in 0..3 {
         read_varint(&setup, &mut p);
     }
-    p += 1; // object integrity byte
     let _present = read_varint(&setup, &mut p);
     p += 1; // lanes byte
     read_varint(&setup, &mut p) as usize
@@ -118,12 +117,11 @@ pub fn stripe_rows(file: &[u8]) -> usize {
 pub fn recode(file: &[u8], mut f: impl FnMut(u8, &[u8]) -> (u8, Vec<u8>)) -> Vec<u8> {
     let (start, ps, pe) = data_chunk(file);
     let (mut setup, mut objs) = split(&file[ps..pe]);
-    let mut p = 0;
-    for _ in 0..3 {
-        read_varint(&setup, &mut p);
-    }
-    assert_eq!(setup[p], 1, "per-object integrity expected");
-    setup[p] = 0;
+    assert!(
+        setup.ends_with(&[4, 1, 1, 16, 0]),
+        "per-object Checks tail expected"
+    );
+    setup.truncate(setup.len() - 5);
     let mut buf = vec![0u8; 4 << 20];
     let mut dec = misa77::Decompressor::new();
     let mut minlz = imij::__fuzz::minlz::Decoder::new();

@@ -104,10 +104,10 @@ fn smart_page_browser_gigapixel_fixtures() {
         let (file, _) = writer.finish().unwrap();
         let mut reader = PlaneSetReader::open(SliceReader::new(&file), limits).unwrap();
         let root = reader.dir.pages.as_ref().unwrap();
-        assert_eq!(root.packed_lengths, smart);
         assert_eq!(root.per_page, per_page);
         assert_eq!(root.count, 16_384);
         sizes.push(file.len() as u64 - root.data_end);
+        let _ = smart;
         let mut crop = [0; 12];
         reader
             .decode_view_region(0, Rect::new(size - 2, size - 2, 2, 2), &mut crop, 6)
@@ -503,7 +503,9 @@ fn forward_16k_and_gigapixel_views_need_no_whole_raster_or_record_array() {
             .unwrap();
         assert_eq!(reader.source.reads.len(), 6);
         let pages = reader.dir.pages.as_ref().unwrap();
-        let raw_index = wire::encode(&reader.dir, limits, 4).unwrap().len();
+        let raw_index = wire::encode_with_pages(&reader.dir, limits, 4, pages)
+            .unwrap()
+            .len();
         let page_bytes: u64 = pages
             .pages
             .iter()
