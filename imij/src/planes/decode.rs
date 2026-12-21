@@ -1761,7 +1761,7 @@ mod tests {
             at,
             16,
             k,
-            Some(crate::HashAlgorithm::Xxh3_64.wire()),
+            crate::HashAlgorithm::Xxh3_64.wire(),
             covered_len + 16,
         )
         .unwrap();

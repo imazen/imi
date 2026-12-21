@@ -145,6 +145,7 @@ mod color_origin;
 mod container;
 pub mod decode_resources;
 mod decoder_memory;
+#[cfg(feature = "encode")]
 mod effort;
 #[cfg(feature = "encode")]
 mod encode;
@@ -160,6 +161,7 @@ pub use resource_hint::{MetadataLimits, ResourceHint, ResourceProfileTier, Secur
 mod frames;
 mod lossy;
 pub mod mapping;
+#[cfg(feature = "encode")]
 mod mathx;
 mod metadata;
 mod metadata_pack;

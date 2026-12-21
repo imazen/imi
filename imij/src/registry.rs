@@ -80,7 +80,6 @@ feature_ids! {
 
 record_ids! {
     HEADER_CHECKSUM = 2, "header", "file checksum announcement", "ignorable", "none";
-    HEADER_LOCATOR = 4, "header", "DATA locator", "ignorable", "none";
     HEADER_FLOAT_GUARANTEES = 6, "header", "V4 float sample guarantees", "ignorable", "none";
     HEADER_RESOURCE_HINT = 8, "header", "metadata resource hint", "ignorable", "none";
     HEADER_PARAMETRIC_CICP = 31, "header", "parametric CICP color extension", "critical", "parametric_cicp";
@@ -124,42 +123,6 @@ record_ids! {
     DIRECTORY_RECORD_PAGES = 99, "plane directory", "paged record authority", "critical", "none";
     DIRECTORY_IMAGES = 101, "plane directory", "native image views", "critical", "none";
     DIRECTORY_PLANE_PARAMETRIC_CICP = 103, "plane directory", "per-plane parametric CICP", "critical", "parametric_cicp";
-}
-
-/// The header version whose record ids the tables above translate.
-pub(crate) const LEGACY_HEADER_VERSION: u8 = 2;
-
-/// A unit main or side record id read under header `version`, as assigned here.
-pub(crate) const fn unit_id(version: u8, id: u64) -> u64 {
-    {
-        let _ = version;
-        id
-    }
-}
-
-/// A plane directory entry id read under header `version`, as assigned here.
-pub(crate) const fn directory_id(version: u8, id: u64) -> u64 {
-    {
-        let _ = version;
-        id
-    }
-}
-
-/// The wire id to emit when extending an image with a validated header
-/// version. The directory must use the retained primary image's numbering.
-pub(crate) const fn directory_wire_id(version: u8, id: u64) -> Option<u64> {
-    {
-        let _ = version;
-        Some(id)
-    }
-}
-
-/// A frame record id read under header `version`, as assigned here.
-pub(crate) const fn frame_id(version: u8, id: u64) -> u64 {
-    {
-        let _ = version;
-        id
-    }
 }
 
 /// The side record (even, ignorable) that may precede unit main record

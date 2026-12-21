@@ -292,7 +292,6 @@ pub fn add_scoped_checks<C: Fn() -> bool + Sync>(
         }
     }
     super::emit::extend_chunk(&mut output, b"uIDX", &converted.index, max_encoded_bytes)?;
-    output = crate::container::locate(output)?;
     if summed {
         output = crate::checksum::refinish(output)?;
     }

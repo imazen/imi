@@ -354,12 +354,11 @@ impl<S: Read + Write + Seek> Validator<'_, S> {
         let check_count = u64::from(own_check.is_some()) + u64::from(parent_check.is_some());
         let head = if inherited.is_none() || scan.native || scan.header.header.lossy_color.is_none()
         {
-            let head = crate::container::with_extension(
+            crate::container::with_extension(
                 scan.header_bytes.clone(),
                 crate::checksum::EXT_CHECKSUM,
                 None,
-            )?;
-            crate::container::with_extension(head, header::EXT_LOCATOR, None)?
+            )?
         } else {
             let mut head = Vec::new();
             crate::container::write_group_head_features(

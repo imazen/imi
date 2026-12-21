@@ -158,9 +158,6 @@ pub fn compress_metadata(file: &[u8], max_block_bytes: usize) -> Result<Vec<u8>,
         out.extend_from_slice(original);
         Ok(())
     })?;
-    // Chunk lengths before DATA changed: refresh the DATA locator (before
-    // the checksum, which covers it).
-    let out = container::locate(out)?;
     if checksum {
         return crate::checksum::refinish(out);
     }

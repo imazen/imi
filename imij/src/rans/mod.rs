@@ -352,6 +352,7 @@ impl Model {
 }
 
 /// Quantizes a count to `prec` significant bits (0 stays 0).
+#[cfg(feature = "encode")]
 pub(crate) fn quantize_weight(c: u64, prec: u32) -> u32 {
     if c == 0 {
         return 0;
@@ -483,11 +484,13 @@ pub(crate) fn read_weights_into(r: &mut BitReader<'_>, wt: &mut [u32]) -> Result
     Ok(prec)
 }
 
+#[cfg(feature = "encode")]
 pub(crate) fn gamma_len(v: u32) -> u32 {
     2 * (31 - v.leading_zeros()) + 1
 }
 
 /// Bits [`write_weights`] would use.
+#[cfg(feature = "encode")]
 pub(crate) fn weights_cost(wt: &[u32], prec: u32) -> u64 {
     let last = wt.iter().rposition(|&v| v > 0).unwrap_or(0);
     let mut bits = 11u64;
@@ -510,6 +513,7 @@ pub(crate) fn weights_cost(wt: &[u32], prec: u32) -> u64 {
 }
 
 /// Picks the weight precision minimizing table + data bits for `counts`.
+#[cfg(feature = "encode")]
 pub(crate) fn choose_table(counts: &[u64]) -> (Vec<u32>, Vec<u32>, u32) {
     let mut best: Option<(f64, Vec<u32>, Vec<u32>, u32)> = None;
     for prec in 1..=8u32 {

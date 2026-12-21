@@ -13,10 +13,12 @@
 
 use alloc::vec::Vec;
 
+#[cfg(any(feature = "encode", feature = "std"))]
+use crate::parse::header::read_header_sized;
 use crate::parse::header::{
-    Coding, DecodeSpeed, EXT_LOCATOR, F_ALL, F_ALPHA, F_BITS, F_CHANNELS, F_CICP, F_CODING,
-    F_FEATURES, F_ORIENT, F_SAMPLE, F_SPEED, Features, HEADER_VERSION, Header, ParsedHeader,
-    SIGNATURE, implied_features, read_header, read_header_sized,
+    Coding, DecodeSpeed, F_ALL, F_ALPHA, F_BITS, F_CHANNELS, F_CICP, F_CODING, F_FEATURES,
+    F_ORIENT, F_SAMPLE, F_SPEED, Features, HEADER_VERSION, Header, ParsedHeader, SIGNATURE,
+    implied_features, read_header,
 };
 use crate::{ByteReader, Channels, Cicp, Error, ImageInfo, SampleType, put_varint};
 
@@ -1457,23 +1459,13 @@ pub(crate) fn insert_before_data(
         put_chunk(&mut out, t, d);
     }
     out.extend_from_slice(&file[at..]);
-    // The chunks before DATA changed: refresh the DATA locator.
-    locate(out)
-}
-
-/// Writes, refreshes or removes the DATA locator of a complete file: a file
-/// whose DATA head has a unit table hint gets one, any other file loses a
-/// stale one. Writers call it last, after every chunk before DATA is in
-/// place.
-pub(crate) fn locate(file: Vec<u8>) -> Result<Vec<u8>, Error> {
-    let mut r = ByteReader::new(&file);
-    read_header_sized(&mut r)?;
-    with_extension(file, EXT_LOCATOR, None)
+    Ok(out)
 }
 
 /// `file` with header extension `id` set to `rec` (or removed for `None`),
 /// the records kept in strictly increasing id order (SPEC 1.0). Returns
 /// `file` itself when nothing changes.
+#[cfg(any(feature = "encode", feature = "std"))]
 pub(crate) fn with_extension(file: Vec<u8>, id: u64, rec: Option<&[u8]>) -> Result<Vec<u8>, Error> {
     let mut r = ByteReader::new(&file);
     let hp = read_header_sized(&mut r)?;

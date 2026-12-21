@@ -296,16 +296,12 @@ pub(super) fn encode_with_pages(
     pages: Option<&record_pages::RecordPages>,
 ) -> Result<Vec<u8>, Error> {
     crate::parse::header::check_header_version(version)?;
-    let wire_id = |id| {
-        crate::registry::directory_wire_id(version, id)
-            .ok_or(Error::Unsupported("unknown plane directory record"))
-    };
     let mut out = Writer::new(limits);
     let mut w = Writer::new(limits);
     let mut primary = Vec::new();
     crate::put_varint(&mut primary, dir.primary_len);
     w.put(&primary)?;
-    out.record(wire_id(D_PRIMARY)?, w)?;
+    out.record(D_PRIMARY, w)?;
     if pages.is_none() {
         let mut w = Writer::new(limits);
         w.count(dir.records.len())?;
@@ -313,7 +309,7 @@ pub(super) fn encode_with_pages(
             w.u64(rec.offset)?;
             w.u64(rec.len)?;
         }
-        out.record(wire_id(D_TILES)?, w)?;
+        out.record(D_TILES, w)?;
     }
     let mut w = Writer::new(limits);
     w.count(dir.planes.len())?;
@@ -357,7 +353,7 @@ pub(super) fn encode_with_pages(
             w.u32(l.record_start)?;
         }
     }
-    out.record(wire_id(D_PLANES)?, w)?;
+    out.record(D_PLANES, w)?;
     if !dir.attachments.is_empty() {
         let mut w = Writer::new(limits);
         w.count(dir.attachments.len())?;
@@ -374,7 +370,7 @@ pub(super) fn encode_with_pages(
                 w.u32(t.duration_den)?;
             }
         }
-        out.record(wire_id(D_ATTACHMENTS)?, w)?;
+        out.record(D_ATTACHMENTS, w)?;
     }
     if let Some(pages) = pages {
         if version != 4 {
@@ -432,7 +428,7 @@ pub(super) fn decode(
     let mut paged = None;
     let mut plane_parametric = None;
     head_records(bytes, |id, rec| {
-        match crate::registry::directory_id(version, id) {
+        match id {
             D_PRIMARY => primary = Some(rec),
             D_TILES => tiles = Some(rec),
             D_PLANES => plane_list = Some(rec),

@@ -711,8 +711,7 @@ pub(crate) fn profiles_of(f: Features) -> Vec<ProfileVersion> {
     out
 }
 
-/// Header record id of the DATA locator (even: ignorable, SPEC 1.0).
-pub(crate) const EXT_LOCATOR: u64 = crate::registry::HEADER_LOCATOR;
+/// Header record id of the file checksum announcement (even: ignorable).
 
 /// The fixed header of a file. Its fields are read, not built: the type is
 /// `#[non_exhaustive]`, so a field a later version adds is not a breaking
@@ -776,6 +775,7 @@ pub(crate) struct ParsedHeader {
     pub len: usize,
     /// File offset of the first header record (the header record's end when
     /// it has none).
+    #[cfg(any(feature = "encode", feature = "std"))]
     pub ext_at: usize,
     /// Presence mask and position of the first field after the feature mask.
     #[cfg(feature = "inventory")]
@@ -1041,6 +1041,7 @@ fn read_header_sized_for<const V4: bool>(
     // increasing. Even ids may be skipped; an odd id this decoder does not
     // know changes how the file must be read.
     let mut last: Option<u64> = None;
+    #[cfg(any(feature = "encode", feature = "std"))]
     let ext_at = head_at + h.pos;
     let mut checksum = None;
     let mut float_guarantees_raw: Option<&[u8]> = None;
@@ -1058,7 +1059,7 @@ fn read_header_sized_for<const V4: bool>(
             let at = head_at + h.pos;
             let rec = tf!("file checksum record", h, h.bytes_len(len)?);
             checksum = Some(ChecksumRecord {
-                announced: crate::checksum::Announced::parse(rec, version),
+                announced: crate::checksum::Announced::parse(rec),
                 at,
             });
             continue;
@@ -1218,6 +1219,7 @@ fn read_header_sized_for<const V4: bool>(
         declared,
         mask,
         len: n as usize,
+        #[cfg(any(feature = "encode", feature = "std"))]
         ext_at,
         #[cfg(feature = "inventory")]
         fields,

@@ -44,7 +44,7 @@ pub(crate) struct Src<R> {
     ck: Option<alloc::boxed::Box<Check>>,
     /// The announced algorithm id when checking is on but this build does not
     /// know the algorithm: the table must still name the same id.
-    ck_unknown: Option<Option<u8>>,
+    ck_unknown: Option<u8>,
 }
 
 /// A check-tail payload's records, for its trailing unit index (SPEC 2.7).
@@ -62,7 +62,7 @@ const MAX_AHEAD: u64 = 4 << 20;
 struct Check {
     log2: u8,
     /// The header record's algorithm id (the table must name it too).
-    algo_id: Option<u8>,
+    algo_id: u8,
     /// Covered bytes hashed so far (the cSUM chunk is not covered).
     covered: u64,
     state: crate::Hasher,

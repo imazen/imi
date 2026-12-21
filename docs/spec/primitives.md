@@ -249,7 +249,6 @@ table and the feature table against `imij/src/registry.rs`. Assignments
 | id | lists | meaning | critical or ignorable | feature | constant |
 |---|---|---|---|---|---|
 | 2 | header | file checksum announcement | ignorable | none | HEADER_CHECKSUM |
-| 4 | header | DATA locator | ignorable | none | HEADER_LOCATOR |
 | 6 | header | V4 float sample guarantees | ignorable | none | HEADER_FLOAT_GUARANTEES |
 | 8 | header | metadata resource hint | ignorable | none | HEADER_RESOURCE_HINT |
 | 31 | header | parametric CICP color extension | critical | parametric_cicp | HEADER_PARAMETRIC_CICP |

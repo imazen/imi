@@ -278,12 +278,9 @@ Writers place metadata a streaming decoder needs early (`iCCP`, `gMAP`,
 `pRVW`) before `DATA`; anything may follow `DATA`, and a trailing unit index
 comes last.
 
-Readers also accept the legacy 4-byte `cLLI`: two u16 big-endian whole-nit
-values. They multiply each by 10,000 when returning metadata. Writers emit
-only the 8-byte form; other lengths are `Corrupt`. Older implementations
-that accept only 4 bytes reject the new form. A metadata-only remux may
-retain an existing legacy record unchanged. No pixel values depend on this
-record; renderers may use it for tone mapping. See [PNG import and HDR
+`cLLI` payloads are always 8 bytes (two u32 big-endian values in 0.0001 cd/m²
+units); other lengths are `Corrupt`. No pixel values depend on this record;
+renderers may use it for tone mapping. See [PNG import and HDR
 metadata](../PNG_IMPORT.md) for the source-format mapping.
 
 `dWHI` is an explicit absolute-luminance anchor: the luminance represented

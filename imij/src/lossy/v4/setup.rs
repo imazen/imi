@@ -383,7 +383,7 @@ pub(in crate::lossy) fn parameters<C: Fn() -> bool + Sync>(
         let feature = match id {
             H_EXPLICIT => Some(crate::Feature::ExplicitTables),
             // These meanings were replaced by mandatory V4 setup fields.
-            1 | 3 | 9 | 10 | 11 | 12 | 21 | 23 | 27 | 37 | 39 | 41 | 43 | 45 => {
+            1 | 3 | 5 | 7 | 9 | 10 | 11 | 12 | 21 | 23 | 27 | 37 | 39 | 41 | 43 | 45 => {
                 return Err(Error::Corrupt("replaced V3 record in V4 lossy setup"));
             }
             _ if id & 1 != 0 => return Err(Error::Unsupported("unknown V4 lossy setup record")),

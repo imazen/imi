@@ -10,7 +10,7 @@
 #[cfg(feature = "std")]
 use super::coef::{self, ALPHA, EOB_CTX, LossyEntropy, Tables};
 #[cfg(feature = "std")]
-use crate::rans::{NL, RANS_L, Words};
+use crate::rans::{NL, RANS_L, Words, weights_to_freq};
 #[cfg(feature = "std")]
 use alloc::vec;
 #[cfg(feature = "std")]
@@ -42,30 +42,34 @@ struct Synth {
 #[cfg(feature = "std")]
 fn synth() -> Synth {
     let nraw = LossyEntropy::RunLevel.nraw();
-    let mut hist = vec![vec![0u64; ALPHA]; nraw];
-    for (ctx, h) in hist.iter_mut().enumerate() {
-        if ctx < EOB_CTX {
-            // EOB: many zeros (chroma), the rest spread.
-            h[0] = 40 * 100;
-            for (s, v) in h.iter_mut().enumerate().take(64).skip(1) {
-                *v = 100 + (64 - s) as u64 * 3;
+    let mut eob_w = vec![0u32; ALPHA];
+    eob_w[0] = 40 * 100;
+    for (s, v) in eob_w.iter_mut().enumerate().take(64).skip(1) {
+        *v = 100 + (64 - s) as u32 * 3;
+    }
+    let mut ac_w = vec![0u32; ALPHA];
+    for r in 0..=coef::MAX_RUN as usize {
+        let mut w = 100_000.0 / (1u64 << r) as f64;
+        for c in 0..coef::MAG_CLASSES as usize {
+            let s = r * 32 + c;
+            if coef::valid_ac_symbol(s) {
+                ac_w[s] = w.max(1.0) as u32;
             }
-        } else {
-            // AC: run r, class c with weight 2^-r * 0.55^c; ZRL.
-            for r in 0..=coef::MAX_RUN as usize {
-                let mut w = 100_000.0 / (1u64 << r) as f64;
-                for c in 0..coef::MAG_CLASSES as usize {
-                    let s = r * 32 + c;
-                    if coef::valid_ac_symbol(s) {
-                        h[s] = w.max(1.0) as u64;
-                    }
-                    w *= 0.55;
-                }
-            }
-            h[coef::ZRL as usize] = 5000;
+            w *= 0.55;
         }
     }
-    let t = Tables::build(&hist, 4, 16, LossyEntropy::RunLevel);
+    ac_w[coef::ZRL as usize] = 5000;
+    let mut ctx_map = vec![1u8; nraw];
+    ctx_map[..EOB_CTX].fill(0);
+    let t = Tables::from_freqs(
+        LossyEntropy::RunLevel,
+        ctx_map,
+        1,
+        vec![
+            weights_to_freq(&eob_w).expect("synthetic EOB freq"),
+            weights_to_freq(&ac_w).expect("synthetic AC freq"),
+        ],
+    );
     let dec = t.dec_tables();
     let cmap = t.padded_map();
     let cmap32: alloc::boxed::Box<[u32; coef::NRAW_PAD]> = cmap
