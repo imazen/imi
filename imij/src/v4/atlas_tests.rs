@@ -267,7 +267,12 @@ fn atlas_attributes_scoped_check_results_to_their_exact_widths() {
         CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128).unwrap(),
     ];
     let mut definition = Vec::new();
-    Checks::append(&mut definition, [&descriptor; 3], CheckLimits::default()).unwrap();
+    Checks::append(
+        &mut definition,
+        [&descriptor, &descriptor, &descriptor, &[]],
+        CheckLimits::default(),
+    )
+    .unwrap();
     let (checks, _) = Checks::read(&definition, CheckLimits::default()).unwrap();
     let session = DecodeSession::new(DecodePolicy::default());
     for config in [ImiEncoderConfig::lossless(), ImiEncoderConfig::lossy(80.0)] {

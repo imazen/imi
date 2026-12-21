@@ -4,15 +4,14 @@ use super::*;
 use crate::decode_resources::{DecodeSession, V4Retained};
 use crate::parse::limits::Admission;
 use crate::v4::{
-    Directory, DirectoryPlacement, Entry, NumericEvent, NumericGroupDecoder, ObjectIntegrity,
-    TileLayout, TileLimits,
+    Directory, DirectoryPlacement, Entry, NumericEvent, NumericGroupDecoder, TileLayout, TileLimits,
 };
 use alloc::collections::BTreeMap;
 
 pub(crate) struct Index {
     placement: DirectoryPlacement,
     layout: TileLayout,
-    integrity: ObjectIntegrity,
+    encoded_trailer_len: usize,
     entries: Vec<Entry>,
     objects_len: u64,
 }
@@ -35,10 +34,10 @@ impl Index {
         let session = snapshot.session(admission.v4_cancel());
         let result = (|| {
             let _input = session.v4_precharged()?;
-            let directory = Directory::read(
+            let directory = Directory::read_with_trailer_len(
                 body,
                 self.layout,
-                self.integrity,
+                self.encoded_trailer_len,
                 self.objects_len,
                 &session,
             )?;
@@ -360,7 +359,7 @@ pub(super) async fn rows<R: Input, A: Admission>(
                 max_object_bytes: u64::MAX,
                 max_tile_bytes: u64::MAX,
             };
-            let (state, used, storage, layout, integrity) = match header.coding {
+            let (state, used, storage, layout, encoded_trailer_len) = match header.coding {
                 crate::Coding::Lossless => {
                     let (decoder, used, storage) = NumericGroupDecoder::with_directory(
                         header.info.clone(),
@@ -370,7 +369,7 @@ pub(super) async fn rows<R: Input, A: Admission>(
                         &session,
                     )?;
                     let layout = decoder.layout();
-                    let integrity = decoder.integrity();
+                    let encoded_trailer_len = decoder.encoded_trailer_len();
                     (
                         State {
                             checks: decoder.check_config().cloned(),
@@ -382,7 +381,7 @@ pub(super) async fn rows<R: Input, A: Admission>(
                         used,
                         storage,
                         layout,
-                        integrity,
+                        encoded_trailer_len,
                     )
                 }
                 crate::Coding::Lossy => {
@@ -398,7 +397,7 @@ pub(super) async fn rows<R: Input, A: Admission>(
                         &session,
                     )?;
                     let layout = decoder.setup().layout();
-                    let integrity = decoder.setup().integrity();
+                    let encoded_trailer_len = decoder.setup().encoded_trailer_len();
                     let pixels = crate::lossy::v4::Assembler::new(decoder.shared_setup(), &session)
                         .into_state()?;
                     (
@@ -412,7 +411,7 @@ pub(super) async fn rows<R: Input, A: Admission>(
                         used,
                         storage,
                         layout,
-                        integrity,
+                        encoded_trailer_len,
                     )
                 }
             };
@@ -432,13 +431,19 @@ pub(super) async fn rows<R: Input, A: Admission>(
                         )
                         .ok_or(Error::Corrupt("short V4 front directory"))?;
                     let objects = u64::from_le_bytes(suffix.try_into().unwrap());
-                    Directory::read_admitted(bytes, layout, integrity, objects, &session)
+                    Directory::read_admitted_with_trailer_len(
+                        bytes,
+                        layout,
+                        encoded_trailer_len,
+                        objects,
+                        &session,
+                    )
                 })
                 .transpose()?;
             if placement == DirectoryPlacement::Front && front.is_none() {
                 return Err(Error::Corrupt("unfinished V4 front directory"));
             }
-            Ok((state, front, layout, integrity))
+            Ok((state, front, layout, encoded_trailer_len))
         })();
         let committed = admission.v4_commit(session.v4_resume());
         let parsed = parsed?;
@@ -573,7 +578,7 @@ pub(super) async fn rows<R: Input, A: Admission>(
     src.tail = Tail::V4(Index {
         placement,
         layout,
-        integrity,
+        encoded_trailer_len: integrity,
         entries,
         objects_len,
     });

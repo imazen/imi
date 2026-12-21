@@ -48,9 +48,7 @@ pub fn decode_policy() -> DecodePolicy {
 /// feature too, so generators must not ask for samples the build refuses.
 #[allow(dead_code)]
 pub fn extended_tier() -> bool {
-    imij::supported_profiles()
-        .iter()
-        .any(|p| p.profile == imij::Profile::Extended)
+    imij::supported_features().contains(imij::Feature::Samples32)
 }
 
 /// Picks `sample`, or `fallback` when the build has no Extended tier

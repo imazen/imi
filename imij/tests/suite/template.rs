@@ -11,16 +11,10 @@ use imij::planes::Rect;
 use imij::region::decode_region_threads;
 use imij::{
     Channels, Error, Feature, FrameConfig, FrameDecoder, FrameEncoder, ImageInfo, ImiEncoderConfig,
-    Metadata, Profile, ProfileVersion, SampleType, decode, header,
+    Metadata, SampleType, decode, header,
 };
 
 use common::feature::TEMPLATE_PALETTES as TEMPLATE;
-
-const BILEVEL_0_2: ProfileVersion = ProfileVersion {
-    profile: Profile::Bilevel,
-    major: 0,
-    minor: 2,
-};
 
 /// Map-like indices: blocky regions with ragged edges, specks and repeated
 /// rows; `n` colors. Rows from `two` on (when set) use only indices 1 and 2.
@@ -85,7 +79,6 @@ fn check(px: &[u8], info: &ImageInfo, cfg: &ImiEncoderConfig) -> Vec<u8> {
     let file = enc(px, info, cfg);
     let h = header(&file).unwrap();
     assert!(h.features.contains(Feature::TemplatePalettes), "{info:?}");
-    assert!(h.profiles.contains(&BILEVEL_0_2), "{:?}", h.profiles);
     assert!(decode_all(&file, info) == px, "{info:?} {cfg:?}");
     let kinds = layouts(&file, info);
     assert!(kinds.iter().any(|k| [0x83, 0x84].contains(k)), "{kinds:?}");

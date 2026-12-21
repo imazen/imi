@@ -29,8 +29,8 @@ pub struct CheckCoverage {
 pub struct PixelChecks<'a> {
     list: CheckList<'a>,
     hashes: [Option<Hasher>; 2],
-    #[cfg(feature = "blake3")]
-    blake3_hashes: Vec<Hasher>,
+    #[cfg(any(feature = "blake3", feature = "sha2"))]
+    extra_hashes: Vec<Hasher>,
     info: ImageInfo,
     rows: u32,
     finalized: bool,
@@ -53,7 +53,7 @@ fn live_tile_check_storage_is_charged_across_suspension() {
     let mut declaration = Vec::new();
     Checks::append(
         &mut declaration,
-        [&[], &[descriptor], &[]],
+        [&[], &[descriptor], &[], &[]],
         CheckLimits::default(),
     )
     .unwrap();
@@ -95,15 +95,25 @@ impl<'a> PixelChecks<'a> {
     }
 
     pub(crate) fn heap_bytes(_list: CheckList<'_>) -> usize {
-        #[cfg(feature = "blake3")]
+        #[cfg(any(feature = "blake3", feature = "sha2"))]
         {
-            let extra = _list
-                .iter()
-                .filter(|descriptor| descriptor.algorithm().is_some_and(|a| a.wire() > 1))
-                .count();
-            extra * (core::mem::size_of::<Hasher>() + core::mem::size_of::<blake3::Hasher>())
+            let mut bytes = 0usize;
+            for descriptor in _list.iter() {
+                let Some(algo) = descriptor.algorithm() else {
+                    continue;
+                };
+                if algo.wire() <= 1 {
+                    continue;
+                }
+                bytes += core::mem::size_of::<Hasher>();
+                #[cfg(feature = "blake3")]
+                if matches!(algo.wire(), 2 | 5 | 6) {
+                    bytes += core::mem::size_of::<blake3::Hasher>();
+                }
+            }
+            bytes
         }
-        #[cfg(not(feature = "blake3"))]
+        #[cfg(not(any(feature = "blake3", feature = "sha2")))]
         0
     }
 
@@ -130,7 +140,7 @@ impl<'a> PixelChecks<'a> {
         identity: PixelCheckIdentity,
         info: &ImageInfo,
     ) -> Result<Self, Error> {
-        if info.width == 0 || scope == CheckScope::EncodedObject {
+        if info.width == 0 || matches!(scope, CheckScope::EncodedObject | CheckScope::EncodedTile) {
             return Err(Error::InvalidInput("V4 pixel check declaration"));
         }
         info.validate_precision()?;
@@ -139,7 +149,7 @@ impl<'a> PixelChecks<'a> {
         prefix.extend_from_slice(match scope {
             CheckScope::GroupPixels => b"IMI/v4/pixel-group\0",
             CheckScope::TilePixels => b"IMI/v4/pixel-tile\0",
-            CheckScope::EncodedObject => unreachable!(),
+            CheckScope::EncodedObject | CheckScope::EncodedTile => unreachable!(),
         });
         for value in [
             identity.image,
@@ -153,8 +163,8 @@ impl<'a> PixelChecks<'a> {
             crate::put_varint(&mut prefix, value);
         }
         let mut hashes: [Option<Hasher>; 2] = [None, None];
-        #[cfg(feature = "blake3")]
-        let mut blake3_hashes: Vec<Hasher> = Vec::new();
+        #[cfg(any(feature = "blake3", feature = "sha2"))]
+        let mut extra_hashes: Vec<Hasher> = Vec::new();
         for descriptor in list.iter() {
             if let Some(algorithm) = descriptor.algorithm() {
                 if let Some(slot) = hashes.get_mut(algorithm.wire() as usize) {
@@ -162,26 +172,26 @@ impl<'a> PixelChecks<'a> {
                     hash.update(&prefix);
                     *slot = Some(hash);
                 }
-                #[cfg(feature = "blake3")]
+                #[cfg(any(feature = "blake3", feature = "sha2"))]
                 if algorithm.wire() > 1
-                    && !blake3_hashes
+                    && !extra_hashes
                         .iter()
                         .any(|hash| hash.algorithm() == algorithm)
                 {
                     let mut hash = Hasher::new(algorithm);
                     hash.update(&prefix);
-                    blake3_hashes
+                    extra_hashes
                         .try_reserve_exact(1)
                         .map_err(|_| Error::TooLarge)?;
-                    blake3_hashes.push(hash);
+                    extra_hashes.push(hash);
                 }
             }
         }
         Ok(Self {
             list,
             hashes,
-            #[cfg(feature = "blake3")]
-            blake3_hashes,
+            #[cfg(any(feature = "blake3", feature = "sha2"))]
+            extra_hashes,
             info: info.clone(),
             rows: 0,
             finalized: false,
@@ -190,10 +200,10 @@ impl<'a> PixelChecks<'a> {
     }
 
     fn hash_for(&self, algorithm: crate::HashAlgorithm) -> &Hasher {
-        #[cfg(feature = "blake3")]
+        #[cfg(any(feature = "blake3", feature = "sha2"))]
         if algorithm.wire() > 1 {
             return self
-                .blake3_hashes
+                .extra_hashes
                 .iter()
                 .find(|h| h.algorithm() == algorithm)
                 .unwrap();
@@ -259,8 +269,8 @@ impl<'a> PixelChecks<'a> {
                         cfg!(target_endian = "big"),
                     );
                 }
-                #[cfg(feature = "blake3")]
-                for hash in &mut self.blake3_hashes {
+                #[cfg(any(feature = "blake3", feature = "sha2"))]
+                for hash in &mut self.extra_hashes {
                     crate::pixelsum::canonical_update(
                         hash,
                         block,
@@ -297,8 +307,8 @@ impl<'a> PixelChecks<'a> {
         for hash in self.hashes.iter_mut().flatten() {
             hash.update(&suffix);
         }
-        #[cfg(feature = "blake3")]
-        for hash in &mut self.blake3_hashes {
+        #[cfg(any(feature = "blake3", feature = "sha2"))]
+        for hash in &mut self.extra_hashes {
             hash.update(&suffix);
         }
         self.finalized = true;
@@ -350,8 +360,8 @@ impl<'a> PixelChecks<'a> {
 /// descriptor stored in the same owner. The immutable list is rebound each time.
 pub(crate) struct PixelCheckState {
     hashes: [Option<Hasher>; 2],
-    #[cfg(feature = "blake3")]
-    blake3_hashes: Vec<Hasher>,
+    #[cfg(any(feature = "blake3", feature = "sha2"))]
+    extra_hashes: Vec<Hasher>,
     info: ImageInfo,
     rows: u32,
     finalized: bool,
@@ -361,8 +371,8 @@ impl<'a> PixelChecks<'a> {
     pub(crate) fn into_state(self) -> PixelCheckState {
         PixelCheckState {
             hashes: self.hashes,
-            #[cfg(feature = "blake3")]
-            blake3_hashes: self.blake3_hashes,
+            #[cfg(any(feature = "blake3", feature = "sha2"))]
+            extra_hashes: self.extra_hashes,
             info: self.info,
             rows: self.rows,
             finalized: self.finalized,
@@ -373,8 +383,8 @@ impl<'a> PixelChecks<'a> {
         Self {
             list,
             hashes: state.hashes,
-            #[cfg(feature = "blake3")]
-            blake3_hashes: state.blake3_hashes,
+            #[cfg(any(feature = "blake3", feature = "sha2"))]
+            extra_hashes: state.extra_hashes,
             info: state.info,
             rows: state.rows,
             finalized: state.finalized,
@@ -396,7 +406,7 @@ mod tests {
         let mut bytes = Vec::new();
         Checks::append(
             &mut bytes,
-            [&descriptors, &descriptors, &[]],
+            [&descriptors, &descriptors, &[], &[]],
             CheckLimits::default(),
         )
         .unwrap();

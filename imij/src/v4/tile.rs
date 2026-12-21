@@ -50,17 +50,28 @@ struct OpenTile {
     id: u64,
     start: u64,
     children: u64,
-    hash: Option<Hasher>,
+    hashers: Vec<(u64, Hasher)>,
 }
 
 impl OpenTile {
-    fn new(id: u64, start: u64, mode: ObjectIntegrity, context: SetupContext) -> Self {
-        Self {
+    fn new(
+        id: u64,
+        start: u64,
+        checks: Option<&Arc<super::OwnedChecks>>,
+        context: SetupContext,
+        strict: bool,
+    ) -> Result<Self, Error> {
+        let hashers = match checks {
+            Some(c) if strict => c.tile_hashers_strict(&context)?,
+            Some(c) => c.tile_hashers(&context)?,
+            None => Vec::new(),
+        };
+        Ok(Self {
             id,
             start,
             children: 0,
-            hash: (mode == ObjectIntegrity::ObjectsAndTiles).then(|| context.tile_hash()),
-        }
+            hashers,
+        })
     }
 }
 
@@ -72,7 +83,6 @@ impl OpenTile {
 /// the codec supplies checked model/unit bodies and the optional exact plan.
 pub struct TileWriter {
     layout: TileLayout,
-    mode: ObjectIntegrity,
     context: SetupContext,
     limits: TileLimits,
     next_tile: u64,
@@ -94,7 +104,6 @@ impl TileWriter {
     ) -> Self {
         Self {
             layout,
-            mode,
             context,
             limits,
             next_tile: 0,
@@ -102,12 +111,11 @@ impl TileWriter {
             open: None,
             pending: Vec::new(),
             drained: 0,
-            checks: None,
+            checks: super::OwnedChecks::from_integrity(mode),
             pixel_group_kind: 0,
         }
     }
 
-    #[cfg(feature = "encode")]
     pub(crate) fn with_checks(
         mut self,
         checks: Option<Arc<super::OwnedChecks>>,
@@ -180,7 +188,6 @@ impl TileWriter {
             put_varint(
                 &mut prefix,
                 size.checked_add(checks.width(super::CheckScope::EncodedObject))
-                    .and_then(|n| n.checked_add(self.mode.trailer_len()))
                     .ok_or(Error::TooLarge)? as u64,
             );
             encoded_results = checks.encoded_results(
@@ -206,7 +213,7 @@ impl TileWriter {
         let size = parts.iter().try_fold(0usize, |sum, part| {
             sum.checked_add(part.len()).ok_or(Error::TooLarge)
         })?;
-        let len = object_len(kind, size, self.mode)? as u64;
+        let len = object_len(kind, size, ObjectIntegrity::None)? as u64;
         if kind == TILE_BEGIN && len > self.limits.max_tile_bytes {
             return Err(Error::TooLarge);
         }
@@ -220,7 +227,7 @@ impl TileWriter {
             &mut self.pending,
             kind,
             parts,
-            self.mode,
+            ObjectIntegrity::None,
             self.context,
             self.limits.max_object_bytes,
         )?;
@@ -245,16 +252,29 @@ impl TileWriter {
         let mut id = Vec::new();
         id.try_reserve(10).map_err(|_| Error::TooLarge)?;
         put_varint(&mut id, tile.id);
+        let trailer = self
+            .checks
+            .as_ref()
+            .map_or(0, |c| c.width(super::CheckScope::EncodedObject));
         let body_len = id
             .len()
             .checked_add(exact_plan.len())
+            .and_then(|n| n.checked_add(trailer))
             .ok_or(Error::TooLarge)?;
-        if object_len(TILE_BEGIN, body_len, self.mode)? as u64 > self.limits.max_tile_bytes {
+        if object_len(TILE_BEGIN, body_len, ObjectIntegrity::None)? as u64
+            > self.limits.max_tile_bytes
+        {
             return Err(Error::TooLarge);
         }
+        let mut open = OpenTile::new(
+            tile.id,
+            self.offset,
+            self.checks.as_ref(),
+            self.context,
+            true,
+        )?;
         let mut extent = self.frame(TILE_BEGIN, &[&id, exact_plan])?;
-        let mut open = OpenTile::new(tile.id, extent.offset, self.mode, self.context);
-        if let Some(hash) = &mut open.hash {
+        for (_, hash) in &mut open.hashers {
             hash.update(&self.pending);
         }
         extent.tile_id = Some(tile.id);
@@ -296,7 +316,7 @@ impl TileWriter {
         let extent = self.frame_checked(kind, parts, pixel_results)?;
         if let Some(tile) = &mut self.open {
             tile.children = children.flatten().unwrap();
-            if let Some(hash) = &mut tile.hash {
+            for (_, hash) in &mut tile.hashers {
                 hash.update(&self.pending);
             }
         }
@@ -319,14 +339,17 @@ impl TileWriter {
             .as_ref()
             .ok_or(Error::InvalidInput("no open V4 tile"))?;
         let mut body = Vec::new();
-        body.try_reserve(46).map_err(|_| Error::TooLarge)?;
+        body.try_reserve(30).map_err(|_| Error::TooLarge)?;
         put_varint(&mut body, tile.id);
         put_varint(&mut body, self.offset - tile.start);
         put_varint(&mut body, tile.children);
-        if let Some(hash) = &tile.hash {
-            let mut hash = hash.clone();
-            hash.update(&body);
-            body.extend_from_slice(hash.finish().as_bytes());
+        if let Some(checks) = &self.checks
+            && checks.width(super::CheckScope::EncodedTile) != 0
+        {
+            let agg = checks.encoded_tile_results(&tile.hashers, &body)?;
+            body.try_reserve_exact(agg.len())
+                .map_err(|_| Error::TooLarge)?;
+            body.extend_from_slice(&agg);
         }
         let extent = self.frame_checked(TILE_END, &[&body], pixel_results)?;
         let tile = self.open.take().unwrap();
@@ -382,7 +405,6 @@ pub struct TileReader<'s, C> {
     objects: ObjectReader<'s, C>,
     session: &'s DecodeSession<C>,
     layout: TileLayout,
-    mode: ObjectIntegrity,
     context: SetupContext,
     limits: TileLimits,
     next_tile: u64,
@@ -396,7 +418,6 @@ pub struct TileReader<'s, C> {
 /// retained-budget account while polling input or reading another range.
 pub(crate) struct TileState {
     layout: TileLayout,
-    mode: ObjectIntegrity,
     context: SetupContext,
     limits: TileLimits,
     checks: Option<Arc<super::OwnedChecks>>,
@@ -419,7 +440,7 @@ impl TileState {
     ) -> TileReader<'_, C> {
         TileReader {
             objects: ObjectReader::new(
-                self.mode,
+                ObjectIntegrity::None,
                 self.context,
                 session,
                 self.limits.max_object_bytes,
@@ -427,7 +448,6 @@ impl TileState {
             .with_checks(self.checks),
             session,
             layout: self.layout,
-            mode: self.mode,
             context: self.context,
             limits: self.limits,
             next_tile: self.next_tile,
@@ -443,10 +463,15 @@ impl TileState {
         ordinal: u64,
         offset: u64,
     ) -> Result<TileReader<'s, C>, Error> {
-        let mut reader =
-            TileReader::new(self.layout, self.mode, self.context, self.limits, session)
-                .with_checks(self.checks.clone())
-                .at_tile(ordinal, offset)?;
+        let mut reader = TileReader::new(
+            self.layout,
+            ObjectIntegrity::None,
+            self.context,
+            self.limits,
+            session,
+        )
+        .with_checks(self.checks.clone())
+        .at_tile(ordinal, offset)?;
         reader.input_admitted = true;
         Ok(reader)
     }
@@ -461,7 +486,6 @@ impl<'s, C: Fn() -> bool + Sync> TileReader<'s, C> {
     pub(crate) fn into_state(self) -> TileState {
         TileState {
             layout: self.layout,
-            mode: self.mode,
             context: self.context,
             limits: self.limits,
             checks: self.objects.check_config().cloned(),
@@ -490,7 +514,6 @@ impl<'s, C: Fn() -> bool + Sync> TileReader<'s, C> {
             objects: ObjectReader::new(mode, context, session, limits.max_object_bytes),
             session,
             layout,
-            mode,
             context,
             limits,
             next_tile: 0,
@@ -593,7 +616,13 @@ impl<'s, C: Fn() -> bool + Sync> TileReader<'s, C> {
                     return Err(Error::Corrupt("V4 tile physical order"));
                 }
                 extent.tile_id = Some(id);
-                self.open = Some(OpenTile::new(id, self.offset, self.mode, self.context));
+                self.open = Some(OpenTile::new(
+                    id,
+                    self.offset,
+                    self.objects.check_config(),
+                    self.context,
+                    false,
+                )?);
                 crate::trace::trace_enter_addr(
                     "tile",
                     "V4:5.1",
@@ -625,15 +654,15 @@ impl<'s, C: Fn() -> bool + Sync> TileReader<'s, C> {
                 if id != tile.id || bytes != self.offset - tile.start || count != tile.children {
                     return Err(Error::Corrupt("V4 tile close identity/extent/count"));
                 }
-                if let Some(hash) = &tile.hash {
-                    self.session.adapter_work(r.pos as u128)?;
-                    let mut hash = hash.clone();
-                    hash.update(&body[..r.pos]);
-                    if r.bytes(16)? != hash.finish().as_bytes() {
-                        return Err(Error::Corrupt("V4 tile checksum mismatch"));
-                    }
-                }
-                if r.pos != body.len() {
+                let agg_bytes = &body[r.pos..];
+                if let Some(checks) = self.objects.check_config() {
+                    checks.verify_encoded_tile(
+                        &tile.hashers,
+                        &body[..r.pos],
+                        agg_bytes,
+                        self.session,
+                    )?;
+                } else if !agg_bytes.is_empty() {
                     return Err(Error::Corrupt("V4 tile end trailing bytes"));
                 }
                 let tile = self.open.take().unwrap();
@@ -667,10 +696,15 @@ impl<'s, C: Fn() -> bool + Sync> TileReader<'s, C> {
     }
 
     fn hash_bytes(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        if let Some(hash) = self.open.as_mut().and_then(|t| t.hash.as_mut()) {
-            for chunk in bytes.chunks(64 * 1024) {
-                self.session.adapter_work(chunk.len() as u128)?;
-                hash.update(chunk);
+        if let Some(tile) = self.open.as_mut()
+            && !tile.hashers.is_empty()
+            && self.session.v4_pixel_checks(super::CheckScope::EncodedTile)
+        {
+            for (_, hash) in &mut tile.hashers {
+                for chunk in bytes.chunks(64 * 1024) {
+                    self.session.adapter_work(chunk.len() as u128)?;
+                    hash.update(chunk);
+                }
             }
         }
         Ok(())
@@ -858,7 +892,7 @@ mod tests {
             end_offset += object.encoded_len;
         };
         let fields = &end.body[..end.body.len() - 16];
-        let mut oracle = b"IMI/v4/tile\0".to_vec();
+        let mut oracle = b"IMI/v4/tile-check\0".to_vec();
         oracle.extend_from_slice(context().as_bytes());
         oracle.extend_from_slice(&bytes[tile.offset as usize..end_offset]);
         oracle.extend_from_slice(fields);

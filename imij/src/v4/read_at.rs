@@ -228,10 +228,10 @@ impl Root {
             Self::Lossy { setup, .. } => setup.layout(),
         }
     }
-    fn integrity(&self) -> super::ObjectIntegrity {
+    pub(super) fn encoded_trailer_len(&self) -> usize {
         match self {
-            Self::Numeric(root) => root.integrity(),
-            Self::Lossy { setup, .. } => setup.integrity(),
+            Self::Numeric(root) => root.encoded_trailer_len(),
+            Self::Lossy { setup, .. } => setup.encoded_trailer_len(),
         }
     }
 }
@@ -689,10 +689,10 @@ impl<R: ReadAt> IndexedFile<R> {
             pixel_table = None;
             pixel_status = crate::PixelChecksumStatus::Skipped;
         }
-        let checked = Directory::read_admitted(
+        let checked = Directory::read_admitted_with_trailer_len(
             &directory,
             root.layout(),
-            root.integrity(),
+            root.encoded_trailer_len(),
             objects_len,
             session,
         )?;
@@ -936,8 +936,7 @@ impl<R: ReadAt> IndexedFile<R> {
         };
         let end = bytes
             .len()
-            .checked_sub(self.root.integrity().trailer_len())
-            .and_then(|v| v.checked_sub(checks.width(super::CheckScope::EncodedObject)))
+            .checked_sub(checks.width(super::CheckScope::EncodedObject))
             .ok_or(Error::Corrupt("short V4 tile check result"))?;
         let start = end
             .checked_sub(checks.width(super::CheckScope::TilePixels))

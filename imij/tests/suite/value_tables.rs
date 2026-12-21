@@ -211,9 +211,8 @@ fn sparse_channels_code_value_tables_on_every_sample_type_and_route() {
                 assert!(
                     header(&file)
                         .unwrap()
-                        .profiles
-                        .iter()
-                        .any(|p| p.profile == Profile::Scientific && p.minor == 2),
+                        .features
+                        .contains(imij::Feature::ValueTables),
                     "{sample:?} {channels:?}"
                 );
                 routes(&file, &info, &raw);

@@ -272,7 +272,7 @@ fn simd_matches_reference_on_corrupt_streams() {
         // V4 adds per-object checksums, so most bit flips are caught before
         // reaching entropy decode.
         assert!(
-            errs.contains_key("Corrupt(\"V4 object checksum mismatch\")"),
+            errs.contains_key("Corrupt(\"V4 encoded check mismatch\")"),
             "{compared}: {errs:?}"
         );
     }

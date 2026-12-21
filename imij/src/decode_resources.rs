@@ -408,7 +408,9 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         match scope {
             crate::v4::CheckScope::GroupPixels => self.policy.group_pixels,
             crate::v4::CheckScope::TilePixels => self.policy.tile_pixels,
-            crate::v4::CheckScope::EncodedObject => self.policy.encoded_checks,
+            crate::v4::CheckScope::EncodedObject | crate::v4::CheckScope::EncodedTile => {
+                self.policy.encoded_checks
+            }
         }
     }
 

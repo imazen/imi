@@ -239,14 +239,14 @@ fn nested_frame_color_is_inherited_from_the_canvas() {
         let setup_len = common::read_varint(data, &mut pos) as usize;
         let setup_start = pos;
         let setup_end = setup_start + setup_len;
-        let mut integrity = 0;
-        for i in 0..7 {
-            let v = common::read_varint(data, &mut pos);
-            if i == 5 {
-                integrity = v;
-            }
-        }
-        let mode = ObjectIntegrity::try_from(integrity).unwrap();
+        let setup = &data[setup_start..setup_end];
+        let mode = if setup.ends_with(&[12, 1, 1, 16, 0, 1, 1, 16, 0]) {
+            ObjectIntegrity::ObjectsAndTiles
+        } else if setup.ends_with(&[4, 1, 1, 16, 0]) {
+            ObjectIntegrity::Objects
+        } else {
+            ObjectIntegrity::None
+        };
         let old_ctx = SetupContext::from_image_declaration(
             &info,
             imij::Coding::Lossy,

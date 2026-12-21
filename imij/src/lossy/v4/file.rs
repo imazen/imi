@@ -66,7 +66,7 @@ impl<'a, 's, C: Fn() -> bool + Sync> LossyFile<'a, 's, C> {
             &file,
             used,
             decoder.setup().layout(),
-            decoder.setup().integrity(),
+            decoder.setup().encoded_trailer_len(),
             storage,
             session,
         )?;

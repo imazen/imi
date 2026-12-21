@@ -5,7 +5,7 @@ use alloc::{boxed::Box, vec::Vec};
 use super::super::*;
 use crate::decode_resources::DecodeSession;
 use crate::parse::limits::Admission;
-use crate::v4::{LossySettings, NumericGeometry, ObjectIntegrity, TileLayout, TileOrder};
+use crate::v4::{LossySettings, NumericGeometry, TileLayout, TileOrder};
 
 pub(in crate::lossy) struct Parameters {
     pub qybr: qybr::QYbrParams,
@@ -30,7 +30,6 @@ pub struct LossySetup {
     pub(super) rows: u32,
     pub(super) columns: u32,
     pub(super) layout: TileLayout,
-    pub(super) integrity: ObjectIntegrity,
     pub(super) coder: LossyEntropy,
     pub(super) control: u8,
     pub(super) settings: LossySettings,
@@ -374,8 +373,6 @@ impl LossySetup {
         let tile_rows = crate::trace::tf!("tile rows", r, r.var_u32()?);
         let order = TileOrder::try_from(crate::trace::tf!("tile order", r, r.varint()?))?;
         let layout = TileLayout::new(groups, stripes, tile_columns, tile_rows, order)?;
-        let integrity =
-            ObjectIntegrity::try_from(crate::trace::tf!("object integrity", r, r.varint()?))?;
         let coder = match crate::trace::tf!("AC coder", r, r.varint()?) {
             0 => LossyEntropy::RunLevel,
             1 => LossyEntropy::SplitHuf,
@@ -539,7 +536,6 @@ impl LossySetup {
             rows,
             columns,
             layout,
-            integrity,
             coder,
             control,
             settings,
@@ -566,8 +562,10 @@ impl LossySetup {
     pub const fn layout(&self) -> TileLayout {
         self.layout
     }
-    pub const fn integrity(&self) -> ObjectIntegrity {
-        self.integrity
+    pub(crate) fn encoded_trailer_len(&self) -> usize {
+        self.checks
+            .as_ref()
+            .map_or(0, |c| c.width(crate::v4::CheckScope::EncodedObject))
     }
     pub const fn coder(&self) -> LossyEntropy {
         self.coder

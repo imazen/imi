@@ -75,14 +75,18 @@ fn v4_data_setup_layout(file: &[u8]) -> (usize, usize, usize, usize, u64) {
             let setup_len = varint(file, &mut pos) as usize;
             let setup_start = pos;
             let setup_end = setup_start + setup_len;
-            // 7 header varints: rows, columns, tile_cols, tile_rows, order, integrity, entropy.
-            let mut integrity = 0;
-            for i in 0..7 {
-                let v = varint(file, &mut pos);
-                if i == 5 {
-                    integrity = v;
-                }
+            // 6 header varints: rows, columns, tile_cols, tile_rows, order, entropy.
+            for _ in 0..6 {
+                let _ = varint(file, &mut pos);
             }
+            let setup = &file[setup_start..setup_end];
+            let integrity = if setup.ends_with(&[12, 1, 1, 16, 0, 1, 1, 16, 0]) {
+                2
+            } else if setup.ends_with(&[4, 1, 1, 16, 0]) {
+                1
+            } else {
+                0
+            };
             let _q_len = varint(file, &mut pos);
             assert!(
                 file[pos] < 0x80,

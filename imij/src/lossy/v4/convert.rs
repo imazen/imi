@@ -483,7 +483,6 @@ pub(in crate::lossy) fn assemble_v4_payload(input: DirectV4Input<'_>) -> Result<
         input.ng as u64,
         stripe_count as u64,
         0,
-        1,
         input.params.entropy as u64,
     ] {
         number(&mut setup, value);
@@ -530,6 +529,8 @@ pub(in crate::lossy) fn assemble_v4_payload(input: DirectV4Input<'_>) -> Result<
             number(&mut setup, value);
         }
     }
+    let default_checks = crate::v4::OwnedChecks::from_integrity(ObjectIntegrity::Objects).unwrap();
+    setup.extend_from_slice(default_checks.bytes());
     let context = SetupContext::from_image_declaration(
         input.info,
         crate::Coding::Lossy,

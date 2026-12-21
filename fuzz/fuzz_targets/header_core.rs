@@ -7,7 +7,7 @@
 
 include!("common_core.rs");
 
-use imij::{header, previews, probe, supported_profiles};
+use imij::{header, previews, probe, supported_features};
 
 pub fn run(data: &[u8]) {
     if let Ok(h) = header(data) {
@@ -28,9 +28,7 @@ pub fn run(data: &[u8]) {
         let _ = h.lossy_color;
         let _ = h.decode_speed;
         let _ = h.orientation;
-        for p in &h.profiles {
-            let _ = (p.profile, p.major, p.minor);
-        }
+        let _ = h.features.bits();
     }
     if let Ok((info, meta)) = probe(data) {
         let _ = (info.width(), info.height(), info.channels(), info.sample());
@@ -55,5 +53,5 @@ pub fn run(data: &[u8]) {
             let _ = p.len();
         }
     }
-    let _ = supported_profiles().len();
+    let _ = supported_features().bits();
 }

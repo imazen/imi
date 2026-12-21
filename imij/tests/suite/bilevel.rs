@@ -10,7 +10,7 @@ use imij::planes::Rect;
 use imij::region::decode_region_threads;
 use imij::{
     Channels, Error, Feature, FrameConfig, FrameDecoder, FrameEncoder, ImageInfo, ImiEncoderConfig,
-    Metadata, Profile, ProfileVersion, SampleType, decode, header,
+    Metadata, SampleType, decode, header,
 };
 
 /// A page-like 1-bit plane (true = ink): lines of random glyphs made of
@@ -105,19 +105,12 @@ fn adaptive_working_cap_preserves_selected_bilevel() {
     assert_eq!(outputs[0].data(), outputs[1].data());
 }
 
-const BILEVEL_0_1: ProfileVersion = ProfileVersion {
-    profile: Profile::Bilevel,
-    major: 0,
-    minor: 1,
-};
-
 /// Bilevel stripes chosen, declared and decoded through every whole-image
 /// route.
 fn check(px: &[u8], info: &ImageInfo, cfg: &ImiEncoderConfig) -> Vec<u8> {
     let file = enc(px, info, cfg);
     let h = header(&file).unwrap();
     assert!(h.features.contains(Feature::Bilevel), "{info:?}");
-    assert!(h.profiles.contains(&BILEVEL_0_1));
     assert!(decode_all(&file, info) == px, "{info:?}");
     file
 }

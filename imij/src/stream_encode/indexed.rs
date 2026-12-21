@@ -90,19 +90,20 @@ pub(super) fn build_v4_prefix(
     if head.len() > 64 << 10 {
         return Err(Error::TooLarge);
     }
+    let checks = crate::v4::OwnedChecks::from_integrity(ObjectIntegrity::Objects).unwrap();
     let mut setup_body = Vec::new();
     setup_body
-        .try_reserve_exact(head.len().checked_add(40).ok_or(Error::TooLarge)?)
+        .try_reserve_exact(
+            head.len()
+                .checked_add(40 + checks.bytes().len())
+                .ok_or(Error::TooLarge)?,
+        )
         .map_err(|_| Error::TooLarge)?;
-    for value in [
-        grid_x,
-        1u64,
-        TileOrder::Raster.wire_value(),
-        ObjectIntegrity::Objects.wire_value(),
-    ] {
+    for value in [grid_x, 1u64, TileOrder::Raster.wire_value()] {
         crate::put_varint(&mut setup_body, value);
     }
     setup_body.extend_from_slice(&head);
+    setup_body.extend_from_slice(checks.bytes());
     let context = SetupContext::from_image_declaration(&info, Coding::Lossless, None, &setup_body)?;
     let mut setup = Vec::new();
     setup
@@ -233,7 +234,7 @@ pub(super) fn stream_unit_object(
     crate::put_varint(&mut head, payload_with_trailer);
     head.extend_from_slice(&id_bytes[..id_len]);
 
-    let mut hash = context.object_hash();
+    let mut hash = context.encoded_xxh3_128_hash();
     hash.update(&head);
     writer.write_all(&head)?;
 

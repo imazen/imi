@@ -11,6 +11,7 @@ pub enum CheckScope {
     GroupPixels = 0,
     TilePixels = 1,
     EncodedObject = 2,
+    EncodedTile = 3,
 }
 
 /// Aggregate admission ceilings for one image's check declarations.
@@ -42,44 +43,45 @@ pub struct CheckDescriptor<'a> {
 }
 
 impl CheckDescriptor<'_> {
+    /// A built-in digest declaration using the unified `HashAlgorithm` wire registry (`0..=6`).
+    pub const fn from_hash(algorithm: HashAlgorithm) -> Self {
+        Self {
+            suite_id: algorithm.wire() as u64,
+            result_bytes: algorithm.width(),
+            parameters: &[],
+        }
+    }
+
     /// A built-in XXH3 declaration, using its frozen seed/default secret.
     pub fn xxh3(algorithm: HashAlgorithm) -> Result<Self, Error> {
         if !matches!(algorithm, HashAlgorithm::Xxh3_64 | HashAlgorithm::Xxh3_128) {
             return Err(Error::InvalidInput("V4 check requires an XXH3 algorithm"));
         }
-        Ok(Self {
-            suite_id: u64::from(algorithm.wire()),
-            result_bytes: algorithm.width(),
-            parameters: &[],
-        })
+        Ok(Self::from_hash(algorithm))
     }
 
     pub(crate) fn algorithm(self) -> Option<HashAlgorithm> {
-        match self.suite_id {
-            0 => Some(HashAlgorithm::Xxh3_64),
-            1 => Some(HashAlgorithm::Xxh3_128),
-            2 => HashAlgorithm::from_wire(2),
-            5 => match self.result_bytes {
-                32 => HashAlgorithm::from_wire(2),
-                64 => HashAlgorithm::from_wire(5),
-                128 => HashAlgorithm::from_wire(6),
-                _ => None,
-            },
-            _ => None,
+        if !self.parameters.is_empty() {
+            return None;
         }
+        let id = u8::try_from(self.suite_id).ok()?;
+        let algorithm = HashAlgorithm::from_wire(id)?;
+        (self.result_bytes == algorithm.width()).then_some(algorithm)
     }
 
     fn admit(self, remaining: &mut CheckLimits) -> Result<(), Error> {
         if self.result_bytes == 0 {
             return Err(Error::Corrupt("empty V4 integrity result"));
         }
+        // Suite IDs 0..=6 match HashAlgorithm::wire() 1-to-1; 7..=15 are
+        // reserved for future unkeyed hashes; 16+ are opaque keyed/signature suites.
         let invalid = match self.suite_id {
             0 => self.result_bytes != 8 || !self.parameters.is_empty(),
             1 => self.result_bytes != 16 || !self.parameters.is_empty(),
-            2 => self.result_bytes != 32 || !self.parameters.is_empty(),
-            3 => self.result_bytes != 32,
-            4 => self.result_bytes != 64,
-            5 => !matches!(self.result_bytes, 32 | 64 | 128) || !self.parameters.is_empty(),
+            2 | 3 => self.result_bytes != 32 || !self.parameters.is_empty(),
+            4 | 5 => self.result_bytes != 64 || !self.parameters.is_empty(),
+            6 => self.result_bytes != 128 || !self.parameters.is_empty(),
+            7..=15 => !self.parameters.is_empty(),
             _ => false,
         };
         if invalid {
@@ -186,10 +188,10 @@ pub struct CheckResult<'a> {
     pub bytes: &'a [u8],
 }
 
-/// Independent group-pixel, tile-pixel and encoded-object check lists.
+/// Independent group-pixel, tile-pixel, encoded-object and encoded-tile check lists.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Checks<'a> {
-    lists: [CheckList<'a>; 3],
+    lists: [CheckList<'a>; 4],
 }
 
 impl<'a> Checks<'a> {
@@ -247,10 +249,10 @@ impl<'a> Checks<'a> {
     pub fn read(input: &'a [u8], mut remaining: CheckLimits) -> Result<(Self, usize), Error> {
         let mut r = ByteReader::new(input);
         let flags = r.varint()?;
-        if flags & !7 != 0 {
+        if flags & !15 != 0 {
             return Err(Error::Unsupported("V4 integrity scopes"));
         }
-        let mut lists = [CheckList::default(); 3];
+        let mut lists = [CheckList::default(); 4];
         for (scope, list) in lists.iter_mut().enumerate() {
             if flags & (1 << scope) == 0 {
                 continue;
@@ -284,10 +286,11 @@ impl<'a> Checks<'a> {
     }
 
     /// Append declarations atomically after validating all descriptors. The
-    /// three slices are group pixels, tile pixels and encoded objects, in order.
+    /// four slices are group pixels, tile pixels, encoded objects, and encoded
+    /// tiles, in order.
     pub fn append(
         out: &mut Vec<u8>,
-        lists: [&[CheckDescriptor<'_>]; 3],
+        lists: [&[CheckDescriptor<'_>]; 4],
         mut remaining: CheckLimits,
     ) -> Result<(), Error> {
         let mut flags = 0u64;
@@ -386,6 +389,10 @@ impl OwnedChecks {
                 "encoded object checks",
                 alloc::format!("{}", checks.list(CheckScope::EncodedObject).len())
             );
+            crate::trace::tnote!(
+                "encoded tile checks",
+                alloc::format!("{}", checks.list(CheckScope::EncodedTile).len())
+            );
             crate::trace::exit_addr(start.plus(used));
         }
         use crate::parse::limits::Admission;
@@ -414,9 +421,182 @@ impl OwnedChecks {
         .0
     }
 
-    #[cfg(feature = "encode")]
+    pub(crate) fn from_integrity(mode: super::ObjectIntegrity) -> Option<Arc<Self>> {
+        let encoded: &[u8] = match mode {
+            super::ObjectIntegrity::None => return None,
+            // flags=4 (EncodedObject), count=1, suite=1 (Xxh3_128), width=16, params=0
+            super::ObjectIntegrity::Objects => &[4, 1, 1, 16, 0],
+            // flags=12 (EncodedObject | EncodedTile), each [Xxh3_128]
+            super::ObjectIntegrity::ObjectsAndTiles => &[12, 1, 1, 16, 0, 1, 1, 16, 0],
+        };
+        Some(Arc::new(Self {
+            encoded: encoded.into(),
+        }))
+    }
+
+    pub(crate) fn merge(
+        base: Option<&Arc<Self>>,
+        extra: Checks<'_>,
+    ) -> Result<Option<Arc<Self>>, Error> {
+        let base_checks = base.map(|b| b.get()).unwrap_or_default();
+        let mut merged_vecs: [Vec<CheckDescriptor<'_>>; 4] = Default::default();
+        let scopes = [
+            CheckScope::GroupPixels,
+            CheckScope::TilePixels,
+            CheckScope::EncodedObject,
+            CheckScope::EncodedTile,
+        ];
+        for (slot, scope) in merged_vecs.iter_mut().zip(scopes) {
+            for d in base_checks
+                .list(scope)
+                .iter()
+                .chain(extra.list(scope).iter())
+            {
+                if !slot.contains(&d) {
+                    slot.push(d);
+                }
+            }
+            slot.sort_by(|a, b| (a.suite_id, a.parameters).cmp(&(b.suite_id, b.parameters)));
+        }
+        if merged_vecs.iter().all(Vec::is_empty) {
+            return Ok(None);
+        }
+        let mut bytes = Vec::new();
+        Checks::append(
+            &mut bytes,
+            [
+                &merged_vecs[0],
+                &merged_vecs[1],
+                &merged_vecs[2],
+                &merged_vecs[3],
+            ],
+            CheckLimits::default(),
+        )?;
+        Ok(Some(Arc::new(Self {
+            encoded: bytes.into_boxed_slice(),
+        })))
+    }
+
+    pub(crate) fn merge_integrity(
+        checks: Option<Arc<Self>>,
+        mode: super::ObjectIntegrity,
+    ) -> Result<Option<Arc<Self>>, Error> {
+        let Some(base) = Self::from_integrity(mode) else {
+            return Ok(checks);
+        };
+        let Some(extra) = checks else {
+            return Ok(Some(base));
+        };
+        Self::merge(Some(&base), extra.get())
+    }
+
     pub(crate) fn bytes(&self) -> &[u8] {
         &self.encoded
+    }
+
+    pub(crate) fn is_single_xxh3_128_encoded(&self) -> bool {
+        let list = self.get().list(CheckScope::EncodedObject);
+        list.len() == 1
+            && list.iter().next().is_some_and(|d| {
+                d.suite_id == u64::from(HashAlgorithm::Xxh3_128.wire())
+                    && d.result_bytes == HashAlgorithm::Xxh3_128.width()
+                    && d.parameters.is_empty()
+            })
+    }
+
+    pub(crate) fn tile_hashers(
+        &self,
+        context: &super::SetupContext,
+    ) -> Result<Vec<(u64, crate::Hasher)>, Error> {
+        let list = self.get().list(CheckScope::EncodedTile);
+        if list.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        for descriptor in list.iter() {
+            if let Some(algorithm) = descriptor.algorithm() {
+                let mut hash = crate::Hasher::new(algorithm);
+                hash.update(b"IMI/v4/tile-check\0");
+                hash.update(context.for_encoded_suite(descriptor.suite_id));
+                out.try_reserve(1).map_err(|_| Error::TooLarge)?;
+                out.push((descriptor.suite_id, hash));
+            }
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn tile_hashers_strict(
+        &self,
+        context: &super::SetupContext,
+    ) -> Result<Vec<(u64, crate::Hasher)>, Error> {
+        let list = self.get().list(CheckScope::EncodedTile);
+        if list.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(list.len())
+            .map_err(|_| Error::TooLarge)?;
+        for descriptor in list.iter() {
+            let algorithm = descriptor
+                .algorithm()
+                .ok_or(Error::Unsupported("V4 integrity suite"))?;
+            let mut hash = crate::Hasher::new(algorithm);
+            hash.update(b"IMI/v4/tile-check\0");
+            hash.update(context.for_encoded_suite(descriptor.suite_id));
+            out.push((descriptor.suite_id, hash));
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn encoded_tile_results(
+        &self,
+        hashers: &[(u64, crate::Hasher)],
+        tail_prefix: &[u8],
+    ) -> Result<Vec<u8>, Error> {
+        let list = self.get().list(CheckScope::EncodedTile);
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(list.result_bytes())
+            .map_err(|_| Error::TooLarge)?;
+        for (descriptor, (_, hash)) in list.iter().zip(hashers.iter()) {
+            debug_assert_eq!(
+                descriptor.algorithm().map(|a| u64::from(a.wire())),
+                Some(descriptor.suite_id)
+            );
+            let mut h = hash.clone();
+            h.update(tail_prefix);
+            values.extend_from_slice(h.finish().as_bytes());
+        }
+        Ok(values)
+    }
+
+    pub(crate) fn verify_encoded_tile<C: Fn() -> bool + Sync>(
+        &self,
+        hashers: &[(u64, crate::Hasher)],
+        tail_prefix: &[u8],
+        values: &[u8],
+        session: &crate::decode_resources::DecodeSession<C>,
+    ) -> Result<(), Error> {
+        let list = self.get().list(CheckScope::EncodedTile);
+        let results = list.results(values)?;
+        if !session.v4_pixel_checks(CheckScope::EncodedTile) {
+            return Ok(());
+        }
+        if !list.is_empty() {
+            session.adapter_work(tail_prefix.len() as u128 + list.len() as u128)?;
+        }
+        let mut idx = 0usize;
+        for result in results {
+            if result.check.algorithm().is_some() {
+                let mut h = hashers[idx].1.clone();
+                idx += 1;
+                h.update(tail_prefix);
+                if h.finish().as_bytes() != result.bytes {
+                    return Err(Error::Corrupt("V4 tile checksum mismatch"));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn width(&self, scope: CheckScope) -> usize {
@@ -482,15 +662,14 @@ impl OwnedChecks {
         parts: &[&[u8]],
         values: &[u8],
         session: &crate::decode_resources::DecodeSession<C>,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let list = self.get().list(CheckScope::EncodedObject);
         let results = list.results(values)?;
-        if !session.v4_pixel_checks(CheckScope::EncodedObject) {
-            return Ok(());
+        if list.is_empty() || !session.v4_pixel_checks(CheckScope::EncodedObject) {
+            return Ok(false);
         }
-        if !list.is_empty() {
-            session.adapter_work(list.len() as u128)?;
-        }
+        session.adapter_work(list.len() as u128)?;
+        let mut all_known = true;
         for result in results {
             if let Some(algorithm) = result.check.algorithm() {
                 let mut hash = crate::Hasher::new(algorithm);
@@ -505,9 +684,11 @@ impl OwnedChecks {
                 if hash.finish().as_bytes() != result.bytes {
                     return Err(Error::Corrupt("V4 encoded check mismatch"));
                 }
+            } else {
+                all_known = false;
             }
         }
-        Ok(())
+        Ok(all_known)
     }
 
     pub(crate) fn verify_pixels<C: Fn() -> bool + Sync>(
@@ -659,7 +840,12 @@ mod tests {
         let group = [CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64).unwrap()];
         let tile = [CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128).unwrap()];
         let mut encoded = Vec::new();
-        Checks::append(&mut encoded, [&group, &tile, &[]], CheckLimits::default()).unwrap();
+        Checks::append(
+            &mut encoded,
+            [&group, &tile, &[], &[]],
+            CheckLimits::default(),
+        )
+        .unwrap();
         assert_eq!(encoded, [3, 1, 0, 8, 0, 1, 1, 16, 0]);
         let length = encoded.len();
         encoded.extend_from_slice(b"following setup");
@@ -680,7 +866,8 @@ mod tests {
             tile
         );
         assert!(checks.list(CheckScope::EncodedObject).is_empty());
-        for flags in 0..8 {
+        assert!(checks.list(CheckScope::EncodedTile).is_empty());
+        for flags in 0..16 {
             let mut bytes = Vec::new();
             let list: &[CheckDescriptor<'_>] = &group;
             let lists = core::array::from_fn(|i| if flags & (1 << i) != 0 { list } else { &[] });
@@ -691,6 +878,7 @@ mod tests {
                 CheckScope::GroupPixels,
                 CheckScope::TilePixels,
                 CheckScope::EncodedObject,
+                CheckScope::EncodedTile,
             ] {
                 assert_eq!(
                     !parsed.list(scope).is_empty(),
@@ -711,7 +899,12 @@ mod tests {
             },
         ];
         let mut bytes = Vec::new();
-        Checks::append(&mut bytes, [&descriptors, &[], &[]], CheckLimits::default()).unwrap();
+        Checks::append(
+            &mut bytes,
+            [&descriptors, &[], &[], &[]],
+            CheckLimits::default(),
+        )
+        .unwrap();
         let (checks, _) = Checks::read(&bytes, CheckLimits::default()).unwrap();
         let list = checks.list(CheckScope::GroupPixels);
         assert_eq!(list.result_bytes(), 72);
@@ -732,10 +925,16 @@ mod tests {
     fn canonical_framing_and_admission_fail_before_allocation() {
         for bytes in [
             &[1, 0][..],
-            &[8],
+            &[16],
             &[1, 1, 0, 16, 0],
             &[1, 1, 1, 8, 0],
             &[1, 1, 0, 8, 1, 0],
+            &[1, 1, 3, 64, 0],
+            &[1, 1, 3, 32, 1, 0],
+            &[1, 1, 4, 32, 0],
+            &[1, 1, 5, 32, 0],
+            &[1, 1, 6, 64, 0],
+            &[1, 1, 7, 32, 1, 0],
             &[1, 2, 1, 16, 0, 0, 8, 0],
             &[1, 2, 0, 8, 0, 0, 8, 0],
             &[1, 1, 2, 0, 0],
@@ -767,7 +966,14 @@ mod tests {
         ));
         let mut out = vec![0xaa];
         let duplicate = [CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64).unwrap(); 2];
-        assert!(Checks::append(&mut out, [&duplicate, &[], &[]], CheckLimits::default()).is_err());
+        assert!(
+            Checks::append(
+                &mut out,
+                [&duplicate, &[], &[], &[]],
+                CheckLimits::default()
+            )
+            .is_err()
+        );
         assert_eq!(out, [0xaa]);
     }
 
@@ -781,7 +987,12 @@ mod tests {
             })
             .collect();
         let mut wire = Vec::new();
-        Checks::append(&mut wire, [&declarations, &[], &[]], CheckLimits::default()).unwrap();
+        Checks::append(
+            &mut wire,
+            [&declarations, &[], &[], &[]],
+            CheckLimits::default(),
+        )
+        .unwrap();
         let (checks, used) = Checks::read(&wire, CheckLimits::default()).unwrap();
         assert_eq!(used, wire.len());
         let list = checks.list(CheckScope::GroupPixels);
@@ -793,9 +1004,28 @@ mod tests {
             parameters: &[],
         });
         assert!(matches!(
-            Checks::append(&mut wire, [&declarations, &[], &[]], CheckLimits::default()),
+            Checks::append(
+                &mut wire,
+                [&declarations, &[], &[], &[]],
+                CheckLimits::default()
+            ),
             Err(Error::TooLarge)
         ));
+    }
+
+    #[test]
+    fn unified_hash_algorithm_registry_matches_all_enabled_suites() {
+        let input = b"unified hash suite preimage";
+        for id in 0u8..=6 {
+            if let Some(algo) = HashAlgorithm::from_wire(id) {
+                let desc = CheckDescriptor::from_hash(algo);
+                assert_eq!(desc.suite_id, u64::from(id));
+                assert_eq!(desc.result_bytes, algo.width());
+                assert_eq!(desc.algorithm(), Some(algo));
+                let expected = algo.digest(input);
+                desc.verify_bytes(input, expected.as_bytes()).unwrap();
+            }
+        }
     }
 
     #[cfg(feature = "blake3")]
