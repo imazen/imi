@@ -285,7 +285,7 @@ mod tests {
             .collect();
         for config in [
             ImiEncoderConfig::default(),
-            ImiEncoderConfig::quick(),
+            ImiEncoderConfig::lossless(),
             ImiEncoderConfig::lossy(85.0),
         ] {
             let bytes = config

@@ -42,29 +42,26 @@ simpler decoders.
 | 5 | `float_shift` | a coded channel uses map mode 8 | that map mode (2.1) |
 | 6 | `offset_map` | a coded channel uses map mode 7 | that map mode (32- and 64-bit samples only) |
 | 7 | `superblocks` | the lossy payload uses superblocks | partition settings and merged block reconstruction (2.9) |
-| 8 | `bilevel` | a lossless payload has bilevel stripes | lossless head record 25 and stripe layout bytes 0x81 and 0x82 (2.10) |
-| 9 | `samples_32` | implied by `sample` 3-5 and 8-10; declared for an i32 DC image (`dc_storage = 1`) and for frames or pages that need it | 32-bit sample coding: the 32-bit sample maps (2.1), `ctx_shift` (3.1/3.3), the second extra-bits pull (3.1), 32-bit arithmetic |
-| 10 | `lossy` | implied by `coding` 1 or 2; declared for frames or pages that are lossy when the outer header's `coding` is 0 | the lossy payload (2.8, docs/LOSSY.md) |
-| 11 | `small_transforms` | the lossy payload codes color planes as four 4x4 transforms | plane plans, joint partition map and 4x4 reconstruction (2.11) |
-| 12 | `alpha_interpretation` | alpha mode 2 or 3 | explicit opaque alpha or undefined stored padding (1.0) |
-| 13 | `pixel_models` | channel layouts 5–10 | native CMYK, Oklab, Scalar and Perceptual storage and slot order (1.0, 2.2) |
-| 14 | `quick_pixels` | lossless head presence bit 3 | exact sample-word packets and raw units (2.13) |
-| 15 | `quick_bit_smarts` | lossless head presence bit 4 | exact byte-plane bit packing and optional packets (2.13.1) |
-| 16 | `template_palettes` | a lossless payload has template palette stripes | lossless head record 35 and stripe layout byte 0x83 (2.14) |
-| 17 | `value_tables` | a coded channel uses map mode 9 | that map mode and its table (2.1) |
-| 18 | `adaptive_color` | a lossless payload has adaptive pixel-color stripes | stripe layout byte 4 and its per-lane weight bitstream (2.4.1) |
-| 19 | `adaptive_models` | a V4 lossless payload uses the unified V4 Adaptive Model Table | V4 lossless head presence bit 7 and `AdaptiveModelTable` for baseline groups |
-| 20 | `zstd_groups` | a V4 lossless payload uses bounded single-segment Zstd filter groups | V4 lossless head presence bit 5 and [method 2](filters.md) |
-| 21 | `zstd_dict` | a V4 lossless payload carries a shared Zstd context blob | V4 lossless head presence bit 6 and its flagged dictionary blob |
-| 22 | `fast_lz` | a V4 lossless payload uses bounded MinLZ or misa77 groups | V4 lossless head presence bit 8 and [methods 3 and 4](filters.md) |
-| 23 | `parametric_cicp` | header record 31 or plane directory record 103 carries parametric CICP color parameters | critical header record 31 (`HEADER_PARAMETRIC_CICP`), `gMAP` bit 2, and plane directory record 103 |
-| 24 | `planar` | header record 33 declares a native multi-plane V4 image with Option A `DATA` framing | critical header record 33 (`HEADER_PLANAR`) and Option A per-plane `DATA` framing |
+| 8 | `samples_32` | implied by `sample` 3-5 and 8-10; declared for an i32 DC image (`dc_storage = 1`) and for frames or pages that need it | 32-bit sample coding: the 32-bit sample maps (2.1), `ctx_shift` (3.1/3.3), the second extra-bits pull (3.1), 32-bit arithmetic |
+| 9 | `lossy` | implied by `coding` 1 or 2; declared for frames or pages that are lossy when the outer header's `coding` is 0 | the lossy payload (2.8, docs/LOSSY.md) |
+| 10 | `small_transforms` | the lossy payload codes color planes as four 4x4 transforms | plane plans, joint partition map and 4x4 reconstruction (2.11) |
+| 11 | `alpha_interpretation` | alpha mode 2 or 3 | explicit opaque alpha or undefined stored padding (1.0) |
+| 12 | `pixel_models` | channel layouts 5–10 | native CMYK, Oklab, Scalar and Perceptual storage and slot order (1.0, 2.2) |
+| 13 | `template_palettes` | a lossless payload has template palette stripes (including 1-bit / 2-color binary stripes) | lossless head record 35 and stripe layout bytes 0x81, 0x83, 0x84 (2.14) |
+| 14 | `value_tables` | a coded channel uses map mode 9 | that map mode and its table (2.1) |
+| 15 | `adaptive_color` | a lossless payload has adaptive pixel-color stripes | stripe layout byte 4 and its per-lane weight bitstream (2.4.1) |
+| 16 | `adaptive_models` | a V4 lossless payload uses the unified V4 Adaptive Model Table | V4 lossless head presence bit 5 and `AdaptiveModelTable` for baseline groups |
+| 17 | `zstd_groups` | a V4 lossless payload uses bounded single-segment Zstd filter groups | V4 lossless head presence bit 3 and [method 2](filters.md) |
+| 18 | `zstd_dict` | a V4 lossless payload carries a shared Zstd context blob | V4 lossless head presence bit 4 and its flagged dictionary blob |
+| 19 | `fast_lz` | a V4 lossless payload uses bounded MinLZ or misa77 groups | V4 lossless head presence bit 6 and [methods 3 and 4](filters.md) |
+| 20 | `parametric_cicp` | header record 31 or plane directory record 103 carries parametric CICP color parameters | critical header record 31 (`HEADER_PARAMETRIC_CICP`), `gMAP` bit 2, and plane directory record 103 |
+| 21 | `planar` | header record 33 declares a native multi-plane V4 image with Option A `DATA` framing | critical header record 33 (`HEADER_PLANAR`) and Option A per-plane `DATA` framing |
 
 * **Gated syntax requires its feature.** In a file whose feature set lacks
   a feature, its gated syntax is `Corrupt`; a decoder without the feature
   has already failed with `Unsupported` at the header. A decoder checks this
   where it reads the syntax, against its own file's feature set.
-* **Unknown feature bits** (ids 25 and up,
+* **Unknown feature bits** (ids 22 and up,
   wherever they sit in a mask of any length): `Unsupported` until implemented.
 * **Over-declaring is allowed**: a file may declare a feature it does not
   use, an implied one included.
@@ -85,7 +82,7 @@ simpler decoders.
   feature id and gates it, so an older decoder fails at the header. Readers
   keep reporting such unknown syntax as `Unsupported` where they meet it
   (0.3); a file that follows this rule fails at the header first.
-* Feature ids are dense (`0..=24`, zero gaps) pre-freeze and frozen once
+* Feature ids are dense (`0..=21`, zero gaps) pre-freeze and frozen once
   shipped; a changed meaning gets a new id. Ids 0-6 fit in one mask byte,
   7-13 in two, 14-20 in three, 21-27 in four; the mask has no length limit
   (1.0), so ids never run out. `samples_32` and `lossy` sit in a mask only
@@ -204,7 +201,6 @@ table and the feature table against `imij/src/registry.rs`. Assignments
 | 19 | lossless head | near-lossless bounds | critical | near_lossless | HEAD_NEAR |
 | 21 | lossy head | superblocks declaration | critical | superblocks | HEAD_SUPERBLOCKS |
 | 23 | lossy head | joint superblock and small-transform map | critical | small_transforms | HEAD_SMALL_TRANSFORMS |
-| 25 | lossless head | bilevel probability table | critical | bilevel | HEAD_BILEVEL |
 | 35 | lossless head | template palette tables | critical | template_palettes | HEAD_TEMPLATE |
 | 111 | frame records | earlier image ordinal and decoded raster hash | critical | none | FRAME_REFERENCE |
 | 51 | unit records | DC image stripe | critical | lossy | UNIT_DC |

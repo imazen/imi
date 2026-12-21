@@ -316,7 +316,7 @@ fn bilevel(f: &mut Fixtures<'_>) {
                     .unwrap();
                 let features = imij::header(&enc).unwrap().features;
                 assert!(
-                    features.contains(imij::Feature::Bilevel),
+                    features.contains(imij::Feature::TemplatePalettes),
                     "bilevel fixture {channels:?}/{sample:?} groups={groups:?}: {features:?}"
                 );
                 let name = format!("bilevel-s{si}-c{ci}-g{}", groups.unwrap_or(0));

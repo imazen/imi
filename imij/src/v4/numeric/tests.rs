@@ -22,82 +22,74 @@ fn coverage_rectangles_preserve_native_bits_between_uniform_boundaries() {
         SampleType::F64,
     ] {
         for channels in [Channels::Gray, Channels::Rgba] {
-            for quick in [false, true] {
-                let info = ImageInfo::new(23, 17, channels, sample);
-                let stride = info.row_bytes() + 13;
-                let pixels: Vec<u8> = (0..stride * 17)
-                    .map(|i| (i * 47 + i / 7 * 13) as u8)
-                    .collect();
-                let cfg = if quick {
-                    GroupEncodeConfig::new(9, 7, 8 << 20)
-                        .with_quick_bit_smarts(crate::QuickBitSmarts::Off)
-                } else {
-                    GroupEncodeConfig::new(9, 7, 8 << 20)
-                };
-                let (_, head) = GroupEncodeSession::nested(info.clone(), cfg).unwrap();
-                let session = DecodeSession::new(DecodePolicy::default());
-                let model =
-                    NumericModel::read_root(info.clone(), &head, Features::ALL, &session).unwrap();
-                for rect in [
-                    crate::planes::Rect::new(0, 3, 9, 5),
-                    crate::planes::Rect::new(9, 8, 9, 4),
-                    crate::planes::Rect::new(18, 12, 5, 5),
-                ] {
-                    let mut local = info.clone();
-                    local.height = rect.height();
-                    let mut local_cfg = cfg;
-                    local_cfg.rows = rect.height();
-                    let (mut encoder, _) = GroupEncodeSession::nested(local, local_cfg).unwrap();
-                    let at =
-                        rect.y() as usize * stride + rect.x() as usize * info.bytes_per_pixel();
-                    let (encoded, start) = encoder
-                        .encode_rectangle(
-                            GroupRect {
-                                x: rect.x(),
-                                y: 0,
-                                width: rect.width(),
-                                height: rect.height(),
-                            },
-                            &pixels[at..],
-                            stride,
-                        )
-                        .unwrap();
-                    let mut record = ByteReader::new(&encoded[start..]);
-                    assert_eq!(record.varint().unwrap(), crate::registry::UNIT_STRIPE);
-                    let length = record.var_usize().unwrap();
-                    let entropy = record.bytes(length).unwrap();
-                    let row = rect.width() as usize * info.bytes_per_pixel();
-                    let out_stride = row + 17;
-                    let mut output = vec![0xd5; out_stride * rect.height() as usize];
-                    model
-                        .decode_rectangle(rect, entropy, &mut output, out_stride, &session)
-                        .unwrap();
-                    for y in 0..rect.height() as usize {
-                        assert_eq!(
-                            &output[y * out_stride..y * out_stride + row],
-                            &pixels[at + y * stride..at + y * stride + row]
-                        );
-                        assert!(
-                            output[y * out_stride + row..(y + 1) * out_stride]
-                                .iter()
-                                .all(|&b| b == 0xd5)
-                        );
-                    }
-                }
-                let mut output = vec![0x93; 1024];
-                for rect in [
-                    crate::planes::Rect::new(1, 0, 9, 5),
-                    crate::planes::Rect::new(0, 0, 8, 5),
-                    crate::planes::Rect::new(0, 0, 9, 8),
-                    crate::planes::Rect::new(0, 16, 9, 2),
-                ] {
-                    assert!(
-                        model
-                            .decode_rectangle(rect, &[], &mut output, 256, &session)
-                            .is_err()
+            let info = ImageInfo::new(23, 17, channels, sample);
+            let stride = info.row_bytes() + 13;
+            let pixels: Vec<u8> = (0..stride * 17)
+                .map(|i| (i * 47 + i / 7 * 13) as u8)
+                .collect();
+            let cfg = GroupEncodeConfig::new(9, 7, 8 << 20);
+            let (_, head) = GroupEncodeSession::nested(info.clone(), cfg).unwrap();
+            let session = DecodeSession::new(DecodePolicy::default());
+            let model =
+                NumericModel::read_root(info.clone(), &head, Features::ALL, &session).unwrap();
+            for rect in [
+                crate::planes::Rect::new(0, 3, 9, 5),
+                crate::planes::Rect::new(9, 8, 9, 4),
+                crate::planes::Rect::new(18, 12, 5, 5),
+            ] {
+                let mut local = info.clone();
+                local.height = rect.height();
+                let mut local_cfg = cfg;
+                local_cfg.rows = rect.height();
+                let (mut encoder, _) = GroupEncodeSession::nested(local, local_cfg).unwrap();
+                let at = rect.y() as usize * stride + rect.x() as usize * info.bytes_per_pixel();
+                let (encoded, start) = encoder
+                    .encode_rectangle(
+                        GroupRect {
+                            x: rect.x(),
+                            y: 0,
+                            width: rect.width(),
+                            height: rect.height(),
+                        },
+                        &pixels[at..],
+                        stride,
+                    )
+                    .unwrap();
+                let mut record = ByteReader::new(&encoded[start..]);
+                assert_eq!(record.varint().unwrap(), crate::registry::UNIT_STRIPE);
+                let length = record.var_usize().unwrap();
+                let entropy = record.bytes(length).unwrap();
+                let row = rect.width() as usize * info.bytes_per_pixel();
+                let out_stride = row + 17;
+                let mut output = vec![0xd5; out_stride * rect.height() as usize];
+                model
+                    .decode_rectangle(rect, entropy, &mut output, out_stride, &session)
+                    .unwrap();
+                for y in 0..rect.height() as usize {
+                    assert_eq!(
+                        &output[y * out_stride..y * out_stride + row],
+                        &pixels[at + y * stride..at + y * stride + row]
                     );
-                    assert!(output.iter().all(|&b| b == 0x93));
+                    assert!(
+                        output[y * out_stride + row..(y + 1) * out_stride]
+                            .iter()
+                            .all(|&b| b == 0xd5)
+                    );
                 }
+            }
+            let mut output = vec![0x93; 1024];
+            for rect in [
+                crate::planes::Rect::new(1, 0, 9, 5),
+                crate::planes::Rect::new(0, 0, 8, 5),
+                crate::planes::Rect::new(0, 0, 9, 8),
+                crate::planes::Rect::new(0, 16, 9, 2),
+            ] {
+                assert!(
+                    model
+                        .decode_rectangle(rect, &[], &mut output, 256, &session)
+                        .is_err()
+                );
+                assert!(output.iter().all(|&b| b == 0x93));
             }
         }
     }
@@ -106,46 +98,40 @@ fn coverage_rectangles_preserve_native_bits_between_uniform_boundaries() {
 #[test]
 fn large_canvas_tail_group_identity_does_not_narrow_to_pointer_width() {
     use crate::stream_encode::GroupRect;
-    for quick in [false, true] {
-        let info = ImageInfo::new(1_000_000, 1_000_000, Channels::Gray, SampleType::U16);
-        let cfg = if quick {
-            GroupEncodeConfig::new(9, 7, 8 << 20).with_quick_bit_smarts(crate::QuickBitSmarts::Off)
-        } else {
-            GroupEncodeConfig::new(9, 7, 8 << 20)
-        };
-        let (mut encoder, head) = GroupEncodeSession::nested(info.clone(), cfg).unwrap();
-        let session = DecodeSession::new(DecodePolicy::default());
-        let model = NumericModel::read_root(info, &head, Features::ALL, &session).unwrap();
-        let id = model.group_count() - 1;
-        assert!(id > u64::from(u32::MAX));
-        let rect = model.group_rect(id).unwrap();
-        assert_eq!(rect, crate::planes::Rect::new(999_999, 999_999, 1, 1));
-        let pixels = [0x2f, 0x91];
-        let (encoded, start) = encoder
-            .encode_rectangle(
-                GroupRect {
-                    x: 999_999,
-                    y: 999_999,
-                    width: 1,
-                    height: 1,
-                },
-                &pixels,
-                2,
-            )
-            .unwrap();
-        let mut record = ByteReader::new(&encoded[start..]);
-        record.varint().unwrap();
-        let length = record.var_usize().unwrap();
-        let entropy = record.bytes(length).unwrap();
-        let mut output = [0; 2];
-        assert_eq!(
-            model
-                .decode_group(id, entropy, &mut output, 2, &session)
-                .unwrap(),
-            rect
-        );
-        assert_eq!(output, pixels);
-    }
+    let info = ImageInfo::new(1_000_000, 1_000_000, Channels::Gray, SampleType::U16);
+    let cfg = GroupEncodeConfig::new(9, 7, 8 << 20);
+    let (mut encoder, head) = GroupEncodeSession::nested(info.clone(), cfg).unwrap();
+    let session = DecodeSession::new(DecodePolicy::default());
+    let model = NumericModel::read_root(info, &head, Features::ALL, &session).unwrap();
+    let id = model.group_count() - 1;
+    assert!(id > u64::from(u32::MAX));
+    let rect = model.group_rect(id).unwrap();
+    assert_eq!(rect, crate::planes::Rect::new(999_999, 999_999, 1, 1));
+    let pixels = [0x2f, 0x91];
+    let (encoded, start) = encoder
+        .encode_rectangle(
+            GroupRect {
+                x: 999_999,
+                y: 999_999,
+                width: 1,
+                height: 1,
+            },
+            &pixels,
+            2,
+        )
+        .unwrap();
+    let mut record = ByteReader::new(&encoded[start..]);
+    record.varint().unwrap();
+    let length = record.var_usize().unwrap();
+    let entropy = record.bytes(length).unwrap();
+    let mut output = [0; 2];
+    assert_eq!(
+        model
+            .decode_group(id, entropy, &mut output, 2, &session)
+            .unwrap(),
+        rect
+    );
+    assert_eq!(output, pixels);
 }
 
 fn definition(head: &[u8]) -> (NumericGeometry, Vec<u8>) {

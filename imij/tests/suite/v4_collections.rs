@@ -77,7 +77,7 @@ fn collection_primary_rows_and_feed_preserve_coders_late_checksums_and_padding()
         .collect();
     for coding in [
         ImiEncoderConfig::lossless(),
-        ImiEncoderConfig::quick(),
+        ImiEncoderConfig::lossless(),
         ImiEncoderConfig::lossy(73.0),
         ImiEncoderConfig::lossy(73.0).tune_lossy(|t| t.set_entropy(LossyEntropy::SplitHuf)),
     ] {

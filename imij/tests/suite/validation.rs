@@ -14,7 +14,7 @@ fn validate(bytes: &[u8]) -> Result<ValidationReport, Error> {
 fn image() -> Vec<u8> {
     let info = ImageInfo::new(32, 35, Channels::Gray, SampleType::U8);
     let pixels: Vec<u8> = (0..32 * 35).map(|i| (i * 31 + i / 17) as u8).collect();
-    ImiEncoderConfig::quick()
+    ImiEncoderConfig::lossless()
         .with_checksum(false)
         .encode_samples(ImageRef::new(&pixels, 32, &info), &Metadata::default())
         .unwrap()
@@ -40,7 +40,7 @@ fn strict_validation_of_v4_images() {
         .with_checksum(true)
         .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
         .unwrap();
-    let quick = ImiEncoderConfig::quick()
+    let quick = ImiEncoderConfig::lossless()
         .with_checksum(true)
         .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
         .unwrap();
@@ -426,7 +426,7 @@ fn streaming_pixel_checksums_do_not_read_or_write_scratch() {
 #[test]
 fn independent_pages_verify_outer_ordinals_without_scratch() {
     let info = ImageInfo::new(32, 35, Channels::Gray, SampleType::U8);
-    let mut pages = imij::FrameEncoder::pages(imij::FrameConfig::new(ImiEncoderConfig::quick()));
+    let mut pages = imij::FrameEncoder::pages(imij::FrameConfig::new(ImiEncoderConfig::lossless()));
     for value in [7, 91, 138] {
         pages.push_page(&vec![value; 32 * 35], 32, &info).unwrap();
     }

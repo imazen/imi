@@ -5,7 +5,7 @@
 ## 12. Byte-filtered groups
 
 Choose how to arrange the samples and how to compress the resulting bytes.
-All three compressors share [27 filters](byte-filters.md).
+All three compressors share [25 filters](byte-filters.md).
 The image header supplies the channel count and sample type.
 
 ```text
@@ -14,16 +14,16 @@ selector  = (filter << 3) | method
               bits 7…3      bits 2…0
 ```
 
-For example, [filter 15](byte-filters.md#packed-rows-palettes-and-opaque-alpha) predicts packed rows. Its selector is `0x7a` with
-Zstd, `0x7b` with MinLZ and `0x7c` with misa77. The row modes and residuals
+For example, [filter 14](byte-filters.md#packed-rows-palettes-and-opaque-alpha) predicts packed SubGreen rows. Its selector is `0x72` with
+Zstd, `0x73` with MinLZ and `0x74` with misa77. The row modes and residuals
 have the same layout in all three cases. A palette, including a single
 color, goes inside the compressed bytes.
 
 | Method | Exactly one payload | Required setup bit |
 |---|---|---|
-| 2 | [Zstd frame](zstd.md) | 5 |
-| 3 | [MinLZ block](../BYTE_PACK.md#minlz-block) | 8 |
-| 4 | [misa77 stream](../BYTE_PACK.md#misa77-stream) | 8 |
+| 2 | [Zstd frame](zstd.md) | 3 |
+| 3 | [MinLZ block](../BYTE_PACK.md#minlz-block) | 6 |
+| 4 | [misa77 stream](../BYTE_PACK.md#misa77-stream) | 6 |
 
 Methods 2 and 3 have the same meaning in [byte packs](../BYTE_PACK.md).
 Method 4 is available only for pixel groups.
@@ -32,9 +32,9 @@ no separate pack length, filter flags or compressor tag.
 
 **Mixing with [rANS](numeric.md)**
 
-- With bit 5 or 8 set, every kind-59 group carries a selector, even if
+- With bit 3 or 6 set, every kind-59 group carries a selector, even if
   only one method is enabled. Exactly `0x00` selects rANS when permitted.
-- With both bits clear, follow the [numeric or Quick grammar](numeric.md).
+- With both bits clear, follow the [numeric grammar](numeric.md).
   A baseline-only stream has no selector.
 - Reject missing selectors, other values with method 0, methods 1 and 5–7,
   disabled methods and unassigned filters as `Corrupt`.
@@ -46,25 +46,26 @@ require the corresponding [outer features](primitives.md).
 
 | Setup bit | Feature | Effect |
 |---|---|---|
-| 5 `H_ZSTD_GROUPS` | 34 | Enables method 2 |
-| 6 `H_ZSTD_DICT` | 35 | Adds a [shared dictionary](zstd.md). Requires bit 5 |
-| 8 `H_FAST_LZ` | 36 | Enables methods 3 and 4 |
+| 2 `H_NO_RANS` | — | Removes rANS (requires bit 3 or 6) |
+| 3 `H_ZSTD_GROUPS` | 17 | Enables method 2 |
+| 4 `H_ZSTD_DICT` | 18 | Adds a [shared dictionary](zstd.md). Requires bit 3 |
+| 6 `H_FAST_LZ` | 19 | Enables methods 3 and 4 |
 
 A missing required feature or dependency is `Corrupt`. A feature declaration
-alone enables nothing. Bits 5 and 8 are incompatible with `H_QUICK_BITS`.
-Nested numeric definitions admit only bits 0 and 1. Standalone bit 2 and
-bits 9 and above are unassigned. Reject unknown setup bits as `Unsupported`.
+alone enables nothing. Nested numeric definitions admit only bits 0 and 1.
+Bits 7 and above are unassigned in conforming builds. Reject unknown setup bits
+as `Unsupported`.
 
-**Bit 3 determines whether baseline coding is available**
+**Bit 2 (`H_NO_RANS`) determines whether baseline coding is available**
 
-- Set with bit 5 or 8, `H_QUICK` removes rANS. Require one lane. Omit maps,
-  `models_len` and models. Forbid `H_PALETTE` and seed banks. This combination
-  does not require the QuickPixels feature.
+- Set, `H_NO_RANS` removes rANS. Require bit 3 or 6 and one lane (`lanes = 1`).
+  Omit maps, `models_len` and models. Forbid `H_PALETTE`, `H_ADAPTIVE_MODELS`,
+  and seed banks.
 - Clear, it allows 1–16 lanes. Maps, models and head records apply only
   to rANS. Filtered groups reconstruct stored samples directly.
 
 After the optional head records, read the [adaptive table](numeric.md)
-(bit 7), then the [Zstd context](zstd.md) (bit 6), then any scoped checks.
+(bit 5), then the [Zstd context](zstd.md) (bit 4), then any scoped checks.
 Each present field must be complete. Reject trailing bytes.
 
 ExactNumeric and Complete admit every supported lossless format.
@@ -83,7 +84,7 @@ immutable dictionary. Rectangles do not overlap. Every traversal order and
 worker count must produce identical pixels.
 
 For a dependent frame (`F_PREVIOUS`), start with the reconstructed reference
-rectangle. Filters 0–22 overwrite it. Filters 23–26 update only that rectangle
+rectangle. Filters 0–20 overwrite it. Filters 21–24 update only that rectangle
 in place and require a reference. Reject inter use of ClusteredRes or Nctx
 adaptive models as `Unsupported`.
 
@@ -104,7 +105,7 @@ Before reading the selector, bound the largest expanded body `R`.
 | Enabled family | Working bytes | Work units |
 |---|---|---|
 | Zstd | `3*R + 2*w*bpp + 32768` | `12*R + 128 + h` |
-| MinLZ and misa77 (bit 8) | `R + 2*w*bpp + max(1150000, 800000+R)` | `8*R + h + 64` |
+| MinLZ and misa77 (bit 6) | `R + 2*w*bpp + max(1150000, 800000+R)` | `8*R + h + 64` |
 
 For a mixed group, add the working bytes of eligible families, including
 baseline scratch where applicable, and charge the largest work count.
@@ -118,7 +119,7 @@ exhausted caller limits and allocation failure return `TooLarge`.
 2. Check the [Zstd content size](zstd.md) or the
    [misa77 header](../BYTE_PACK.md#misa77-stream) before allocation.
    Bound MinLZ output by the same cap. Consume the entire stream or block.
-3. Require the exact fixed length, or for filters 17, 20–22, 25 and 26,
+3. Require the exact fixed length, or for filters 11, 15, 18–20, 23 and 24,
    derive the exact length from the expanded prefix and check it.
    Reverse the transform and verify any declared pixel checks.
 
@@ -135,5 +136,5 @@ over tightly packed little-endian sample bytes.
 
 | Scope | Positive vectors | Negative vectors |
 |---|---|---|
-| Standalone | [112 stills](../../imij/tests/vectors/v4_byte_filters/MANIFEST_POS.tsv) | [104 refusals](../../imij/tests/vectors/v4_byte_filters/MANIFEST_NEG.tsv) |
+| Standalone | [108 stills](../../imij/tests/vectors/v4_byte_filters/MANIFEST_POS.tsv) | [110 refusals](../../imij/tests/vectors/v4_byte_filters/MANIFEST_NEG.tsv) |
 | Inter-frame | [40 two-frame animations](../../imij/tests/vectors/v4_byte_filters/MANIFEST_INTER_POS.tsv) | [16 refusals](../../imij/tests/vectors/v4_byte_filters/MANIFEST_INTER_NEG.tsv) |

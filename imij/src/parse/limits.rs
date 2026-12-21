@@ -99,13 +99,7 @@ pub(crate) trait Admission {
     fn v4_model_bytes(&self, _bytes: u128) -> Result<(), Error> {
         Ok(())
     }
-    fn quick(
-        &self,
-        _info: &ImageInfo,
-        _rows: usize,
-        _group: usize,
-        _bits: bool,
-    ) -> Result<(), Error> {
+    fn no_rans(&self, _info: &ImageInfo, _rows: usize, _group: usize) -> Result<(), Error> {
         Ok(())
     }
     #[inline]
@@ -230,8 +224,8 @@ impl<A: Admission> Admission for Limited<'_, A> {
         self.1.v4_model_bytes(bytes)
     }
     #[inline]
-    fn quick(&self, info: &ImageInfo, rows: usize, group: usize, bits: bool) -> Result<(), Error> {
-        self.1.quick(info, rows, group, bits)
+    fn no_rans(&self, info: &ImageInfo, rows: usize, group: usize) -> Result<(), Error> {
+        self.1.no_rans(info, rows, group)
     }
     fn lossless(
         &self,

@@ -37,7 +37,7 @@ For independent grids, previews and reduced resolutions, see
 
 | When you see | Follow these rules |
 |---|---|
-| Numeric samples or Quick pixels | [Numeric setup](docs/spec/numeric.md), [lossless reconstruction](docs/spec/lossless.md) and [specialized modes](docs/spec/special.md) |
+| Numeric samples | [Numeric setup](docs/spec/numeric.md), [lossless reconstruction](docs/spec/lossless.md) and [template palette coding](docs/spec/special.md) |
 | Byte-filtered samples | [One-byte selector](docs/spec/filters.md) · [Shared filters](docs/spec/byte-filters.md) · [Zstd frames](docs/spec/zstd.md) |
 | Transform coefficients | [Lossy settings](docs/spec/settings.md) and [transform arithmetic](docs/spec/transforms.md) |
 | Entropy-coded symbols | [rANS, tokens and tables](docs/spec/entropy.md) |

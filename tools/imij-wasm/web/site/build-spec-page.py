@@ -121,7 +121,7 @@ DIAGRAM_HEADER = r"""
     <span class="ft-name"><code>features</code></span>
     <span class="ft-type">LEB128</span>
     <span class="ft-default">none</span>
-    <span class="ft-desc">Capability mask, bits 0..24: <a href="#imi-0-1-features">signed/wide samples, lossy, quick, adaptive_models (19), zstd_groups (20), zstd_dict (21), fast_lz (22), parametric_cicp (23), planar (24), ...</a></span>
+    <span class="ft-desc">Capability mask, bits 0..21: <a href="#imi-0-1-features">signed/wide samples, lossy, adaptive_models (16), zstd_groups (17), zstd_dict (18), fast_lz (19), parametric_cicp (20), planar (21), ...</a></span>
   </div>
   <div class="ft-row b-cod-row">
     <span class="ft-bit">0</span>
@@ -298,7 +298,7 @@ DIAGRAM_LOSSLESS = r"""
         </div>
         <div class="wire-field b-rec" style="flex:1">
           <span class="f-label">immutable setup &amp; shared banks</span>
-          <span class="f-size">near-lossless bounds, Zstd dict, bilevel/palette/value-table models, integrity policy</span>
+          <span class="f-size">near-lossless bounds, Zstd dict, template-palette/value-table models, integrity policy</span>
         </div>
       </div>
     </div>
@@ -523,8 +523,8 @@ V4_HEADING_DIAGRAMS = {
     "v4-2-payload-setup": wire("DATA setup",
         (("feat", "Payload tag", "coding family"), ("meta", "Setup", "geometry, settings, model and check controls"),
          ("data", "Objects", "selected grammar"))),
-    "v4-2-1-numeric-and-quick-setup": wire("Numeric and Quick",
-        (("geom", "Geometry", "group size and layout"), ("feat", "Numeric or Quick settings", "representation + coding"),
+    "v4-2-1-numeric-setup": wire("Numeric setup",
+        (("geom", "Geometry", "group size and layout"), ("feat", "Numeric settings", "representation + coding"),
          ("data", "Independent groups", "ordered samples"))),
     "v4-2-2-lossy-setup": wire("Lossy setup records and dequantization",
         (("meta", "Typed setup records", "sorted IDs · 13 explicit tables"),
@@ -558,14 +558,14 @@ V4_HEADING_DIAGRAMS = {
         (("meta", "Parsed setup", "version and DATA feature checks"), ("len", "Bounded object", "admit work + storage"),
          ("data", "Decode / publish", "verify required checks"))),
     "v4-12-byte-filtered-groups": wire("One selector byte",
-        (("pred", "Filter ID", "bits 7–3 · 0 to 26"), ("feat", "Method", "bits 2–0 · 2 Zstd / 3 MinLZ / 4 misa77"))),
+        (("pred", "Filter ID", "bits 7–3 · 0 to 24"), ("feat", "Method", "bits 2–0 · 2 Zstd / 3 MinLZ / 4 misa77"))),
     "v4-12-1-setup-and-group-boundaries": wire("Group boundaries",
         (("geom", "Unit ID", "varint"), ("feat", "Selector", "1 byte"), ("data", "Compressed body", "one frame, block or stream"),
          ("meta", "Pixel checks", "if declared"))),
     "v4-12-2-zstd-frames": wire("One Zstd frame",
         (("feat", "Magic + descriptor", "single segment"), ("meta", "Dictionary ID", "optional"), ("len", "Content size", "filtered bytes"),
          ("data", "Blocks", "through final block"))),
-    "v4-12-3-shared-byte-filters": wire("Filter 17 after decompression",
+    "v4-12-3-shared-byte-filters": wire("Filter 15 after decompression",
         (("len", "Colors minus one", "1 byte"), ("meta", "Palette", "3 bytes per color"),
          ("data", "Packed indices", "row-aligned · empty for one color"))),
     "v4-row-prediction": wire("Filter 8 · four rows in 0xE4",
@@ -598,7 +598,7 @@ HEADING_DIAGRAMS = {
         (("data", "Base raster", "DATA samples"), ("meta", "gMAP parameters", "mapping and display range"),
          ("data", "Gain-map raster", "associated samples"))),
     "imi-1-3-frames-and-pages-anim-fram": wire("Frames and pages",
-        (("data", "Primary image", "canvas and first item"), ("meta", "aNIM", "v1 unified animation/pages header"),
+        (("data", "Primary image", "canvas and first item"), ("meta", "aNIM", "v1 sequence control chunk"),
          ("geom", "fRAM", "item controls and earlier reference"), ("data", "Nested image", "next selected item"))),
     "imi-1-4-file-checksum-csum": wire("Encoded-byte verification",
         (("meta", "cSUM policy", "algorithm + piece layout"), ("data", "Covered file bytes", "declared spans"),
@@ -631,14 +631,8 @@ HEADING_DIAGRAMS = {
          ("data", "Unit body", "role-specific grammar"), ("meta", "Checks", "as declared"))),
     "imi-2-9-superblocks-feature-superblocks": wire("Superblock",
         (("geom", "Superblock geometry", "partition layout"), ("data", "Local blocks", "individual coded components"))),
-    "imi-2-10-bilevel-stripes-feature-bilevel": wire("Bilevel stripe",
-        (("meta", "Bilevel representation", "two values"), ("data", "Bilevel stripe data", "reconstruct positions"))),
     "imi-2-11-small-transforms-feature-small-transforms": wire("Small transforms",
         (("geom", "Block partition", "resolve each plane plan"), ("data", "Local coefficients", "inverse transform"))),
-    "imi-2-13-quick-pixel-units": wire("Quick-pixel unit",
-        (("feat", "Unit kind", "select packet grammar"), ("data", "Packets or raw samples", "exact numeric group"))),
-    "imi-2-13-1-exact-bit-smart-quick-units": wire("Bit-smart Quick",
-        (("meta", "Bit layout", "sample depth and packing"), ("data", "Packed samples or packets", "exact Quick-pixel unit"))),
     "imi-2-14-template-palette-stripes-feature-template-palettes": wire("Template palette",
         (("meta", "Stripe palette", "exact sample tuples"), ("data", "Template and exception tokens", "reconstruct indices"))),
     "imi-4-reconstruction": wire("Reconstruction",
@@ -877,7 +871,6 @@ fields = {
     "Palette": "v4-palette-rows", "SubGreen": "v4-row-prediction", "M2": "v4-row-prediction",
     "adaptive_models AdaptiveModelTable": "v4-2-1-1-unified",
     "near_lossless": "imi-2-6-near", "H_ZSTD_DICT zstd_dict": "v4-12-2-1-shared",
-    "Quick-pixel": "imi-2-13-quick",
     "exact_blocks": "imi-exact-blocks", "small_transforms": "imi-2-11-small",
     "scoped_checks": "v4-6-1-counted",
     "block_control dc_storage": "v4-2-2-lossy", "position_gap": "v4-3-one",
@@ -976,7 +969,7 @@ V4_WIRE = '''
   </div>
   <p>For an indexed crop, use the <a href="#v4-6-one-index-schema-including-model-definitions">directory</a>
   to find the groups and models you need. A successful crop only checks part of
-  the file. See <a href="#v4-6-2-counted-scoped-checks">what each check covers</a>.</p>
+  the file. See <a href="#v4-6-1-counted-scoped-checks">what each check covers</a>.</p>
 </section>
 '''
 
@@ -1035,13 +1028,13 @@ WIRE_EXAMPLES_HTML = r"""
             <div class="wire-field b-sig"><span class="f-label">sig</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
             <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
-            <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">fast_lz (22)</span></div>
+            <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">fast_lz (19)</span></div>
             <div class="wire-field b-geom"><span class="f-label">W H</span></div>
             <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: filter + misa77/MinLZ</span></div>
           </div>
         </div>
       </div>
-      <p class="ex-note">For packed rows with filter 15, <code>0x7b</code> selects MinLZ and <code>0x7c</code> selects misa77.</p>
+      <p class="ex-note">For packed SubGreen rows with filter 14, <code>0x73</code> selects MinLZ and <code>0x74</code> selects misa77.</p>
     </div>
 
     <div class="example-card">
@@ -1056,13 +1049,13 @@ WIRE_EXAMPLES_HTML = r"""
             <div class="wire-field b-sig"><span class="f-label">sig</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
             <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
-            <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">33+34+35</span></div>
+            <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">16+17+18</span></div>
             <div class="wire-field b-geom"><span class="f-label">W H</span></div>
             <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: rANS + Zstd</span></div>
           </div>
         </div>
       </div>
-      <p class="ex-note">A zero selector starts an rANS stripe. Selector <code>0x7a</code> uses the same packed rows as <code>0x7b</code> with a Zstd frame.</p>
+      <p class="ex-note">A zero selector starts an rANS stripe. Selector <code>0x72</code> uses the same packed SubGreen rows as <code>0x73</code> with a Zstd frame.</p>
     </div>
 
     <div class="example-card">

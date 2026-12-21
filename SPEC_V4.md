@@ -28,7 +28,7 @@ forward publication and integrity rules. A profile adds no wire field.
 |---|---|
 | `narrow-still` | U8 and U16 Gray/GrayAlpha/RGB/RGBA exact numeric or DCT, and exact F16 in those layouts. Every numeric model, including DC and alpha, uses at most 16-bit slots and exact arithmetic. DCT may use adaptive settings and exact overlays. Keep/reference controls are outside the profile. |
 | `fixed-8x8-photo` | RGB8 DCT with exact biased-U16 three-component DC (constant components can omit a slot), control 0, and ordinary 8×8 plans and partition zero after resolving settings. Both AC coders are available. |
-| `exact-numeric` | Exact numeric coding, including Quick and supported signed, wide and floating-point samples. Typed metadata and plane crop access are available. |
+| `exact-numeric` | Exact numeric coding, including byte-filtered groups and supported signed, wide and floating-point samples. Typed metadata and plane crop access are available. |
 | `complete-v4` | All V4 coding, including bounded numeric arithmetic and sequences. A reader's available feature and integrity implementation still applies. |
 
 The three restricted contracts apply to still payloads. Sequence containers
@@ -173,7 +173,7 @@ Validate the single bounded Zstd frame before allocating output.
 
 Every DATA payload begins with a canonical uvarint setup byte length followed
 by exactly that many immutable setup bytes, then the common directory-placement
-prefix of section 6, then framed objects. The image header selects numeric/Quick
+prefix of section 6, then framed objects. The image header selects numeric
 or lossy setup grammar; readers do not probe both. Placement/reservation bytes
 are outside setup so a seekable writer can patch them without changing object
 integrity contexts.
@@ -252,7 +252,7 @@ Emit DC when its span starts,
 then alpha when present, AC, then each exact stripe whose first block belongs
 to that AC group. Model definitions may
 precede any main unit. Existing main record kinds retain their roles: 51 DC,
-53 alpha, 55 AC and 57 exact. Standalone numeric/Quick uses kind 59. Each main body starts with its **plane-local unit ID**:
+53 alpha, 55 AC and 57 exact. Standalone numeric uses kind 59. Each main body starts with its **plane-local unit ID**:
 
 - AC and alpha: `stripe * NG + group`.
 - DC: `span_start_stripe * NG + group`.
@@ -437,9 +437,8 @@ records use role 0 and stripe-major plane-local unit IDs; its V4 index uses
 this same schema and common placement. Legacy head records 10, 12 and 37
 are invalid; no index control is hidden inside the numeric model head.
 A standalone lossless main body is `unit_id` followed by
-the existing stripe bytes; its head supplies the fixed root model. This
-proposal does not introduce standalone lossless local
-model switching or change Quick's algorithms.
+the selected group coder or stripe bytes; its head supplies the fixed root
+model. Standalone lossless does not use record-63 local model switching.
 
 See [group and tile checks](docs/spec/scopes.md) for the integrity suffixes.
 For a forward writer, see [directory placement](docs/spec/streaming.md).

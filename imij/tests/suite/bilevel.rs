@@ -1,10 +1,11 @@
-//! Bilevel stripes (SPEC 2.10, feature `bilevel`): the encoder chooses them
-//! for 1-bit images where they are smaller, files declare the feature and
-//! the Bilevel profile, and every decode route returns the source pixels.
+//! 1-bit and 2-color template stripes (SPEC 2.14, feature `template_palettes`,
+//! `binary_only` table): 1-bit images always use unified template coding
+//! (with `SHARED_DENSE` `0x81` / `SHARED` `0x84` stripes and head record 35),
+//! and every decode route returns the exact source pixels.
 
 use crate::common;
 
-use common::feature::BILEVEL;
+use common::feature::TEMPLATE_PALETTES;
 use common::{Rng, data_payload, decode_all, feature_mask, with_feature_mask};
 use imij::planes::Rect;
 use imij::region::decode_region_threads;
@@ -97,7 +98,7 @@ fn adaptive_working_cap_preserves_selected_bilevel() {
             header(out.data())
                 .unwrap()
                 .features
-                .contains(Feature::Bilevel)
+                .contains(Feature::TemplatePalettes)
         );
         assert_eq!(decode(out.data()).unwrap().1, pixels);
         outputs.push(out);
@@ -110,7 +111,7 @@ fn adaptive_working_cap_preserves_selected_bilevel() {
 fn check(px: &[u8], info: &ImageInfo, cfg: &ImiEncoderConfig) -> Vec<u8> {
     let file = enc(px, info, cfg);
     let h = header(&file).unwrap();
-    assert!(h.features.contains(Feature::Bilevel), "{info:?}");
+    assert!(h.features.contains(Feature::TemplatePalettes), "{info:?}");
     assert!(decode_all(&file, info) == px, "{info:?}");
     file
 }
@@ -120,10 +121,10 @@ fn pages_decode_on_every_route() {
     for &(w, h) in &[(300, 200), (2321, 70), (17, 2400)] {
         let bits = page(w, h, (w * h) as u64);
         let info = ImageInfo::new(w as u32, h as u32, Channels::Gray, SampleType::U8);
-        // White paper (the encoder inverts) and black paper.
+        // White paper and black paper both use binary-only template tables.
         let file = check(&gray8(&bits, 0, 255), &info, &no_palettes());
         check(&gray8(&bits, 255, 0), &info, &no_palettes());
-        // The table is head record 25 and every unit is a bilevel stripe.
+        // The table is head record 35 and every unit is a shared template stripe (`0x81` or `0x84`).
         let d = data_payload(&file);
         let (head_range, _, stripes) = common::v4_numeric_parts(&file[d.clone()]);
         let p = common::payload_head(
@@ -131,9 +132,13 @@ fn pages_decode_on_every_route() {
             &info,
             false,
         );
-        assert!(p.head_record(25).is_some());
-        assert!(stripes.iter().all(|(_, r)| file[d.start + r.start] == 0x81));
-        assert_ne!(feature_mask(&file) & BILEVEL, 0);
+        assert!(p.head_record(35).is_some());
+        assert!(
+            stripes
+                .iter()
+                .all(|(_, r)| matches!(file[d.start + r.start], 0x81 | 0x84))
+        );
+        assert_ne!(feature_mask(&file) & TEMPLATE_PALETTES, 0);
     }
 }
 
@@ -225,7 +230,12 @@ fn pages_and_animation_frames_declare_the_feature() {
         srcs.push(px);
     }
     let file = pages.finish().unwrap();
-    assert!(header(&file).unwrap().features.contains(Feature::Bilevel));
+    assert!(
+        header(&file)
+            .unwrap()
+            .features
+            .contains(Feature::TemplatePalettes)
+    );
     let mut d = FrameDecoder::new(&file).unwrap();
     let mut out = vec![0u8; 240 * 200];
     for want in &srcs {
@@ -246,7 +256,7 @@ fn files_without_the_feature_are_corrupt() {
     ] {
         assert_eq!(
             decode(&f).map(|_| ()),
-            Err(Error::Corrupt("bilevel table without the feature bilevel").into())
+            Err(Error::Corrupt("template tables without the feature template_palettes").into())
         );
     }
 }
@@ -257,9 +267,9 @@ fn small_or_unsuitable_images_keep_their_coding() {
     let info = ImageInfo::new(6, 4, Channels::Gray, SampleType::U8);
     let px = gray8(&page(6, 4, 1), 0, 255);
     let file = enc(&px, &info, &imij::ImiEncoderConfig::default());
-    assert_eq!(feature_mask(&file) & BILEVEL, 0);
+    assert_eq!(feature_mask(&file) & TEMPLATE_PALETTES, 0);
     assert_eq!(decode(&file).unwrap().1, px);
-    // Two significant bits: not a 1-bit slot.
+    // Two significant bits: not a 1-bit slot (with palettes disabled, no template table).
     let info = ImageInfo::new(64, 40, Channels::Gray, SampleType::U8);
     let px: Vec<u8> = page(64, 40, 2)
         .iter()
@@ -274,15 +284,12 @@ fn small_or_unsuitable_images_keep_their_coding() {
             }
         })
         .collect();
-    let file = enc(&px, &info, &imij::ImiEncoderConfig::default());
-    assert_eq!(feature_mask(&file) & BILEVEL, 0);
+    let file = enc(&px, &info, &no_palettes());
+    assert_eq!(feature_mask(&file) & TEMPLATE_PALETTES, 0);
     assert_eq!(decode(&file).unwrap().1, px);
 }
 
-/// Two-color images: template palette stripes of two entries (SPEC 2.14)
-/// where palettes are allowed, and bilevel palette stripes where template
-/// stripes are not tried (a near-lossless request for RGB; every unit is
-/// then an exact palette stripe and the file declares no bounds).
+/// Two-color images use unified two-entry template palette stripes (SPEC 2.14).
 #[test]
 fn two_color_images_use_two_entry_palette_stripes() {
     let (w, h) = (300usize, 220usize);
@@ -320,36 +327,12 @@ fn two_color_images_use_two_entry_palette_stripes() {
             .flat_map(|&b| if b { ink.clone() } else { paper.clone() })
             .collect();
         for groups in [None, Some(64)] {
-            let mut cfg = {
-                let mut cfg = imij::ImiEncoderConfig::default();
-                cfg = cfg.with_column_groups(groups);
-                cfg
-            };
+            let mut cfg = imij::ImiEncoderConfig::default();
+            cfg = cfg.with_column_groups(groups);
             let file = enc(&px, &info, &cfg);
             let h = header(&file).unwrap();
             assert!(h.features.contains(Feature::TemplatePalettes), "{info:?}");
-            assert!(!h.features.contains(Feature::Bilevel), "{info:?}");
             assert!(decode_all(&file, &info) == px, "{info:?}");
-            // Bounds on the color channels where they code more than one
-            // bit (RGB; the others' 0/255 values code as one bit, which no
-            // bound applies to).
-            if ch != Channels::Rgb {
-                continue;
-            }
-            cfg = cfg.tune_lossless(|t| t.set_max_error([2, 2, 2, 0]));
-            let file = check(&px, &info, &cfg);
-            assert!(
-                !header(&file)
-                    .unwrap()
-                    .features
-                    .contains(Feature::NearLossless)
-            );
-            let d = data_payload(&file);
-            let (_, _, stripes) = common::v4_numeric_parts(&file[d.clone()]);
-            assert!(
-                stripes.iter().all(|(_, r)| file[d.start + r.start] == 0x82),
-                "{info:?} {groups:?}"
-            );
         }
     }
 }

@@ -116,7 +116,7 @@ fn parse_legacy_head_models(
 ) -> (Layout, usize, usize, usize, Vec<Model>) {
     let mut r = ByteReader::new(head);
     let present = r.varint().unwrap();
-    assert_eq!(present & crate::v1::H_QUICK, 0);
+    assert_eq!(present & crate::v1::H_NO_RANS, 0);
     let lanes = r.u8().unwrap() as usize;
     let hs = r.var_usize().unwrap();
     let gcols = r.var_usize().unwrap();
@@ -1559,14 +1559,12 @@ fn cres_roundtrips_all_profiles_layouts_odd_widths_and_simd_perms() {
         px
     };
 
-    // All admitted P_CRES_L8 / P_CRES_L9 presets + single-bucket (0-byte model_select) + k_low=5.
+    // Admitted P_CRES_L9 presets + single-bucket (0-byte model_select) + k_low=3/4/5.
     let configs = [
-        CresConfig::l1_compact(),
-        CresConfig::balanced_for(Channels::Rgb),
         CresConfig::max_ratio_for(Channels::Rgb),
         CresConfig {
-            log_m: 8,
-            nctx: 8,
+            log_m: 9,
+            nctx: 16,
             k_low: 5,
             buckets: 1,
             stripe_rows: 32,
@@ -1620,7 +1618,7 @@ fn cres_roundtrips_all_profiles_layouts_odd_widths_and_simd_perms() {
             let file = encode_lossless_rans_v2(
                 crate::ImageRef::packed(&px, &info),
                 &Metadata::default(),
-                CresConfig::balanced_for(ch),
+                CresConfig::max_ratio_for(ch),
                 1,
                 &NoPulse,
             )
@@ -1675,7 +1673,7 @@ fn cres_unified_nsum_cres_zstd_hybrid_and_compacted_tags() {
     let auto_file = cres::encode_lossless_hybrid_rans_v2_zstd(
         img,
         &Metadata::default(),
-        CresConfig::balanced_for(Channels::Rgb),
+        CresConfig::max_ratio_for(Channels::Rgb),
         2,
         crate::v4::zstd_filter::ZstdFilterProfile::Full,
         6,
@@ -1684,7 +1682,7 @@ fn cres_unified_nsum_cres_zstd_hybrid_and_compacted_tags() {
     .unwrap();
     assert_eq!(crate::v1::decode(&auto_file).unwrap().1, rgb);
 
-    // Build baseline P_NSUM_STD models + P_CRES_L8 models + Zstd candidate for 3 stripes of 64 rows.
+    // Build baseline P_NSUM_STD models + P_CRES_L9 models + Zstd candidate for 3 stripes of 64 rows.
     let lowered = crate::ImiEncoderConfig::lossless()
         .with_effort(7.5)
         .tune_lossless(|t| {
@@ -1699,8 +1697,15 @@ fn cres_unified_nsum_cres_zstd_hybrid_and_compacted_tags() {
         crate::v1::encode_v4_parts_for_hybrid(&rgb, w * 3, &info, &lowered, &NoPulse).unwrap();
     let bu8 = extract_baseline_u8_head(&info, &raw_head).expect("identity U8 baseline head");
     let rects = vec![(0, 0, w, 64), (0, 64, w, 64), (0, 128, w, 64)];
-    let cres_enc =
-        cres::encode_parts_rects(img, CresConfig::l1_compact(), &rects, None, 2, &NoPulse).unwrap();
+    let cres_enc = cres::encode_parts_rects(
+        img,
+        CresConfig::max_ratio_for(Channels::Rgb),
+        &rects,
+        None,
+        2,
+        &NoPulse,
+    )
+    .unwrap();
 
     // Build ONE unified AdaptiveModelTable: model 0 = P_NSUM_STD, models 1..=nb = P_CRES_L8!
     let nb = cres_enc.bucket_count();
@@ -1854,12 +1859,21 @@ fn cres_gating_unadmitted_profiles_inter_refusal_mixed_l8_l9_and_terminal_checks
     let layout3 = identity_layout(&rgb8);
 
     // 1. Unadmitted ClusteredRes configs/profiles fail closed:
-    //    (log_m=8, nctx=16), (log_m=8, nctx=4), (log_m=9, nctx=4), cross_channel=0 on RGB8, U16 depth>8.
+    //    log_m=8 (retired P_CRES_L8), (log_m=9, nctx=8), (log_m=9, nctx=4), cross_channel=0 on RGB8.
     assert!(
         CresConfig {
             log_m: 8,
-            nctx: 16,
-            ..CresConfig::l1_compact()
+            nctx: 8,
+            ..CresConfig::max_ratio_for(Channels::Rgb)
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        CresConfig {
+            log_m: 9,
+            nctx: 8,
+            ..CresConfig::max_ratio_for(Channels::Rgb)
         }
         .validate()
         .is_err()
@@ -1868,16 +1882,18 @@ fn cres_gating_unadmitted_profiles_inter_refusal_mixed_l8_l9_and_terminal_checks
         CresConfig {
             log_m: 9,
             nctx: 4,
-            ..CresConfig::balanced_for(Channels::Rgb)
+            ..CresConfig::max_ratio_for(Channels::Rgb)
         }
         .validate()
         .is_err()
     );
     for (label, scale_code, nctx_code, cross) in [
+        ("L8 nctx=8 (retired P_CRES_L8)", 0u8, 1u8, true),
         ("L8 nctx=16", 0u8, 2u8, true),
         ("L8 nctx=4", 0u8, 0u8, true),
+        ("L9 nctx=8 (retired)", 1u8, 1u8, true),
         ("L9 nctx=4", 1u8, 0u8, true),
-        ("L8 nctx=8 cross=0 on RGB", 0u8, 1u8, false),
+        ("L9 nctx=16 cross=0 on RGB", 1u8, 2u8, false),
     ] {
         let mdef = raw_model_def(
             1,
@@ -2038,11 +2054,11 @@ fn cres_gating_unadmitted_profiles_inter_refusal_mixed_l8_l9_and_terminal_checks
     }
     let img = crate::ImageRef::packed(&corr, &rgb8);
     let rects = vec![(0, 0, 128, 32)];
-    let enc_l8 = cres::encode_parts_rects(
+    let enc_l9 = cres::encode_parts_rects(
         img,
         CresConfig {
             buckets: 1,
-            ..CresConfig::l1_compact()
+            ..CresConfig::max_ratio_for(Channels::Rgb)
         },
         &rects,
         None,
@@ -2051,29 +2067,29 @@ fn cres_gating_unadmitted_profiles_inter_refusal_mixed_l8_l9_and_terminal_checks
     )
     .unwrap();
     assert!(
-        enc_l8.used_adapt[0],
+        enc_l9.used_adapt[0],
         "expected correlated RGB8 to select decor=4"
     );
-    let mut tbl_l8_body = vec![0u8, 1];
-    enc_l8.write_model_defs(&mut tbl_l8_body, &NoPulse).unwrap();
-    let tbl_l8 =
-        AdaptiveModelTable::parse(&tbl_l8_body, &rgb8, &layout3, 16, &Unrestricted).unwrap();
-    assert_eq!(tbl_l8.models[0].profile(), AdmittedProfile::ClusteredResL8);
-    assert!(!tbl_l8.supports_inter());
-    let grp_l8 = enc_l8.group_unit(0, 1, false, 0).unwrap();
+    let mut tbl_l9_body = vec![0u8, 1];
+    enc_l9.write_model_defs(&mut tbl_l9_body, &NoPulse).unwrap();
+    let tbl_l9 =
+        AdaptiveModelTable::parse(&tbl_l9_body, &rgb8, &layout3, 16, &Unrestricted).unwrap();
+    assert_eq!(tbl_l9.models[0].profile(), AdmittedProfile::ClusteredResL9);
+    assert!(!tbl_l9.supports_inter());
+    let grp_l9 = enc_l9.group_unit(0, 1, false, 0).unwrap();
     let om3 = OutMap::new(&rgb8, &layout3);
     let mut core = NumericCore::default();
     let mut out = vec![0u8; corr.len()];
     // Missing Feature::AdaptiveColor -> Corrupt!
     assert!(matches!(
-        tbl_l8.decode_group(
+        tbl_l9.decode_group(
             &rgb8,
             &layout3,
             &om3,
             16,
             false,
             (128, 32),
-            &grp_l8,
+            &grp_l9,
             &mut out,
             rgb8.row_bytes(),
             false,
@@ -2086,14 +2102,14 @@ fn cres_gating_unadmitted_profiles_inter_refusal_mixed_l8_l9_and_terminal_checks
     ));
     // inter == true on P_CRES -> Unsupported!
     assert!(matches!(
-        tbl_l8.decode_group(
+        tbl_l9.decode_group(
             &rgb8,
             &layout3,
             &om3,
             16,
             true,
             (128, 32),
-            &grp_l8,
+            &grp_l9,
             &mut out,
             rgb8.row_bytes(),
             true,
@@ -2103,7 +2119,7 @@ fn cres_gating_unadmitted_profiles_inter_refusal_mixed_l8_l9_and_terminal_checks
         Err(Error::Unsupported("V4 alternate reference groups"))
     ));
     // Valid decode with adaptive_color_allowed = true!
-    tbl_l8
+    tbl_l9
         .decode_group(
             &rgb8,
             &layout3,
@@ -2111,7 +2127,7 @@ fn cres_gating_unadmitted_profiles_inter_refusal_mixed_l8_l9_and_terminal_checks
             16,
             true,
             (128, 32),
-            &grp_l8,
+            &grp_l9,
             &mut out,
             rgb8.row_bytes(),
             false,
@@ -2121,13 +2137,13 @@ fn cres_gating_unadmitted_profiles_inter_refusal_mixed_l8_l9_and_terminal_checks
         .unwrap();
     assert_eq!(out, corr);
 
-    // 3. Heterogeneous P_CRES_L8 (model 0) + P_CRES_L9 (model 1) selected in the SAME group
-    //    must decode cleanly without panicking (safe per-slot fallback).
-    let enc_l9 = cres::encode_parts_rects(
+    // 3. Per-slot model selection across two distinct P_CRES_L9 models (`k_low=3` vs `k_low=5`).
+    let enc_l9_b = cres::encode_parts_rects(
         img,
         CresConfig {
+            k_low: 5,
             buckets: 1,
-            ..CresConfig::balanced_for(Channels::Rgb)
+            ..CresConfig::max_ratio_for(Channels::Rgb)
         },
         &rects,
         None,
@@ -2136,13 +2152,15 @@ fn cres_gating_unadmitted_profiles_inter_refusal_mixed_l8_l9_and_terminal_checks
     )
     .unwrap();
     let mut mixed_body = vec![TABLE_FLAG_PER_SLOT_SELECT, 2];
-    enc_l8.write_model_defs(&mut mixed_body, &NoPulse).unwrap();
     enc_l9.write_model_defs(&mut mixed_body, &NoPulse).unwrap();
+    enc_l9_b
+        .write_model_defs(&mut mixed_body, &NoPulse)
+        .unwrap();
     let mixed_tbl =
         AdaptiveModelTable::parse(&mixed_body, &rgb8, &layout3, 16, &Unrestricted).unwrap();
     assert_eq!(
         mixed_tbl.models[0].profile(),
-        AdmittedProfile::ClusteredResL8
+        AdmittedProfile::ClusteredResL9
     );
     assert_eq!(
         mixed_tbl.models[1].profile(),
@@ -2150,7 +2168,7 @@ fn cres_gating_unadmitted_profiles_inter_refusal_mixed_l8_l9_and_terminal_checks
     );
     let mut g_l9 = Vec::new();
     write_model_select(2, true, 3, &[1, 1, 1], &mut g_l9).unwrap();
-    g_l9.extend_from_slice(&enc_l9.bodies[0]);
+    g_l9.extend_from_slice(&enc_l9_b.bodies[0]);
     out.fill(0);
     mixed_tbl
         .decode_group(
@@ -2169,76 +2187,17 @@ fn cres_gating_unadmitted_profiles_inter_refusal_mixed_l8_l9_and_terminal_checks
         )
         .unwrap();
     assert_eq!(out, corr);
-    // Craft a real heterogeneous [0, 1, 0] group where slots 0 & 2 use L8 streams and slot 1 uses L9!
-    {
-        let mut r8 = ByteReader::new(&enc_l8.bodies[0]);
-        let mut r9 = ByteReader::new(&enc_l9.bodies[0]);
-        let d8 = r8.u8().unwrap();
-        let d9 = r9.u8().unwrap();
-        if d8 == d9 {
-            let aw8 = if d8 == crate::adapt_color::DECOR_ADAPT_PIX {
-                Some(crate::adapt_color::AdaptWeights::read_from(&mut r8, 16).unwrap())
-            } else {
-                None
-            };
-            let _aw9 = if d9 == crate::adapt_color::DECOR_ADAPT_PIX {
-                Some(crate::adapt_color::AdaptWeights::read_from(&mut r9, 16).unwrap())
-            } else {
-                None
-            };
-            let pred_bytes = 31usize.div_ceil(2);
-            let split_slots = |body: &[u8], r: &mut ByteReader<'_>| -> [Vec<u8>; 3] {
-                core::array::from_fn(|_| {
-                    let start = r.pos;
-                    let _ = r.bytes(pred_bytes).unwrap();
-                    let _ = r.bytes(16 * 4).unwrap();
-                    let nw = r.var_usize().unwrap();
-                    let _ = r.bytes(nw * 2).unwrap();
-                    body[start..r.pos].to_vec()
-                })
-            };
-            let s8 = split_slots(&enc_l8.bodies[0], &mut r8);
-            let s9 = split_slots(&enc_l9.bodies[0], &mut r9);
-            let mut hetero = Vec::new();
-            write_model_select(2, true, 3, &[0, 1, 0], &mut hetero).unwrap();
-            hetero.push(d8);
-            if let Some(ref aw) = aw8 {
-                aw.write_to(&mut hetero, 16);
-            }
-            hetero.extend_from_slice(&s8[0]);
-            hetero.extend_from_slice(&s9[1]);
-            hetero.extend_from_slice(&s8[2]);
-            out.fill(0);
-            mixed_tbl
-                .decode_group(
-                    &rgb8,
-                    &layout3,
-                    &om3,
-                    16,
-                    true,
-                    (128, 32),
-                    &hetero,
-                    &mut out,
-                    rgb8.row_bytes(),
-                    false,
-                    &|| Ok(()),
-                    &mut core,
-                )
-                .unwrap();
-            assert_eq!(out, corr);
-        }
-    }
 
-    // 4. Mixed-family slots (model 0 = P_NSUM_STD, model 1 = P_CRES_L8, slot_ids = [0, 1, 1]) -> Unsupported!
+    // 4. Mixed-family slots (model 0 = P_NSUM_STD, model 1 = P_CRES_L9, slot_ids = [0, 1, 1]) -> Unsupported!
     {
         let mut fam_body = vec![TABLE_FLAG_PER_SLOT_SELECT, 2];
         fam_body.extend_from_slice(&dummy_nsum_model_def(&layout3, 5, 2, true, 0));
-        enc_l8.write_model_defs(&mut fam_body, &NoPulse).unwrap();
+        enc_l9.write_model_defs(&mut fam_body, &NoPulse).unwrap();
         let fam_tbl =
             AdaptiveModelTable::parse(&fam_body, &rgb8, &layout3, 16, &Unrestricted).unwrap();
         let mut bad_g = Vec::new();
         write_model_select(2, true, 3, &[0, 1, 1], &mut bad_g).unwrap();
-        bad_g.extend_from_slice(&enc_l8.bodies[0]);
+        bad_g.extend_from_slice(&enc_l9.bodies[0]);
         assert!(matches!(
             fam_tbl.decode_group(
                 &rgb8,
@@ -2266,10 +2225,10 @@ fn cres_gating_unadmitted_profiles_inter_refusal_mixed_l8_l9_and_terminal_checks
         let g_layout = identity_layout(&gray);
         let mdef = raw_model_def(
             1,
-            0,
+            1,
             1,
             0,
-            1,
+            2,
             true,
             false,
             false,
@@ -2396,13 +2355,13 @@ fn cres_gating_unadmitted_profiles_inter_refusal_mixed_l8_l9_and_terminal_checks
         ));
     }
 
-    // 6. H_ADAPTIVE_MODELS + H_QUICK or in V3 header must fail closed;
+    // 6. H_ADAPTIVE_MODELS + H_NO_RANS or in V3 header must fail closed;
     //    opaque-alpha MapMode::Const + H_PALETTE/template special stripes under
     //    H_ADAPTIVE_MODELS must roundtrip cleanly and reject non-zero model_id on special stripes.
     {
         for (v4, present) in [
             (false, crate::v1::H_ADAPTIVE_MODELS),
-            (true, crate::v1::H_QUICK | crate::v1::H_ADAPTIVE_MODELS),
+            (true, crate::v1::H_NO_RANS | crate::v1::H_ADAPTIVE_MODELS),
         ] {
             let mut head = Vec::new();
             put_varint(&mut head, present);
@@ -2783,8 +2742,8 @@ fn cres_u16_f16_roundtrips_const_alpha_odd_widths_simd_perms_and_negatives() {
         (rng >> 48) as u16
     };
 
-    // 1. Roundtrip U16 and F16 across Gray/Rgb/Rgba, odd widths, nctx in {8, 16},
-    //    k_low in {3, 4, 5}, buckets in {1, 4}, decor=0 (uncorrelated) & decor=1 (correlated),
+    // 1. Roundtrip U16 and F16 across Gray/Rgb/Rgba, odd widths, nctx=16,
+    //    k_low in {3, 4, 5}, buckets in {1, 2, 4}, decor=0 (uncorrelated) & decor=1 (correlated),
     //    small/medium/full-range residuals (exercising ctx_shift auto-selection),
     //    and F16 edge bit patterns (negative, -0.0, subnormals, NaN payload preservation).
     let cases: &[(u32, u32, Channels, SampleType, CresConfig, u16, bool)] = &[
@@ -2794,11 +2753,10 @@ fn cres_u16_f16_roundtrips_const_alpha_odd_widths_simd_perms_and_negatives() {
             Channels::Gray,
             SampleType::U16,
             CresConfig {
-                nctx: 8,
                 k_low: 3,
                 buckets: 1,
                 stripe_rows: 16,
-                ..CresConfig::balanced_u16()
+                ..CresConfig::compact_u16()
             },
             15,
             false,
@@ -2809,11 +2767,10 @@ fn cres_u16_f16_roundtrips_const_alpha_odd_widths_simd_perms_and_negatives() {
             Channels::Rgb,
             SampleType::U16,
             CresConfig {
-                nctx: 8,
                 k_low: 4,
                 buckets: 2,
                 stripe_rows: 16,
-                ..CresConfig::balanced_u16()
+                ..CresConfig::compact_u16()
             },
             511,
             true,
@@ -2824,11 +2781,10 @@ fn cres_u16_f16_roundtrips_const_alpha_odd_widths_simd_perms_and_negatives() {
             Channels::Rgba,
             SampleType::U16,
             CresConfig {
-                nctx: 16,
                 k_low: 5,
                 buckets: 4,
                 stripe_rows: 16,
-                ..CresConfig::balanced_u16()
+                ..CresConfig::compact_u16()
             },
             4095,
             true,
@@ -2839,11 +2795,10 @@ fn cres_u16_f16_roundtrips_const_alpha_odd_widths_simd_perms_and_negatives() {
             Channels::Rgb,
             SampleType::U16,
             CresConfig {
-                nctx: 16,
                 k_low: 4,
                 buckets: 4,
                 stripe_rows: 16,
-                ..CresConfig::balanced_u16()
+                ..CresConfig::compact_u16()
             },
             65535,
             false,
@@ -2854,11 +2809,10 @@ fn cres_u16_f16_roundtrips_const_alpha_odd_widths_simd_perms_and_negatives() {
             Channels::Rgb,
             SampleType::U16,
             CresConfig {
-                nctx: 16,
                 k_low: 4,
                 buckets: 4,
                 stripe_rows: 32,
-                ..CresConfig::balanced_u16()
+                ..CresConfig::compact_u16()
             },
             1023,
             true,
@@ -2869,11 +2823,10 @@ fn cres_u16_f16_roundtrips_const_alpha_odd_widths_simd_perms_and_negatives() {
             Channels::Gray,
             SampleType::F16,
             CresConfig {
-                nctx: 16,
                 k_low: 4,
                 buckets: 2,
                 stripe_rows: 16,
-                ..CresConfig::balanced_u16()
+                ..CresConfig::compact_u16()
             },
             255,
             false,
@@ -2884,11 +2837,10 @@ fn cres_u16_f16_roundtrips_const_alpha_odd_widths_simd_perms_and_negatives() {
             Channels::Rgb,
             SampleType::F16,
             CresConfig {
-                nctx: 16,
                 k_low: 4,
                 buckets: 4,
                 stripe_rows: 32,
-                ..CresConfig::balanced_u16()
+                ..CresConfig::compact_u16()
             },
             511,
             true,
@@ -2899,11 +2851,10 @@ fn cres_u16_f16_roundtrips_const_alpha_odd_widths_simd_perms_and_negatives() {
             Channels::Rgba,
             SampleType::F16,
             CresConfig {
-                nctx: 8,
                 k_low: 3,
                 buckets: 2,
                 stripe_rows: 16,
-                ..CresConfig::balanced_u16()
+                ..CresConfig::compact_u16()
             },
             2047,
             true,
@@ -3028,7 +2979,7 @@ fn cres_u16_f16_roundtrips_const_alpha_odd_widths_simd_perms_and_negatives() {
         let rects = vec![(0, 0, 67, 35)];
         let enc = cres::encode_parts_rects(
             ImageRef::packed(&px, &info),
-            CresConfig::balanced_u16(),
+            CresConfig::compact_u16(),
             &rects,
             Some(ordered_alpha),
             2,

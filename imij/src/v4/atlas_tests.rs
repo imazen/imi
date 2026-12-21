@@ -31,7 +31,7 @@ fn numeric_atlas_attributes_every_byte_and_actual_spatial_group() {
         .collect();
     for quick in [false, true] {
         let config = if quick {
-            ImiEncoderConfig::quick()
+            ImiEncoderConfig::lossless()
         } else {
             ImiEncoderConfig::lossless()
         }

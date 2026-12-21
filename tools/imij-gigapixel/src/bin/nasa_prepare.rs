@@ -47,7 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tiles.push(file);
             }
             let info = ImageInfo::new(width, width, Channels::Rgb, SampleType::U8);
-            let config = imij::ImiEncoderConfig::default().with_row_groups(Some(imij::RowGroups::new(columns, rows, 16 << 20))).with_quick(imij::QuickBitSmarts::Off);
+            let config = imij::ImiEncoderConfig::default().with_row_groups(Some(imij::RowGroups::new(columns, rows, 16 << 20)));
             let index = fresh(&format!("{}.index", a[9]))?;
             let count = u64::from(width.div_ceil(columns)) * u64::from(width.div_ceil(rows));
             let mut encoder = NumericFileEncoder::new(info, &Metadata::default(), &config,

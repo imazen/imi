@@ -182,7 +182,6 @@ fn plane_supports_inter(
         (Coding::Lossless, crate::config::Lowered::Lossless(c)) => {
             spec.sample().bytes() <= 4 && c.max_error[0] == 0
         }
-        (Coding::Lossless, crate::config::Lowered::Quick(_)) => false,
         (Coding::Lossless, crate::config::Lowered::Lossy(_)) => spec.sample().bytes() <= 4,
         (Coding::Lossy, _) => spec.sample().bytes() <= 2,
     }

@@ -216,7 +216,7 @@ impl NumericModel {
                 checks.split(super::CheckScope::GroupPixels, entropy)
             })?;
         let p = &self.parsed;
-        if p.quick || p.pal.is_none() {
+        if p.no_rans || p.pal.is_none() {
             return Ok(false);
         }
         let (method, body) = group_method(entropy, p.zstd_groups, p.fast_lz_groups)?;
@@ -259,19 +259,18 @@ impl NumericModel {
                     bytes = bytes.checked_add(size).ok_or(Error::TooLarge)?;
                     work = work.max(cost);
                 }
-            } else if p.quick && (p.zstd_groups || p.fast_lz_groups) {
+            } else if p.no_rans && (p.zstd_groups || p.fast_lz_groups) {
                 return Err(Error::TooLarge);
             }
             Ok((bytes, work))
         };
-        if p.quick && (p.zstd_groups || p.fast_lz_groups) {
+        if p.no_rans {
             return with_byte_methods((0, 0));
         }
         if let Some(ref tbl) = p.adaptive_models
             && !tbl.has_nsum()
             && p.pal.is_none()
             && p.template.is_none()
-            && p.bilevel.is_none()
         {
             match (tbl.has_cres(), tbl.has_nctx()) {
                 (false, true) => {
@@ -291,18 +290,6 @@ impl NumericModel {
                 }
                 _ => {}
             }
-        }
-        if p.quick {
-            let work = width * rows * (1 + p.bpp() as u128)
-                + if p.quick_bits {
-                    width * rows * p.bpp() as u128 * 16 + p.bpp() as u128 * 2048
-                } else {
-                    0
-                };
-            return Ok((
-                crate::quick::state_bytes(&p.info, width, p.quick_bits)? + row,
-                work + rows,
-            ));
         }
         let physical = width.div_ceil(p.lanes as u128) * 16;
         let slots = p.layout.slot_channel.len() as u128;
@@ -331,9 +318,6 @@ impl NumericModel {
                     + (physical + 5 * 16) * 12
                     + slots * 256 * 8
                     + 256 * bpp;
-        }
-        if p.bilevel.is_some() {
-            state += (physical + 3 * 16) * 12 + 2 * bpp;
         }
         let mut total_bytes = state + row;
         let mut total_work = physical * rows * (slots + 1) + rows;
@@ -533,7 +517,7 @@ impl NumericModel {
         }
         let (mut scratch, work) = self.execution_cost(rect)?;
         let inter = inter || p.inter;
-        if inter && !p.quick {
+        if inter && !p.no_rans {
             let physical = (width as u128).div_ceil(p.lanes as u128) * 16;
             let slots = p.layout.slot_channel.len() as u128;
             let sample = if p.narrow() { 2 } else { 4 };
@@ -542,27 +526,10 @@ impl NumericModel {
         let adaptive_tbl = p.adaptive_models.as_deref();
         let zstd = p.zstd_groups;
         let fast_lz = p.fast_lz_groups;
-        let has_base = !p.quick;
+        let has_base = !p.no_rans;
         let adaptive_nsum = adaptive_tbl.is_some_and(|t| t.has_nsum());
         let adaptive_cres = adaptive_tbl.is_some_and(|t| t.has_cres());
         let adaptive_nctx = adaptive_tbl.is_some_and(|t| t.has_nctx());
-        if p.quick && !zstd && !fast_lz {
-            *numeric_scratch = Default::default();
-            let _working = session.v4_working(scratch)?;
-            let credit_cap = session.v4_charge_group_work(work - rows as u128, rows as u128)?;
-            let result = (|| {
-                let mut state = crate::quick::State::new_rectangle(p, width, rows, entropy)?;
-                for y in 0..rows {
-                    session.adapter_work(1)?;
-                    state.next(entropy, &mut output[y * stride..][..row_bytes])?;
-                }
-                Ok(())
-            })();
-            if result.is_err() {
-                session.v4_trim_work_credit(credit_cap);
-            }
-            return result;
-        }
         let shape = crate::v1::NumericShape {
             width: rect.width(),
             rows: rect.height(),
@@ -572,7 +539,6 @@ impl NumericModel {
             narrow: p.narrow(),
             palette: p.pal.is_some(),
             template: p.template.is_some(),
-            bilevel: p.bilevel.is_some(),
             inter,
             zstd_groups: zstd,
             adaptive_nsum,
@@ -596,8 +562,7 @@ impl NumericModel {
         let result = match method {
             super::GROUP_TAG_BASELINE if has_base => {
                 if let Some(tbl) = adaptive_tbl {
-                    let has_special =
-                        p.pal.is_some() || p.bilevel.is_some() || p.template.is_some();
+                    let has_special = p.pal.is_some() || p.template.is_some();
                     let special = if has_special {
                         tbl.split_special_stripe(p.layout.slot_channel.len(), body)
                     } else {

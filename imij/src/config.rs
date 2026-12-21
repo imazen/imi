@@ -8,10 +8,9 @@
 //! effort and decode speed", and the configuration itself stays small
 //! enough to live on the stack and copy freely (see `tests::size_budget`).
 use crate::lossy::LossyConfig;
-use crate::quick::QuickConfig;
 use crate::{
     DecodeSpeed, DecoderMemoryLimit, Error, HashAlgorithm, ImageInfo, ImageRef, LossyQuality,
-    Metadata, QuickBitSmarts,
+    Metadata,
 };
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -25,22 +24,18 @@ pub const DEFAULT_EFFORT: f32 = 7.5;
 ///
 /// `Lossless` reproduces every stored sample bit and scales from maximum ratio
 /// (`DecodeSpeed::Compact`/`Balanced`) to 1–3.5 GP/s Fast-LZ (`DecodeSpeed::Fast`/
-/// `Fastest`). `Quick` is the minimal-analysis, zero-table streaming coder
-/// (best for shifted/replicated 16-bit sensors via [`QuickBitSmarts`] or tiny
-/// streaming working memory). `Lossy` aims at a [`LossyQuality`] target.
+/// `Fastest`). `Lossy` aims at a [`LossyQuality`] target.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Coder {
     /// The V4 lossless coder (rANS/Zstd/Fast-LZ by [`DecodeSpeed`]). The default.
     Lossless,
-    /// Minimal-analysis streaming lossless coder; see [`QuickBitSmarts`].
-    Quick(QuickBitSmarts),
     /// The transform coder, aiming at the given quality.
     Lossy(LossyQuality),
 }
 
 impl Coder {
-    /// `true` for both lossless coders.
+    /// `true` for exact or near-lossless coding.
     pub const fn is_lossless(self) -> bool {
         !matches!(self, Self::Lossy(_))
     }
@@ -80,8 +75,10 @@ impl RowGroups {
 /// let archival = ImiEncoderConfig::lossless();
 /// let web = ImiEncoderConfig::lossy(LossyQuality::Ssim2(80.0))
 ///     .with_decode_speed(DecodeSpeed::Fast);
-/// let bulk = ImiEncoderConfig::quick().with_threads(8);
-/// # let _ = (archival, web, bulk);
+/// let fast = ImiEncoderConfig::lossless()
+///     .with_decode_speed(DecodeSpeed::Fastest)
+///     .with_threads(8);
+/// # let _ = (archival, web, fast);
 /// ```
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -145,11 +142,6 @@ impl ImiEncoderConfig {
         })
     }
 
-    /// The low-analysis lossless coder without bit analysis.
-    pub fn quick() -> Self {
-        Self::default().with_coder(Coder::Quick(QuickBitSmarts::Off))
-    }
-
     /// Sets the coder directly.
     pub fn with_coder(mut self, coder: Coder) -> Self {
         self.coder = coder;
@@ -162,15 +154,9 @@ impl ImiEncoderConfig {
         self
     }
 
-    /// Switches to the quick lossless coder with the given bit analysis.
-    pub fn with_quick(mut self, bits: QuickBitSmarts) -> Self {
-        self.coder = Coder::Quick(bits);
-        self
-    }
-
     /// Encoder work budget, `0..=10` (validated when encoding; default `7.5`).
     ///
-    /// Effort never changes lossless samples and is ignored by the quick coder.
+    /// Effort never changes lossless samples.
     /// For lossy XYB encoding:
     /// - `< 9.0` (including default `7.5`): fixed quantization (for fixed-8x8
     ///   encodes without effort-priced adaptive partitions, decoded samples are
@@ -319,9 +305,6 @@ impl ImiEncoderConfig {
         match self.lower() {
             Lowered::Lossless(c) => c.estimated_decoder_memory(info),
             Lowered::Lossy(c) => c.estimated_decoder_memory(info),
-            Lowered::Quick(_) => Err(Error::Unsupported(
-                "decoder memory estimate for quick units",
-            )),
         }
     }
 
@@ -370,10 +353,7 @@ impl ImiEncoderConfig {
     pub fn is_exact(&self) -> bool {
         match self.coder {
             Coder::Lossy(_) => false,
-            // Whole-image Quick ignores the prior coder's error bounds.
-            // Fixed row groups still check them during admission.
-            Coder::Quick(_) if self.row_groups.is_none() => true,
-            Coder::Lossless | Coder::Quick(_) => self
+            Coder::Lossless => self
                 .lossless
                 .as_deref()
                 .is_none_or(|t| t.max_error == [0; 4]),
@@ -437,24 +417,6 @@ impl ImiEncoderConfig {
         cfg.hash = self.hash;
         cfg.column_groups = self.column_groups;
         cfg.decoder_memory_limit = self.decoder_memory_limit;
-        cfg
-    }
-
-    /// The quick coder's settings for this configuration.
-    pub(crate) fn quick_config(&self) -> QuickConfig {
-        let mut cfg = QuickConfig::default();
-        if let Coder::Quick(bits) = self.coder {
-            cfg.bit_smarts = bits;
-        }
-        if let Some(t) = &self.lossless
-            && let Some(rows) = t.stripe_rows
-        {
-            cfg.stripe_rows = rows;
-        }
-        cfg.column_groups = self.column_groups.unwrap_or(0);
-        cfg.threads = self.threads.unwrap_or(1);
-        cfg.checksum = self.checksum;
-        cfg.hash = self.hash;
         cfg
     }
 
@@ -659,9 +621,6 @@ impl ImiEncoderConfig {
             Lowered::Lossless(c) => {
                 crate::v1::encode_v4_with_progress(pixels, stride, info, meta, &c, pulse)
             }
-            Lowered::Quick(c) => {
-                crate::quick::encode_v4_with_progress(pixels, stride, info, meta, &c, pulse)
-            }
             Lowered::Lossy(c) => {
                 crate::lossy::encode_lossy_v4_with_progress(pixels, stride, info, meta, &c, pulse)
             }
@@ -672,7 +631,6 @@ impl ImiEncoderConfig {
     pub(crate) fn lower(&self) -> Lowered {
         match self.coder {
             Coder::Lossless => Lowered::Lossless(self.lossless_config()),
-            Coder::Quick(_) => Lowered::Quick(self.quick_config()),
             Coder::Lossy(_) => Lowered::Lossy(self.lossy_config()),
         }
     }
@@ -683,7 +641,7 @@ impl ImiEncoderConfig {
     /// butteraugli 3-norm).
     pub fn fidelity(&self) -> Option<Fidelity> {
         match self.coder {
-            Coder::Lossless | Coder::Quick(_) => self.is_exact().then_some(Fidelity::Lossless),
+            Coder::Lossless => self.is_exact().then_some(Fidelity::Lossless),
             Coder::Lossy(LossyQuality::Ssim2(q)) => {
                 Some(Fidelity::Lossy(LossyTarget::ApproxSsim2(q)))
             }
@@ -704,7 +662,6 @@ impl ImiEncoderConfig {
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "lab", allow(clippy::large_enum_variant))]
 pub(crate) enum Lowered {
-    Quick(QuickConfig),
     Lossless(crate::v1::EncodeConfig),
     Lossy(LossyConfig),
 }
@@ -1500,7 +1457,6 @@ mod tests {
         let cfg = ImiEncoderConfig::default();
         assert_eq!(cfg.lossless_config(), crate::v1::EncodeConfig::default());
         assert_eq!(cfg.lossy_config(), LossyConfig::default());
-        assert_eq!(cfg.quick_config(), QuickConfig::default());
         let tuned = ImiEncoderConfig::default()
             .with_lossless_tuning(LosslessTuning::default())
             .with_lossy_tuning(LossyTuning::default());

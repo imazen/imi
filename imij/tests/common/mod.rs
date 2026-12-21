@@ -73,7 +73,6 @@ pub mod feature {
     pub const FLOAT_SHIFT: u64 = 1 << imij::Feature::FloatShift.id() as u32;
     pub const OFFSET_MAP: u64 = 1 << imij::Feature::OffsetMap.id() as u32;
     pub const SUPERBLOCKS: u64 = 1 << imij::Feature::Superblocks.id() as u32;
-    pub const BILEVEL: u64 = 1 << imij::Feature::Bilevel.id() as u32;
     pub const SAMPLES_32: u64 = 1 << imij::Feature::Samples32.id() as u32;
     pub const LOSSY: u64 = 1 << imij::Feature::Lossy.id() as u32;
     pub const TEMPLATE_PALETTES: u64 = 1 << imij::Feature::TemplatePalettes.id() as u32;

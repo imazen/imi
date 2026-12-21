@@ -100,7 +100,8 @@ fn one_physical_tile_read_supplies_parallel_jobs_and_parser_can_advance() {
         .collect();
     for quick in [false, true] {
         let config = if quick {
-            ImiEncoderConfig::quick()
+            ImiEncoderConfig::lossless()
+                .tune_lossless(|t| t.set_fast_lz(Some(crate::FastLzPreset::UltraFast)))
         } else {
             ImiEncoderConfig::lossless()
         }

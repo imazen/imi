@@ -12,8 +12,8 @@ bits, including floating-point NaNs and signed zeros.
 
 #### Filter registry
 
-Filter IDs `0..=26` are dense. **Every unassigned ID (`27..=255`), IDs `13..=14`
-in builds without `extended`, any inter-only ID (`23..=26`) when `inter == false`,
+Filter IDs `0..=24` are dense. **Every unassigned ID (`25..=255`), IDs `12..=13`
+in builds without `extended`, any inter-only ID (`21..=24`) when `inter == false`,
 and any ID whose admitted `(channels, sample)` set does not contain the image
 format MUST fail closed as `Corrupt`.**
 
@@ -35,28 +35,26 @@ In the table below, `CH_1 = {Gray, Scalar}`, `CH_3 = {Rgb, Oklab, Perceptual}`,
 | 5 | SubGreen planes with Sub | 3 × 1 byte | `P` |
 | 6 | SubGreen planes with [basic rows](#row-prediction) | 3 or 4 × 1 byte | `ceil(h/4) + P` |
 | 7 | SubGreen planes with [edge rows](#row-prediction) | 3 × 1 byte | `ceil(h/4) + P` |
-| 8 | Packed [edge rows](#row-prediction) | 3 × 1 byte | `ceil(h/4) + P` |
-| 9 | Packed SubGreen with [edge rows](#row-prediction) | 3 × 1 byte | `ceil(h/4) + P` |
-| 10 | Byte planes | All, `sb > 1` | `P` |
-| 11 | Byte planes with M2 | All | `ceil(h/4) + P` |
-| 12 | SubGreen word planes with M2 | 3 or 4 × 2 bytes | `ceil(h/4) + P` |
-| `13` | `ORDERED_WIDE` | `CH_ALL × S_WIDE` | Fixed: `P` |
-| `14` | `PLANAR_WIDE` | `CH_ALL × S_WIDE` | Fixed: `ceil(h / 4) + P` |
-| `15` | `ROWMIX` | `CH_3_4 × S_1B` | Fixed: `ceil(h / 4) + P` |
-| `16` | `ROWMIX_SG` | `CH_3_4 × S_1B` | Fixed: `ceil(h / 4) + P` |
-| `17` | `PALETTE` | `CH_3 × S_1B` | Variable: `<= 1 + 768 + w*h` |
-| `18` | `PLANAR_PLAIN` | `CH_ALL × S_NARROW` | Fixed: `ceil(ch*h / 4) + P` |
-| `19` | `RAW_PLANES` | `CH_MULTI × S_1B` | Fixed: `P` |
-| `20` | `OPAQUE_RGBA_RGB` | `CH_4_ALPHA × U8` | Variable: `<= 1 + max(planar_rgb8, pal_rowmix_rgb8, span8_rgb8)` |
-| `21` | `PALETTE_ROWMIX` | `CH_3_4 × S_1B` | Variable: `<= 1 + 256*ch + ceil(h/4) + w*h` |
-| `22` | `SPAN8_SKIP` | `CH_ALL × S_FAST_LZ`, `bpp ∈ 1..=4` | Variable: `<= ceil(h/8) + ceil(h*ceil(w/8)/4) + P` |
-| `23` | `TEMP_SUB` | `CH_ALL × S_FAST_LZ` | Fixed: `P` |
-| `24` | `TEMP_SUB_SG_PLANAR` | `CH_3_4 × S_1B` | Fixed: `P` |
-| `25` | `TEMP_SPAN8_UP` | `CH_ALL × S_FAST_LZ`, `bpp ∈ 1..=4` | Variable: `<= ceil(h/8) + ceil(h*ceil(w/8)/4) + P` |
-| `26` | `TEMP_SPAN8_DELTA` | `CH_ALL × S_FAST_LZ`, `bpp ∈ 1..=4` | Variable: `<= ceil(h/8) + ceil(h*ceil(w/8)/4) + P` |
+| 8 | Packed SubGreen with [edge rows](#row-prediction) | 3 × 1 byte | `ceil(h/4) + P` |
+| 9 | Byte planes | All, `sb > 1` | `P` |
+| 10 | Byte planes with M2 | All | `ceil(h/4) + P` |
+| `11` | `BYTE_PLANES_SMART` | `CH_ALL × S_FAST_LZ` | Variable: `<= bpp * (N + 131)` |
+| `12` | `ORDERED_WIDE` | `CH_ALL × S_WIDE` | Fixed: `P` |
+| `13` | `PLANAR_WIDE` | `CH_ALL × S_WIDE` | Fixed: `ceil(h / 4) + P` |
+| `14` | `ROWMIX_SG` | `CH_3_4 × S_1B` | Fixed: `ceil(h / 4) + P` |
+| `15` | `PALETTE` | `CH_3 × S_1B` | Variable: `<= 1 + 768 + w*h` |
+| `16` | `PLANAR_PLAIN` | `CH_ALL × S_NARROW` | Fixed: `ceil(ch*h / 4) + P` |
+| `17` | `RAW_PLANES` | `CH_MULTI × S_1B` | Fixed: `P` |
+| `18` | `OPAQUE_RGBA_RGB` | `CH_4_ALPHA × U8` | Variable: `<= 1 + max(planar_rgb8, pal_rowmix_rgb8, span8_rgb8, smart_planes_rgb8)` |
+| `19` | `PALETTE_ROWMIX` | `CH_3_4 × S_1B` | Variable: `<= 1 + 256*ch + ceil(h/4) + w*h` |
+| `20` | `SPAN8_SKIP` | `CH_ALL × S_FAST_LZ`, `bpp ∈ 1..=4` | Variable: `<= ceil(h/8) + ceil(h*ceil(w/8)/4) + P` |
+| `21` | `TEMP_SUB` | `CH_ALL × S_FAST_LZ` | Fixed: `P` |
+| `22` | `TEMP_SUB_SG_PLANAR` | `CH_3_4 × S_1B` | Fixed: `P` |
+| `23` | `TEMP_SPAN8_UP` | `CH_ALL × S_FAST_LZ`, `bpp ∈ 1..=4` | Variable: `<= ceil(h/8) + ceil(h*ceil(w/8)/4) + P` |
+| `24` | `TEMP_SPAN8_DELTA` | `CH_ALL × S_FAST_LZ`, `bpp ∈ 1..=4` | Variable: `<= ceil(h/8) + ceil(h*ceil(w/8)/4) + P` |
 
-Only filters 23–26 require a previous frame. Filter 20 uses the largest
-of the lengths for filters 3, 21 and 22 at three channels and one byte
+Only filters 21–24 require a previous frame. Filter 18 uses the largest
+of the lengths for filters 3, 11, 19 and 20 at three channels and one byte
 per sample, plus one byte for the inner ID.
 
 #### Row prediction
@@ -72,7 +70,7 @@ For [shared byte planes](#shared-modes-and-byte-planes) and
 component in the row. Reject codes 2 and 3 on row zero as `Corrupt`.
 [Palette indices](#palette-rows) have their own table and first-row rule.
 
-| Code | Basic rows (6, 11, 12, 15, 16) | Edge rows (7–9) |
+| Code | Basic rows (6, 10, 14) | Edge rows (7, 8) |
 |---|---|---|
 | 0 | None, predict zero | None, predict zero |
 | 1 | Sub, predict `W` | Sub, predict `W` |
@@ -80,7 +78,7 @@ component in the row. Reject codes 2 and 3 on row zero as `Corrupt`.
 | 3 | Gradient, predict `W + N − NW` | MED |
 
 For example, `0xE4` encodes rows `0, 1, 2, 3` in that order. With filter 8
-those rows use None, Sub, Up and MED. With filter 15 the last row uses
+those rows use None, Sub, Up and MED. With filter 14 the last row uses
 Gradient. A fifth row starts another byte.
 
 Subtract the prediction to encode a byte and add it to decode, modulo 256.
@@ -98,13 +96,13 @@ Gradient predicts 70 and MED predicts 50.
 - *Planar layout* (filters 1, 3 and 5–7): coded
   planes are `[G, dR, dB]` (plus `[A]` for RGBA), where `dR = (R - G) mod 256`
   and `dB = (B - G) mod 256`. Inverse outputs `((dR + G) mod 256, G, (dB + G) mod 256 [, A])`.
-- *Packed layout* (filters 9 and 16): coded
+- *Packed layout* (filters 8 and 14): coded
   tuples are `(dR, G, dB [, A])` (byte 0 is `dR`, byte 1 is `G`, byte 2 is
   `dB`). Inverse outputs `((dR + G) mod 256, G, (dB + G) mod 256 [, A])`.
 
 #### Palette rows
 
-Filter 21 uses these M2 operators for indices.
+Filter 19 uses these M2 operators for indices.
 
 | Mode | Name | Forward residual `r[x]` | Inverse index `idx[x]` | Allowed on row 0? |
 |---|---|---|---|---|
@@ -117,7 +115,7 @@ Standard `M2` zero-padding rules apply. After row reconstruction, every
 reconstructed index MUST satisfy `idx < C` (`Corrupt` otherwise).
 
 
-**Packed indices for filter 17**
+**Packed indices for filter 15**
 
 For palette length `C = len0 + 1` (`1..=256`):
 
@@ -174,25 +172,42 @@ entries need not be unique or sorted.
 
 #### Shared modes and byte planes
 
-For filters 5–12, a mode governs all components in its row. Where present,
+For filters 5–10, a mode governs all components in its row. Where present,
 the mode prefix comes before the entire residual array. Decode the bytes
 using the [row operators](#row-prediction) before undoing SubGreen.
 
 - **5–7** use the planar SubGreen order. Each plane contains `N` bytes.
   Filter 5 always uses Sub (mode 1) with no prefix. Filter 6 uses basic rows
   and filter 7 uses edge rows.
-- **8–9** use edge rows with packed pixels. Filter 8 keeps channel order.
-  Filter 9 applies packed SubGreen.
-- **10–12** store byte planes of `N` bytes. Visit byte positions from most
+- **8** uses edge rows with packed SubGreen pixels.
+- **9–10** store byte planes of `N` bytes. Visit byte positions from most
   to least significant, then channels in order within each position.
-  Filter 10 stores the bytes directly. Filters 11 and 12 predict each byte
-  plane using basic rows. Filter 12 first forms `[G, R−G, B−G, A]` modulo 65536
-  before splitting into bytes, omitting A for three channels. Reassemble
-  the words before adding back G modulo 65536.
+  Filter 9 stores the bytes directly. Filter 10 predicts each byte
+  plane using basic rows.
+- **Filter `11` (`BYTE_PLANES_SMART`):**
+  Variable-size self-describing little-endian byte-plane filter admitting
+  `CH_ALL × S_FAST_LZ`. Splits pixels into `bpp = ch * sb` (`1..=32`)
+  consecutive plane records `p = 0..bpp` in stored component order,
+  least-significant byte first within each sample (`p = c * sb + b_le`), with
+  no outer length table. Each plane record starts with a 1-byte mode:
+  - `0` (`Raw`): `0 || bytes[N]` (`1 + N` bytes).
+  - `1` (`Constant`): `1 || val: u8` (`2` bytes; fills the plane with `val`).
+  - `2` (`Copy`): `2 || src: u8` (`2` bytes; `src < p`, repeats plane `src`).
+  - `3` (`MaskPack`): `3 || base: u8 || mask: u8 || packed[ceil(N * bits / 8)]`
+    where `bits = popcount(mask) ∈ 1..=7`, `base & mask == 0`, codes are packed
+    LSB-first expanding bit `i` into the `i`-th set bit of `mask`, and unused
+    high bits of the final byte MUST be `0`.
+  - `4` (`DictPack`): `4 || (n - 1): u8 || vals[n] || packed[ceil(N * bits / 8)]`
+    where `2 <= n <= 128`, `vals` are strictly ascending, `bits = ceil(log2(n)) ∈ 1..=7`,
+    unused high bits of the final byte MUST be `0`, and every unpacked code `< n`.
+  - `5` (`SubN`): `5 || bytes[N]` (`1 + N` bytes; row `0` literal, row `y > 0`
+    adds previous row modulo 256).
+  - Any other mode, out-of-range `src`/`n`/`code`, invalid mask/padding, or
+    trailing/truncated byte is `Corrupt`.
 
 #### Wide words
 
-- **Filters `13` (`ORDERED_WIDE`) and `14` (`PLANAR_WIDE`) (`extended`):**
+- **Filters `12` (`ORDERED_WIDE`) and `13` (`PLANAR_WIDE`) (`extended`):**
   Let word bit-width `W = 32` (`B = 4` bytes) for `{U32, I32, F32}` or `W = 64`
   (`B = 8` bytes) for `{U64, I64, F64}`, `MSB = 1 << (W - 1)`, and
   `nwords = w * h * ch`.
@@ -212,12 +227,12 @@ using the [row operators](#row-prediction) before undoing SubGreen.
      `byte_{B-1}` MSB, ..., `p = B - 1` is `byte_0` LSB):
      `plane[p][idx] = ((z[idx] >> (8 * (B - 1 - p))) & 0xff) as u8`, and
      `z[idx] = sum_{p=0..B} (uW(plane[p][idx]) << (8 * (B - 1 - p)))`.
-  4. *Filter `13` (`ORDERED_WIDE`):* No predictor prefix; body is the shuffled
+  4. *Filter `12` (`ORDERED_WIDE`):* No predictor prefix; body is the shuffled
      `nwords * B` bytes directly. For each `(y, x, c)` in raster order:
      - `pred = if x > 0 { ord(y, x - 1, c) } else if y > 0 { ord(y - 1, 0, c) } else { 0 }`.
      - `ord(y, x, c) = (pred + unzigzag(z[idx])) mod 2^W`.
      - Emit `unordered(ord(y, x, c))` as `B` little-endian bytes.
-  5. *Filter `14` (`PLANAR_WIDE`):* Begins with `ceil(h / 4)` bytes packing
+  5. *Filter `13` (`PLANAR_WIDE`):* Begins with `ceil(h / 4)` bytes packing
      **one** 2-bit predictor ID per pixel row (`1 * h` IDs, LSB-first, zero
      unused high bits, row `0` forbids `2, 3`), shared by all `ch` channels on
      row `y`, followed by the `nwords * B` shuffled bytes. For each row `y` and
@@ -230,17 +245,17 @@ using the [row operators](#row-prediction) before undoing SubGreen.
 
 #### Packed rows, palettes and opaque alpha
 
-- **15 and 16** use [basic rows](#row-prediction) followed by packed residual bytes. Filter 15 keeps
-  channel order. Filter 16 applies packed SubGreen.
+- **14 (`ROWMIX_SG`)** uses [basic rows](#row-prediction) followed by packed
+  SubGreen residual bytes.
 
-- **Filter `17` (`PALETTE`):**
+- **Filter `15` (`PALETTE`):**
   Variable-size self-describing `CH_3 × S_1B` packed palette:
   `len0: u8 || palette[C * 3] || packed_indices[h * packed_row_bytes(w, bpp)]`,
   where `C = len0 + 1` and `bpp` follows the [packed index table](#palette-rows). When `C == 1`, `bpp = 0`
   and `expanded_len = 4` (no index bytes). Exact length, zero row-tail padding
   bits, and `idx < C` are validated before writing pixels.
 
-- **Filter `18` (`PLANAR_PLAIN`):**
+- **Filter `16` (`PLANAR_PLAIN`):**
   Format-polymorphic per-plane planar predictor for `CH_ALL × S_NARROW`
   (`R = ceil(ch * h / 4) + P`). Uses the exact same prefix and 8-bit/16-bit
   plane layout as filters `3` and `4`, **without** SubGreen (planes are in native
@@ -249,20 +264,20 @@ using the [row operators](#row-prediction) before undoing SubGreen.
   `I16`) before forward prediction and XOR again when emitting decoded output.
   For `U8`, `U16`, and `F16`, `xor_mask = 0`.
 
-- **Filter `19` (`RAW_PLANES`):**
+- **Filter `17` (`RAW_PLANES`):**
   `CH_MULTI × S_1B`, `R = P`. `ch` contiguous raw channel planes
   `[c0][c1]...` of `N` bytes each; interleave directly with zero color
   transform and zero sign-flip.
 
-- **Filter `20` (`OPAQUE_RGBA_RGB`):**
+- **Filter `18` (`OPAQUE_RGBA_RGB`):**
   Variable-size `CH_4_ALPHA × U8` wrapper: `inner_id: u8 || inner_body`. `inner_id`
-  MUST NOT equal `20`, MUST NOT name an inter-only filter (`23..=26`), and MUST
+  MUST NOT equal `18`, MUST NOT name an inter-only filter (`21..=24`), and MUST
   name an intra registered filter admitting `(Rgb, U8)`
-  (`{0, 1, 3, 5, 6, 7, 8, 9, 11, 15, 16, 17, 18, 19, 21, 22}`). `expanded_len` is
+  (`{0, 1, 3, 5, 6, 7, 8, 10, 11, 14, 15, 16, 17, 19, 20}`). `expanded_len` is
   `1 + inner_expanded_len`. Decode `inner_body` as `(Rgb, U8)` at `(w, h)` and
   expand every pixel `(c0, c1, c2)` to `(c0, c1, c2, 255)`.
 
-- **Filter `21` (`PALETTE_ROWMIX`):**
+- **Filter `19` (`PALETTE_ROWMIX`):**
   Variable-size `CH_3_4 × S_1B` palette row-mix: `len0: u8 || palette[C * ch]`.
   If `C == 1`, `expanded_len = 1 + ch` and fill every pixel with `palette[0]`.
   If `C > 1`, `expanded_len = 1 + C * ch + ceil(h / 4) + N`, followed by `M2`
@@ -272,7 +287,7 @@ using the [row operators](#row-prediction) before undoing SubGreen.
 
 #### Eight-pixel spans
 
-- **Filter `22` (`SPAN8_SKIP`)**
+- **Filter `20` (`SPAN8_SKIP`)**
 
   Variable-size sequential 8-pixel span / whole-row repeat filter admitting ANY
   `(channels, sample)` in `CH_ALL × S_FAST_LZ` with `bpp ∈ {1, 2, 3, 4}` (zero
@@ -312,7 +327,7 @@ using the [row operators](#row-prediction) before undoing SubGreen.
 
 #### Reference filters
 
-- **Filter `23` (`TEMP_SUB`, inter-only):**
+- **Filter `21` (`TEMP_SUB`, inter-only):**
   Requires `inter == true` (`Corrupt` if `inter == false`). Admits
   `CH_ALL × S_FAST_LZ`. Exact decompressed body length
   `P = w * h * bpp` bytes in row-major interleaved little-endian byte order,
@@ -320,7 +335,7 @@ using the [row operators](#row-prediction) before undoing SubGreen.
   directly in place: `output[i] = (output[i] + delta[i]) mod 256` for every byte
   of every row `y = 0..h`.
 
-- **Filter `24` (`TEMP_SUB_SG_PLANAR`, inter-only):**
+- **Filter `22` (`TEMP_SUB_SG_PLANAR`, inter-only):**
   Requires `inter == true` (`Corrupt` if `inter == false`). Admits
   `CH_3_4 × S_1B`. Exact decompressed body length `P = w * h * ch` bytes,
   organized as `ch` contiguous planes of `N = w * h` bytes:
@@ -330,7 +345,7 @@ using the [row operators](#row-prediction) before undoing SubGreen.
   `dB = (dB_sg + dG) mod 256`, and adds `(dR, dG, dB [, dA])` mod 256 directly
   in place onto `output` for every pixel.
 
-- **Filter `25` (`TEMP_SPAN8_UP`, inter-only) and Filter `26` (`TEMP_SPAN8_DELTA`, inter-only):**
+- **Filter `23` (`TEMP_SPAN8_UP`, inter-only) and Filter `24` (`TEMP_SPAN8_DELTA`, inter-only):**
   Require `inter == true` (`Corrupt` if `inter == false`). Admit ANY
   `(channels, sample)` in `CH_ALL × S_FAST_LZ` with `bpp ∈ {1, 2, 3, 4}`.
   Variable-size self-describing in-place temporal span/row filter with

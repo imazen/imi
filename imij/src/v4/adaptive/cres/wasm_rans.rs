@@ -625,7 +625,7 @@ pub(super) fn decode_row_wasm_dispatch(
     let [c0, c1, c2, c3] = bytemuck::cast_ref::<[u8; RAW_CLASSES], [[u8; 16]; 4]>(&md.ctx_map);
     let cmap = [v128_load(c0), v128_load(c1), v128_load(c2), v128_load(c3)];
     let spec = HybridUintSpec::new(md.vt, u32::from(md.k_low), u32::from(md.k_low), 2);
-    let log_m = if md.dec.is_m8() { 8u32 } else { 9u32 };
+    let log_m = 9u32;
     let mut a = InstWasm {
         cmap,
         vt: spec.vt,

@@ -468,7 +468,6 @@ fn encode_image_checked(
     // Frame 0 becomes the outer file and later frames nest in it: neither
     // carries a checksum of its own ([`FrameEncoder::finish`] appends one).
     match coding {
-        Lowered::Quick(c) => crate::quick::encode_v4_frame(px, stride, info, meta, c, pulse),
         Lowered::Lossless(c) => {
             crate::v1::encode_v4_frame_with_progress(px, stride, info, meta, c, None, pulse)
         }
@@ -824,7 +823,6 @@ fn uses_pixel_reference(coding: &Lowered, info: &ImageInfo) -> bool {
             }
             c.small_transforms || info.channels == crate::Channels::Rgb
         }
-        Lowered::Quick(_) => false,
     }
 }
 
@@ -913,7 +911,6 @@ fn encode_inter(
     pulse.check().map_err(|_| Error::Cancelled)?;
     let none = Metadata::default();
     match coding {
-        Lowered::Quick(c) => crate::quick::encode_v4_frame(cur, cur_stride, info, &none, c, pulse),
         Lowered::Lossless(c) => crate::v1::encode_v4_inter_frame(
             cur,
             cur_stride,

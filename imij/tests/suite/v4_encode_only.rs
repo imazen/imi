@@ -15,7 +15,7 @@ fn standalone_v4_rejects_structural_chunks_in_metadata() {
         for checksum in [false, true] {
             for config in [
                 ImiEncoderConfig::lossless(),
-                ImiEncoderConfig::quick(),
+                ImiEncoderConfig::lossless(),
                 ImiEncoderConfig::lossy(80.0),
             ] {
                 let result = config.with_checksum(checksum).encode_samples(image, &meta);
@@ -49,7 +49,7 @@ fn all_native_numeric_types_encode_and_migrate_without_extended_decoder() {
         let pixels: Vec<u8> = (0..info.checked_buffer_len().unwrap())
             .map(|i| (i * 73 + i / 7 * 41) as u8)
             .collect();
-        for config in [ImiEncoderConfig::lossless(), ImiEncoderConfig::quick()] {
+        for config in [ImiEncoderConfig::lossless(), ImiEncoderConfig::lossless()] {
             let image = ImageRef::packed(&pixels, &info);
             let output = config.encode_samples(image, &Metadata::default()).unwrap();
             assert_eq!(imij::header(&output).unwrap().version, 4);

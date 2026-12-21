@@ -81,7 +81,10 @@ fn check(px: &[u8], info: &ImageInfo, cfg: &ImiEncoderConfig) -> Vec<u8> {
     assert!(h.features.contains(Feature::TemplatePalettes), "{info:?}");
     assert!(decode_all(&file, info) == px, "{info:?} {cfg:?}");
     let kinds = layouts(&file, info);
-    assert!(kinds.iter().any(|k| [0x83, 0x84].contains(k)), "{kinds:?}");
+    assert!(
+        kinds.iter().any(|k| [0x81, 0x83, 0x84].contains(k)),
+        "{kinds:?}"
+    );
     file
 }
 
@@ -101,7 +104,10 @@ fn shared_and_own_entries_decode_on_every_route() {
     };
     let file = check(&px, &info, &cfg);
     let kinds = layouts(&file, &info);
-    assert!(kinds[..4].iter().all(|&k| k == 0x84), "{kinds:?}");
+    assert!(
+        kinds[..4].iter().all(|&k| matches!(k, 0x81 | 0x84)),
+        "{kinds:?}"
+    );
     assert!(kinds[4..].iter().all(|&k| k == 0x83), "{kinds:?}");
     // The tables are head record 35.
     let d = data_payload(&file);
@@ -222,7 +228,11 @@ fn more_than_256_colors_use_own_entries_per_unit() {
         .flat_map(|(p, &i)| [i as u8, (p / w / 64) as u8, (i * 3) as u8])
         .collect();
     let file = check(&px, &info, &imij::ImiEncoderConfig::default());
-    assert!(!layouts(&file, &info).contains(&0x84));
+    assert!(
+        !layouts(&file, &info)
+            .iter()
+            .any(|&k| matches!(k, 0x81 | 0x84))
+    );
     // Without shared entries in record 35, a shared-entry stripe is corrupt.
     let stripped = common::v4_strip_numeric_integrity(&file);
     let d = data_payload(&stripped);

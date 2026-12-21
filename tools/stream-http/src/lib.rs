@@ -99,7 +99,7 @@ impl Codec {
         let jpeg =
             zenjpeg::JpegEncoderConfig::ycbcr(85.0, zenjpeg::encoder::ChromaSubsampling::Quarter);
         match self {
-            Codec::ImijQuick => imij::ImiEncoderConfig::quick()
+            Codec::ImijQuick => imij::ImiEncoderConfig::lossless()
                 .with_row_groups(Some(imij::RowGroups::new(width, 1, IMIJ_WORKING)))
                 .job()
                 .into_dyn_job(),

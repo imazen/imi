@@ -17,10 +17,10 @@ source = source_path.read_text()
 # No named exception covers this new record, even though its id is familiar.
 (output / 'duplicate.rs').write_text(source.replace(
     'record_ids! {',
-    'record_ids! {\n    HEAD_ACCIDENTAL = 25, "lossy head", "new record", "critical", "none";', 1))
+    'record_ids! {\n    HEAD_ACCIDENTAL = 35, "lossy head", "new record", "critical", "none";', 1))
 (output / 'parity.rs').write_text(source.replace('HEAD_EXACT = 5,', 'HEAD_EXACT = 14,', 1))
 (output / 'feature.rs').write_text(source.replace(
-    'FEATURE_SMALL_TRANSFORMS = 11,', 'FEATURE_SMALL_TRANSFORMS = 10,', 1))
+    'FEATURE_SMALL_TRANSFORMS = 10,', 'FEATURE_SMALL_TRANSFORMS = 9,', 1))
 for retired in (1, 3):
     (output / f'retired-{retired}.rs').write_text(source.replace(
         'HEAD_EXACT = 5,', f'HEAD_EXACT = {retired},', 1))

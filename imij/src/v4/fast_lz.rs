@@ -17,7 +17,7 @@ use super::{METHOD_MASK, MINLZ, MISA};
 #[cfg(feature = "encode")]
 use crate::adapt_color::DECOR_ADAPT_PIX;
 #[cfg(feature = "encode")]
-use crate::v1::{EncodeConfig, H_FAST_LZ, H_QUICK};
+use crate::v1::{EncodeConfig, H_FAST_LZ, H_NO_RANS};
 use crate::{Channels, Error, SampleType};
 #[cfg(feature = "encode")]
 use crate::{ImageInfo, ImageRef, Metadata, put_varint};
@@ -39,44 +39,41 @@ pub(crate) const FILTER_PGD8: u8 = 1;
 pub(crate) const FILTER_PGD16: u8 = 2;
 pub(crate) const FILTER_PLANAR8: u8 = 3;
 pub(crate) const FILTER_PLANAR16: u8 = 4;
-#[cfg(feature = "extended")]
-pub(crate) const FILTER_ORDERED_WIDE: u8 = 13;
-#[cfg(feature = "extended")]
-pub(crate) const FILTER_PLANAR_WIDE: u8 = 14;
-// Provisional shared-registry ports of the Zstd-group UI/docs survivors.
-// Sub-green variants use separate ids rather than a payload flags byte so each
-// id names one exact reversible byte transform.
-pub(crate) const FILTER_ROWMIX: u8 = 15;
-pub(crate) const FILTER_ROWMIX_SG: u8 = 16;
-pub(crate) const FILTER_PALETTE: u8 = 17;
-// Production format-polymorphic per-plane planar predictor for 8/16-bit
-// layouts without green subtraction (GrayAlpha, CMYK, Oklab, OklabAlpha,
-// Scalar, and signed I8/I16 coded as unsigned after sign flip).
-pub(crate) const FILTER_PLANAR_PLAIN: u8 = 18;
-pub(crate) const FILTER_RAW_PLANES: u8 = 19;
-pub(crate) const FILTER_OPAQUE_RGBA_RGB: u8 = 20;
-pub(crate) const FILTER_PALETTE_ROWMIX: u8 = 21;
-// Production sequential 8-pixel span / whole-row exact-repeat filter (RGB8 /
-// RGBA8) used by SampledFast instant presets for screen/document/UI content.
-pub(crate) const FILTER_SPAN8_SKIP: u8 = 22;
-// Production inter-frame temporal-delta filters (require `inter == true`;
-// rejected on intra frames).
-pub(crate) const FILTER_TEMP_SUB: u8 = 23;
-pub(crate) const FILTER_TEMP_SUB_SG_PLANAR: u8 = 24;
-pub(crate) const FILTER_TEMP_SPAN8_UP: u8 = 25;
-pub(crate) const FILTER_TEMP_SPAN8_DELTA: u8 = 26;
-
 pub(crate) const SG_SUB: u8 = 5;
 pub(crate) const SG_PLANES: u8 = 6;
 pub(crate) const SG_PLANES_MED: u8 = 7;
-pub(crate) const PACKED_MED: u8 = 8;
-pub(crate) const PACKED_SG_MED: u8 = 9;
-pub(crate) const BYTE_PLANES: u8 = 10;
-pub(crate) const MIX_PLANES: u8 = 11;
-pub(crate) const SG16_PLANES: u8 = 12;
+pub(crate) const PACKED_SG_MED: u8 = 8;
+pub(crate) const BYTE_PLANES: u8 = 9;
+pub(crate) const MIX_PLANES: u8 = 10;
+// Self-describing byte-plane filter (Raw/Constant/Copy/MaskPack/DictPack/SubN).
+pub(crate) const FILTER_BYTE_PLANES_SMART: u8 = 11;
+#[cfg(feature = "extended")]
+pub(crate) const FILTER_ORDERED_WIDE: u8 = 12;
+#[cfg(feature = "extended")]
+pub(crate) const FILTER_PLANAR_WIDE: u8 = 13;
+// Shared-registry UI/docs filters.
+pub(crate) const FILTER_ROWMIX_SG: u8 = 14;
+pub(crate) const FILTER_PALETTE: u8 = 15;
+// Production format-polymorphic per-plane planar predictor for 8/16-bit
+// layouts without green subtraction (GrayAlpha, CMYK, Oklab, OklabAlpha,
+// Scalar, and signed I8/I16 coded as unsigned after sign flip).
+pub(crate) const FILTER_PLANAR_PLAIN: u8 = 16;
+pub(crate) const FILTER_RAW_PLANES: u8 = 17;
+pub(crate) const FILTER_OPAQUE_RGBA_RGB: u8 = 18;
+pub(crate) const FILTER_PALETTE_ROWMIX: u8 = 19;
+// Production sequential 8-pixel span / whole-row exact-repeat filter (bpp <= 4)
+// used by SampledFast instant presets for screen/document/UI content.
+pub(crate) const FILTER_SPAN8_SKIP: u8 = 20;
+// Production inter-frame temporal-delta filters (require `inter == true`;
+// rejected on intra frames).
+pub(crate) const FILTER_TEMP_SUB: u8 = 21;
+pub(crate) const FILTER_TEMP_SUB_SG_PLANAR: u8 = 22;
+pub(crate) const FILTER_TEMP_SPAN8_UP: u8 = 23;
+pub(crate) const FILTER_TEMP_SPAN8_DELTA: u8 = 24;
 
 pub(crate) mod packed;
 pub(crate) mod registry;
+pub(crate) mod smart_planes;
 mod span8;
 #[cfg(feature = "extended")]
 mod wide;
@@ -116,7 +113,8 @@ pub enum FastLzPreset {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum FastLzBackend {
-    /// Automatic backend selection: `misa77` for fast-encode / LZ-only tiers,
+    /// Automatic backend selection: MinLZ for `UltraFast`/`CompactFast`
+    /// (fastest encode), `misa77` for `Light`/`Heavy` (peak zero-alloc decode),
     /// and per-group smallest between `misa77` and MinLZ on `Compact`.
     #[default]
     Auto,
@@ -168,6 +166,11 @@ impl FastLzPreset {
 
     const fn minlz_adaptive(self) -> bool {
         matches!(self, Self::Heavy)
+    }
+
+    /// Whether `Auto` backend routes directly to MinLZ for peak encode speed.
+    const fn auto_prefers_minlz(self) -> bool {
+        matches!(self, Self::UltraFast | Self::CompactFast)
     }
 
     /// Whether `Auto` backend compares both `misa77` and MinLZ per group.
@@ -688,6 +691,81 @@ pub(crate) const SHUF_G2: [u8; 16] = [
 ))]
 pub(crate) const SHUF_B2: [u8; 16] = [
     10, 0x80, 0x80, 11, 0x80, 0x80, 12, 0x80, 0x80, 13, 0x80, 0x80, 14, 0x80, 0x80, 15,
+];
+
+/// 8-pixel planar u16 (R, G, B) -> 48-byte packed RGB16 LE shuffle masks (`0x80` = zero byte).
+/// Works identically for AVX2 `pshufb`, NEON `vqtbl1q_u8`, and WASM128 `u8x16_swizzle`.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+const SHUF16_R0: [u8; 16] = [
+    0, 1, 0x80, 0x80, 0x80, 0x80, 2, 3, 0x80, 0x80, 0x80, 0x80, 4, 5, 0x80, 0x80,
+];
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+const SHUF16_G0: [u8; 16] = [
+    0x80, 0x80, 0, 1, 0x80, 0x80, 0x80, 0x80, 2, 3, 0x80, 0x80, 0x80, 0x80, 4, 5,
+];
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+const SHUF16_B0: [u8; 16] = [
+    0x80, 0x80, 0x80, 0x80, 0, 1, 0x80, 0x80, 0x80, 0x80, 2, 3, 0x80, 0x80, 0x80, 0x80,
+];
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+const SHUF16_R1: [u8; 16] = [
+    0x80, 0x80, 6, 7, 0x80, 0x80, 0x80, 0x80, 8, 9, 0x80, 0x80, 0x80, 0x80, 10, 11,
+];
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+const SHUF16_G1: [u8; 16] = [
+    0x80, 0x80, 0x80, 0x80, 6, 7, 0x80, 0x80, 0x80, 0x80, 8, 9, 0x80, 0x80, 0x80, 0x80,
+];
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+const SHUF16_B1: [u8; 16] = [
+    4, 5, 0x80, 0x80, 0x80, 0x80, 6, 7, 0x80, 0x80, 0x80, 0x80, 8, 9, 0x80, 0x80,
+];
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+const SHUF16_R2: [u8; 16] = [
+    0x80, 0x80, 0x80, 0x80, 12, 13, 0x80, 0x80, 0x80, 0x80, 14, 15, 0x80, 0x80, 0x80, 0x80,
+];
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+const SHUF16_G2: [u8; 16] = [
+    10, 11, 0x80, 0x80, 0x80, 0x80, 12, 13, 0x80, 0x80, 0x80, 0x80, 14, 15, 0x80, 0x80,
+];
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "aarch64", target_endian = "little"),
+    all(target_arch = "wasm32", target_feature = "simd128")
+))]
+const SHUF16_B2: [u8; 16] = [
+    0x80, 0x80, 10, 11, 0x80, 0x80, 0x80, 0x80, 12, 13, 0x80, 0x80, 0x80, 0x80, 14, 15,
 ];
 
 #[attune(wrap, import_intrinsics)]
@@ -1409,6 +1487,822 @@ fn decode_vdelta_gray8(
     Ok(())
 }
 
+#[attune(wrap, import_intrinsics)]
+#[allow(clippy::too_many_arguments)]
+fn pgd_rgb16_row_v3(
+    _t: X64V3Token,
+    gl: &[u8],
+    gh: &[u8],
+    rl: &[u8],
+    rh: &[u8],
+    bl: &[u8],
+    bh: &[u8],
+    pg: &mut [u16],
+    pr: &mut [u16],
+    pb: &mut [u16],
+    out: &mut [u8],
+) {
+    let w = gl.len();
+    let dup256 = |m: &[u8; 16]| -> __m256i {
+        let a = _mm_loadu_si128(m);
+        _mm256_inserti128_si256::<1>(_mm256_castsi128_si256(a), a)
+    };
+    let (mr0, mg0, mb0) = (dup256(&SHUF16_R0), dup256(&SHUF16_G0), dup256(&SHUF16_B0));
+    let (mr1, mg1, mb1) = (dup256(&SHUF16_R1), dup256(&SHUF16_G1), dup256(&SHUF16_B1));
+    let (mr2, mg2, mb2) = (dup256(&SHUF16_R2), dup256(&SHUF16_G2), dup256(&SHUF16_B2));
+    let pg_b: &mut [u8] = bytemuck::cast_slice_mut(pg);
+    let pr_b: &mut [u8] = bytemuck::cast_slice_mut(pr);
+    let pb_b: &mut [u8] = bytemuck::cast_slice_mut(pb);
+
+    let mut x = 0usize;
+    while x + 16 <= w {
+        let gl16 = _mm_loadu_si128::<[u8; 16]>(gl[x..x + 16].try_into().unwrap());
+        let gh16 = _mm_loadu_si128::<[u8; 16]>(gh[x..x + 16].try_into().unwrap());
+        let rl16 = _mm_loadu_si128::<[u8; 16]>(rl[x..x + 16].try_into().unwrap());
+        let rh16 = _mm_loadu_si128::<[u8; 16]>(rh[x..x + 16].try_into().unwrap());
+        let bl16 = _mm_loadu_si128::<[u8; 16]>(bl[x..x + 16].try_into().unwrap());
+        let bh16 = _mm_loadu_si128::<[u8; 16]>(bh[x..x + 16].try_into().unwrap());
+
+        let dg = _mm256_inserti128_si256::<1>(
+            _mm256_castsi128_si256(_mm_unpacklo_epi8(gl16, gh16)),
+            _mm_unpackhi_epi8(gl16, gh16),
+        );
+        let dr = _mm256_inserti128_si256::<1>(
+            _mm256_castsi128_si256(_mm_unpacklo_epi8(rl16, rh16)),
+            _mm_unpackhi_epi8(rl16, rh16),
+        );
+        let db = _mm256_inserti128_si256::<1>(
+            _mm256_castsi128_si256(_mm_unpacklo_epi8(bl16, bh16)),
+            _mm_unpackhi_epi8(bl16, bh16),
+        );
+
+        let xb = x * 2;
+        let pg_s: &mut [u8; 32] = (&mut pg_b[xb..xb + 32]).try_into().unwrap();
+        let pr_s: &mut [u8; 32] = (&mut pr_b[xb..xb + 32]).try_into().unwrap();
+        let pb_s: &mut [u8; 32] = (&mut pb_b[xb..xb + 32]).try_into().unwrap();
+
+        let gv = _mm256_add_epi16(_mm256_loadu_si256(pg_s), dg);
+        let drv = _mm256_add_epi16(_mm256_loadu_si256(pr_s), dr);
+        let dbv = _mm256_add_epi16(_mm256_loadu_si256(pb_s), db);
+        _mm256_storeu_si256(pg_s, gv);
+        _mm256_storeu_si256(pr_s, drv);
+        _mm256_storeu_si256(pb_s, dbv);
+
+        let rv = _mm256_add_epi16(drv, gv);
+        let bv = _mm256_add_epi16(dbv, gv);
+
+        let o0 = _mm256_or_si256(
+            _mm256_or_si256(_mm256_shuffle_epi8(rv, mr0), _mm256_shuffle_epi8(gv, mg0)),
+            _mm256_shuffle_epi8(bv, mb0),
+        );
+        let o1 = _mm256_or_si256(
+            _mm256_or_si256(_mm256_shuffle_epi8(rv, mr1), _mm256_shuffle_epi8(gv, mg1)),
+            _mm256_shuffle_epi8(bv, mb1),
+        );
+        let o2 = _mm256_or_si256(
+            _mm256_or_si256(_mm256_shuffle_epi8(rv, mr2), _mm256_shuffle_epi8(gv, mg2)),
+            _mm256_shuffle_epi8(bv, mb2),
+        );
+
+        let ob = x * 6;
+        let dst96: &mut [u8; 96] = (&mut out[ob..ob + 96]).try_into().unwrap();
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut dst96[0..16]).try_into().unwrap(),
+            _mm256_castsi256_si128(o0),
+        );
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut dst96[16..32]).try_into().unwrap(),
+            _mm256_castsi256_si128(o1),
+        );
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut dst96[32..48]).try_into().unwrap(),
+            _mm256_castsi256_si128(o2),
+        );
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut dst96[48..64]).try_into().unwrap(),
+            _mm256_extracti128_si256::<1>(o0),
+        );
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut dst96[64..80]).try_into().unwrap(),
+            _mm256_extracti128_si256::<1>(o1),
+        );
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut dst96[80..96]).try_into().unwrap(),
+            _mm256_extracti128_si256::<1>(o2),
+        );
+        x += 16;
+    }
+    while x < w {
+        let g = pg[x].wrapping_add(u16::from_le_bytes([gl[x], gh[x]]));
+        let rg = pr[x].wrapping_add(u16::from_le_bytes([rl[x], rh[x]]));
+        let bg = pb[x].wrapping_add(u16::from_le_bytes([bl[x], bh[x]]));
+        pg[x] = g;
+        pr[x] = rg;
+        pb[x] = bg;
+        let r = rg.wrapping_add(g).to_ne_bytes();
+        let gb = g.to_ne_bytes();
+        let b = bg.wrapping_add(g).to_ne_bytes();
+        let ob = x * 6;
+        out[ob] = r[0];
+        out[ob + 1] = r[1];
+        out[ob + 2] = gb[0];
+        out[ob + 3] = gb[1];
+        out[ob + 4] = b[0];
+        out[ob + 5] = b[1];
+        x += 1;
+    }
+}
+
+#[attune(wrap, import_intrinsics)]
+#[allow(clippy::too_many_arguments)]
+fn pgd_rgb16_row_neon(
+    _t: NeonToken,
+    gl: &[u8],
+    gh: &[u8],
+    rl: &[u8],
+    rh: &[u8],
+    bl: &[u8],
+    bh: &[u8],
+    pg: &mut [u16],
+    pr: &mut [u16],
+    pb: &mut [u16],
+    out: &mut [u8],
+) {
+    let w = gl.len();
+    let (mr0, mg0, mb0) = (
+        vld1q_u8(&SHUF16_R0),
+        vld1q_u8(&SHUF16_G0),
+        vld1q_u8(&SHUF16_B0),
+    );
+    let (mr1, mg1, mb1) = (
+        vld1q_u8(&SHUF16_R1),
+        vld1q_u8(&SHUF16_G1),
+        vld1q_u8(&SHUF16_B1),
+    );
+    let (mr2, mg2, mb2) = (
+        vld1q_u8(&SHUF16_R2),
+        vld1q_u8(&SHUF16_G2),
+        vld1q_u8(&SHUF16_B2),
+    );
+
+    let mut x = 0usize;
+    while x + 8 <= w {
+        let gl8 = vld1_u8(gl[x..x + 8].try_into().unwrap());
+        let gh8 = vld1_u8(gh[x..x + 8].try_into().unwrap());
+        let rl8 = vld1_u8(rl[x..x + 8].try_into().unwrap());
+        let rh8 = vld1_u8(rh[x..x + 8].try_into().unwrap());
+        let bl8 = vld1_u8(bl[x..x + 8].try_into().unwrap());
+        let bh8 = vld1_u8(bh[x..x + 8].try_into().unwrap());
+
+        let dg = vreinterpretq_u16_u8(vzip1q_u8(vcombine_u8(gl8, gl8), vcombine_u8(gh8, gh8)));
+        let dr = vreinterpretq_u16_u8(vzip1q_u8(vcombine_u8(rl8, rl8), vcombine_u8(rh8, rh8)));
+        let db = vreinterpretq_u16_u8(vzip1q_u8(vcombine_u8(bl8, bl8), vcombine_u8(bh8, bh8)));
+
+        let pg_s: &mut [u16; 8] = (&mut pg[x..x + 8]).try_into().unwrap();
+        let pr_s: &mut [u16; 8] = (&mut pr[x..x + 8]).try_into().unwrap();
+        let pb_s: &mut [u16; 8] = (&mut pb[x..x + 8]).try_into().unwrap();
+
+        let gv = vaddq_u16(vld1q_u16(pg_s), dg);
+        let drv = vaddq_u16(vld1q_u16(pr_s), dr);
+        let dbv = vaddq_u16(vld1q_u16(pb_s), db);
+        vst1q_u16(pg_s, gv);
+        vst1q_u16(pr_s, drv);
+        vst1q_u16(pb_s, dbv);
+
+        let rv = vreinterpretq_u8_u16(vaddq_u16(drv, gv));
+        let gb = vreinterpretq_u8_u16(gv);
+        let bv = vreinterpretq_u8_u16(vaddq_u16(dbv, gv));
+
+        let o0 = vorrq_u8(
+            vorrq_u8(vqtbl1q_u8(rv, mr0), vqtbl1q_u8(gb, mg0)),
+            vqtbl1q_u8(bv, mb0),
+        );
+        let o1 = vorrq_u8(
+            vorrq_u8(vqtbl1q_u8(rv, mr1), vqtbl1q_u8(gb, mg1)),
+            vqtbl1q_u8(bv, mb1),
+        );
+        let o2 = vorrq_u8(
+            vorrq_u8(vqtbl1q_u8(rv, mr2), vqtbl1q_u8(gb, mg2)),
+            vqtbl1q_u8(bv, mb2),
+        );
+
+        let ob = x * 6;
+        vst1q_u8((&mut out[ob..ob + 16]).try_into().unwrap(), o0);
+        vst1q_u8((&mut out[ob + 16..ob + 32]).try_into().unwrap(), o1);
+        vst1q_u8((&mut out[ob + 32..ob + 48]).try_into().unwrap(), o2);
+        x += 8;
+    }
+    while x < w {
+        let g = pg[x].wrapping_add(u16::from_le_bytes([gl[x], gh[x]]));
+        let rg = pr[x].wrapping_add(u16::from_le_bytes([rl[x], rh[x]]));
+        let bg = pb[x].wrapping_add(u16::from_le_bytes([bl[x], bh[x]]));
+        pg[x] = g;
+        pr[x] = rg;
+        pb[x] = bg;
+        let r = rg.wrapping_add(g).to_ne_bytes();
+        let gb = g.to_ne_bytes();
+        let b = bg.wrapping_add(g).to_ne_bytes();
+        let ob = x * 6;
+        out[ob] = r[0];
+        out[ob + 1] = r[1];
+        out[ob + 2] = gb[0];
+        out[ob + 3] = gb[1];
+        out[ob + 4] = b[0];
+        out[ob + 5] = b[1];
+        x += 1;
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[attune(wrap, import_intrinsics)]
+#[allow(clippy::too_many_arguments)]
+fn pgd_rgb16_row_wasm(
+    _t: Wasm128Token,
+    gl: &[u8],
+    gh: &[u8],
+    rl: &[u8],
+    rh: &[u8],
+    bl: &[u8],
+    bh: &[u8],
+    pg: &mut [u16],
+    pr: &mut [u16],
+    pb: &mut [u16],
+    out: &mut [u8],
+) {
+    let w = gl.len();
+    let (mr0, mg0, mb0) = (
+        v128_load(&SHUF16_R0),
+        v128_load(&SHUF16_G0),
+        v128_load(&SHUF16_B0),
+    );
+    let (mr1, mg1, mb1) = (
+        v128_load(&SHUF16_R1),
+        v128_load(&SHUF16_G1),
+        v128_load(&SHUF16_B1),
+    );
+    let (mr2, mg2, mb2) = (
+        v128_load(&SHUF16_R2),
+        v128_load(&SHUF16_G2),
+        v128_load(&SHUF16_B2),
+    );
+    let pg_b: &mut [u8] = bytemuck::cast_slice_mut(pg);
+    let pr_b: &mut [u8] = bytemuck::cast_slice_mut(pr);
+    let pb_b: &mut [u8] = bytemuck::cast_slice_mut(pb);
+
+    let mut x = 0usize;
+    while x + 16 <= w {
+        let gl16 = v128_load::<[u8; 16]>(gl[x..x + 16].try_into().unwrap());
+        let gh16 = v128_load::<[u8; 16]>(gh[x..x + 16].try_into().unwrap());
+        let rl16 = v128_load::<[u8; 16]>(rl[x..x + 16].try_into().unwrap());
+        let rh16 = v128_load::<[u8; 16]>(rh[x..x + 16].try_into().unwrap());
+        let bl16 = v128_load::<[u8; 16]>(bl[x..x + 16].try_into().unwrap());
+        let bh16 = v128_load::<[u8; 16]>(bh[x..x + 16].try_into().unwrap());
+
+        let halves = [
+            (
+                u8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(gl16, gh16),
+                u8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(rl16, rh16),
+                u8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(bl16, bh16),
+                0usize,
+            ),
+            (
+                u8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(
+                    gl16, gh16,
+                ),
+                u8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(
+                    rl16, rh16,
+                ),
+                u8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(
+                    bl16, bh16,
+                ),
+                8usize,
+            ),
+        ];
+        for (dg, dr, db, off) in halves {
+            let xb = (x + off) * 2;
+            let pg_s: &mut [u8; 16] = (&mut pg_b[xb..xb + 16]).try_into().unwrap();
+            let pr_s: &mut [u8; 16] = (&mut pr_b[xb..xb + 16]).try_into().unwrap();
+            let pb_s: &mut [u8; 16] = (&mut pb_b[xb..xb + 16]).try_into().unwrap();
+            let gv = i16x8_add(v128_load(pg_s), dg);
+            let drv = i16x8_add(v128_load(pr_s), dr);
+            let dbv = i16x8_add(v128_load(pb_s), db);
+            v128_store(pg_s, gv);
+            v128_store(pr_s, drv);
+            v128_store(pb_s, dbv);
+
+            let rv = i16x8_add(drv, gv);
+            let bv = i16x8_add(dbv, gv);
+            let o0 = v128_or(
+                v128_or(u8x16_swizzle(rv, mr0), u8x16_swizzle(gv, mg0)),
+                u8x16_swizzle(bv, mb0),
+            );
+            let o1 = v128_or(
+                v128_or(u8x16_swizzle(rv, mr1), u8x16_swizzle(gv, mg1)),
+                u8x16_swizzle(bv, mb1),
+            );
+            let o2 = v128_or(
+                v128_or(u8x16_swizzle(rv, mr2), u8x16_swizzle(gv, mg2)),
+                u8x16_swizzle(bv, mb2),
+            );
+            let ob = (x + off) * 6;
+            v128_store::<[u8; 16]>((&mut out[ob..ob + 16]).try_into().unwrap(), o0);
+            v128_store::<[u8; 16]>((&mut out[ob + 16..ob + 32]).try_into().unwrap(), o1);
+            v128_store::<[u8; 16]>((&mut out[ob + 32..ob + 48]).try_into().unwrap(), o2);
+        }
+        x += 16;
+    }
+    while x < w {
+        let g = pg[x].wrapping_add(u16::from_le_bytes([gl[x], gh[x]]));
+        let rg = pr[x].wrapping_add(u16::from_le_bytes([rl[x], rh[x]]));
+        let bg = pb[x].wrapping_add(u16::from_le_bytes([bl[x], bh[x]]));
+        pg[x] = g;
+        pr[x] = rg;
+        pb[x] = bg;
+        let r = rg.wrapping_add(g).to_ne_bytes();
+        let gb = g.to_ne_bytes();
+        let b = bg.wrapping_add(g).to_ne_bytes();
+        let ob = x * 6;
+        out[ob] = r[0];
+        out[ob + 1] = r[1];
+        out[ob + 2] = gb[0];
+        out[ob + 3] = gb[1];
+        out[ob + 4] = b[0];
+        out[ob + 5] = b[1];
+        x += 1;
+    }
+}
+
+#[attune(wrap, import_intrinsics)]
+#[allow(clippy::too_many_arguments)]
+fn pgd_rgba16_row_v3(
+    _t: X64V3Token,
+    gl: &[u8],
+    gh: &[u8],
+    rl: &[u8],
+    rh: &[u8],
+    bl: &[u8],
+    bh: &[u8],
+    al: &[u8],
+    ah: &[u8],
+    pg: &mut [u16],
+    pr: &mut [u16],
+    pb: &mut [u16],
+    pa: &mut [u16],
+    out: &mut [u8],
+) {
+    let w = gl.len();
+    let pg_b: &mut [u8] = bytemuck::cast_slice_mut(pg);
+    let pr_b: &mut [u8] = bytemuck::cast_slice_mut(pr);
+    let pb_b: &mut [u8] = bytemuck::cast_slice_mut(pb);
+    let pa_b: &mut [u8] = bytemuck::cast_slice_mut(pa);
+
+    let mut x = 0usize;
+    while x + 16 <= w {
+        let gl16 = _mm_loadu_si128::<[u8; 16]>(gl[x..x + 16].try_into().unwrap());
+        let gh16 = _mm_loadu_si128::<[u8; 16]>(gh[x..x + 16].try_into().unwrap());
+        let rl16 = _mm_loadu_si128::<[u8; 16]>(rl[x..x + 16].try_into().unwrap());
+        let rh16 = _mm_loadu_si128::<[u8; 16]>(rh[x..x + 16].try_into().unwrap());
+        let bl16 = _mm_loadu_si128::<[u8; 16]>(bl[x..x + 16].try_into().unwrap());
+        let bh16 = _mm_loadu_si128::<[u8; 16]>(bh[x..x + 16].try_into().unwrap());
+        let al16 = _mm_loadu_si128::<[u8; 16]>(al[x..x + 16].try_into().unwrap());
+        let ah16 = _mm_loadu_si128::<[u8; 16]>(ah[x..x + 16].try_into().unwrap());
+
+        let dg = _mm256_inserti128_si256::<1>(
+            _mm256_castsi128_si256(_mm_unpacklo_epi8(gl16, gh16)),
+            _mm_unpackhi_epi8(gl16, gh16),
+        );
+        let dr = _mm256_inserti128_si256::<1>(
+            _mm256_castsi128_si256(_mm_unpacklo_epi8(rl16, rh16)),
+            _mm_unpackhi_epi8(rl16, rh16),
+        );
+        let db = _mm256_inserti128_si256::<1>(
+            _mm256_castsi128_si256(_mm_unpacklo_epi8(bl16, bh16)),
+            _mm_unpackhi_epi8(bl16, bh16),
+        );
+        let da = _mm256_inserti128_si256::<1>(
+            _mm256_castsi128_si256(_mm_unpacklo_epi8(al16, ah16)),
+            _mm_unpackhi_epi8(al16, ah16),
+        );
+
+        let xb = x * 2;
+        let pg_s: &mut [u8; 32] = (&mut pg_b[xb..xb + 32]).try_into().unwrap();
+        let pr_s: &mut [u8; 32] = (&mut pr_b[xb..xb + 32]).try_into().unwrap();
+        let pb_s: &mut [u8; 32] = (&mut pb_b[xb..xb + 32]).try_into().unwrap();
+        let pa_s: &mut [u8; 32] = (&mut pa_b[xb..xb + 32]).try_into().unwrap();
+
+        let gv = _mm256_add_epi16(_mm256_loadu_si256(pg_s), dg);
+        let drv = _mm256_add_epi16(_mm256_loadu_si256(pr_s), dr);
+        let dbv = _mm256_add_epi16(_mm256_loadu_si256(pb_s), db);
+        let av = _mm256_add_epi16(_mm256_loadu_si256(pa_s), da);
+        _mm256_storeu_si256(pg_s, gv);
+        _mm256_storeu_si256(pr_s, drv);
+        _mm256_storeu_si256(pb_s, dbv);
+        _mm256_storeu_si256(pa_s, av);
+
+        let rv = _mm256_add_epi16(drv, gv);
+        let bv = _mm256_add_epi16(dbv, gv);
+        let rg_lo = _mm256_unpacklo_epi16(rv, gv);
+        let rg_hi = _mm256_unpackhi_epi16(rv, gv);
+        let ba_lo = _mm256_unpacklo_epi16(bv, av);
+        let ba_hi = _mm256_unpackhi_epi16(bv, av);
+
+        let q0 = _mm256_unpacklo_epi32(rg_lo, ba_lo);
+        let q1 = _mm256_unpackhi_epi32(rg_lo, ba_lo);
+        let q2 = _mm256_unpacklo_epi32(rg_hi, ba_hi);
+        let q3 = _mm256_unpackhi_epi32(rg_hi, ba_hi);
+
+        let ob = x * 8;
+        let dst: &mut [u8; 128] = (&mut out[ob..ob + 128]).try_into().unwrap();
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut dst[0..16]).try_into().unwrap(),
+            _mm256_castsi256_si128(q0),
+        );
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut dst[16..32]).try_into().unwrap(),
+            _mm256_castsi256_si128(q1),
+        );
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut dst[32..48]).try_into().unwrap(),
+            _mm256_castsi256_si128(q2),
+        );
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut dst[48..64]).try_into().unwrap(),
+            _mm256_castsi256_si128(q3),
+        );
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut dst[64..80]).try_into().unwrap(),
+            _mm256_extracti128_si256::<1>(q0),
+        );
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut dst[80..96]).try_into().unwrap(),
+            _mm256_extracti128_si256::<1>(q1),
+        );
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut dst[96..112]).try_into().unwrap(),
+            _mm256_extracti128_si256::<1>(q2),
+        );
+        _mm_storeu_si128::<[u8; 16]>(
+            (&mut dst[112..128]).try_into().unwrap(),
+            _mm256_extracti128_si256::<1>(q3),
+        );
+        x += 16;
+    }
+    while x < w {
+        let g = pg[x].wrapping_add(u16::from_le_bytes([gl[x], gh[x]]));
+        let rg = pr[x].wrapping_add(u16::from_le_bytes([rl[x], rh[x]]));
+        let bg = pb[x].wrapping_add(u16::from_le_bytes([bl[x], bh[x]]));
+        let a = pa[x].wrapping_add(u16::from_le_bytes([al[x], ah[x]]));
+        pg[x] = g;
+        pr[x] = rg;
+        pb[x] = bg;
+        pa[x] = a;
+        let r = rg.wrapping_add(g).to_ne_bytes();
+        let gb = g.to_ne_bytes();
+        let b = bg.wrapping_add(g).to_ne_bytes();
+        let ab = a.to_ne_bytes();
+        let ob = x * 8;
+        out[ob] = r[0];
+        out[ob + 1] = r[1];
+        out[ob + 2] = gb[0];
+        out[ob + 3] = gb[1];
+        out[ob + 4] = b[0];
+        out[ob + 5] = b[1];
+        out[ob + 6] = ab[0];
+        out[ob + 7] = ab[1];
+        x += 1;
+    }
+}
+
+#[attune(wrap, import_intrinsics)]
+#[allow(clippy::too_many_arguments)]
+fn pgd_rgba16_row_neon(
+    _t: NeonToken,
+    gl: &[u8],
+    gh: &[u8],
+    rl: &[u8],
+    rh: &[u8],
+    bl: &[u8],
+    bh: &[u8],
+    al: &[u8],
+    ah: &[u8],
+    pg: &mut [u16],
+    pr: &mut [u16],
+    pb: &mut [u16],
+    pa: &mut [u16],
+    out: &mut [u8],
+) {
+    let w = gl.len();
+    let mut x = 0usize;
+    while x + 8 <= w {
+        let gl8 = vld1_u8(gl[x..x + 8].try_into().unwrap());
+        let gh8 = vld1_u8(gh[x..x + 8].try_into().unwrap());
+        let rl8 = vld1_u8(rl[x..x + 8].try_into().unwrap());
+        let rh8 = vld1_u8(rh[x..x + 8].try_into().unwrap());
+        let bl8 = vld1_u8(bl[x..x + 8].try_into().unwrap());
+        let bh8 = vld1_u8(bh[x..x + 8].try_into().unwrap());
+        let al8 = vld1_u8(al[x..x + 8].try_into().unwrap());
+        let ah8 = vld1_u8(ah[x..x + 8].try_into().unwrap());
+
+        let dg = vreinterpretq_u16_u8(vzip1q_u8(vcombine_u8(gl8, gl8), vcombine_u8(gh8, gh8)));
+        let dr = vreinterpretq_u16_u8(vzip1q_u8(vcombine_u8(rl8, rl8), vcombine_u8(rh8, rh8)));
+        let db = vreinterpretq_u16_u8(vzip1q_u8(vcombine_u8(bl8, bl8), vcombine_u8(bh8, bh8)));
+        let da = vreinterpretq_u16_u8(vzip1q_u8(vcombine_u8(al8, al8), vcombine_u8(ah8, ah8)));
+
+        let pg_s: &mut [u16; 8] = (&mut pg[x..x + 8]).try_into().unwrap();
+        let pr_s: &mut [u16; 8] = (&mut pr[x..x + 8]).try_into().unwrap();
+        let pb_s: &mut [u16; 8] = (&mut pb[x..x + 8]).try_into().unwrap();
+        let pa_s: &mut [u16; 8] = (&mut pa[x..x + 8]).try_into().unwrap();
+
+        let gv = vaddq_u16(vld1q_u16(pg_s), dg);
+        let drv = vaddq_u16(vld1q_u16(pr_s), dr);
+        let dbv = vaddq_u16(vld1q_u16(pb_s), db);
+        let av = vaddq_u16(vld1q_u16(pa_s), da);
+        vst1q_u16(pg_s, gv);
+        vst1q_u16(pr_s, drv);
+        vst1q_u16(pb_s, dbv);
+        vst1q_u16(pa_s, av);
+
+        let rv = vaddq_u16(drv, gv);
+        let bv = vaddq_u16(dbv, gv);
+        let rg0 = vreinterpretq_u32_u16(vzip1q_u16(rv, gv));
+        let rg1 = vreinterpretq_u32_u16(vzip2q_u16(rv, gv));
+        let ba0 = vreinterpretq_u32_u16(vzip1q_u16(bv, av));
+        let ba1 = vreinterpretq_u32_u16(vzip2q_u16(bv, av));
+
+        let ob = x * 8;
+        vst1q_u8(
+            (&mut out[ob..ob + 16]).try_into().unwrap(),
+            vreinterpretq_u8_u32(vzip1q_u32(rg0, ba0)),
+        );
+        vst1q_u8(
+            (&mut out[ob + 16..ob + 32]).try_into().unwrap(),
+            vreinterpretq_u8_u32(vzip2q_u32(rg0, ba0)),
+        );
+        vst1q_u8(
+            (&mut out[ob + 32..ob + 48]).try_into().unwrap(),
+            vreinterpretq_u8_u32(vzip1q_u32(rg1, ba1)),
+        );
+        vst1q_u8(
+            (&mut out[ob + 48..ob + 64]).try_into().unwrap(),
+            vreinterpretq_u8_u32(vzip2q_u32(rg1, ba1)),
+        );
+        x += 8;
+    }
+    while x < w {
+        let g = pg[x].wrapping_add(u16::from_le_bytes([gl[x], gh[x]]));
+        let rg = pr[x].wrapping_add(u16::from_le_bytes([rl[x], rh[x]]));
+        let bg = pb[x].wrapping_add(u16::from_le_bytes([bl[x], bh[x]]));
+        let a = pa[x].wrapping_add(u16::from_le_bytes([al[x], ah[x]]));
+        pg[x] = g;
+        pr[x] = rg;
+        pb[x] = bg;
+        pa[x] = a;
+        let r = rg.wrapping_add(g).to_ne_bytes();
+        let gb = g.to_ne_bytes();
+        let b = bg.wrapping_add(g).to_ne_bytes();
+        let ab = a.to_ne_bytes();
+        let ob = x * 8;
+        out[ob] = r[0];
+        out[ob + 1] = r[1];
+        out[ob + 2] = gb[0];
+        out[ob + 3] = gb[1];
+        out[ob + 4] = b[0];
+        out[ob + 5] = b[1];
+        out[ob + 6] = ab[0];
+        out[ob + 7] = ab[1];
+        x += 1;
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[attune(wrap, import_intrinsics)]
+#[allow(clippy::too_many_arguments)]
+fn pgd_rgba16_row_wasm(
+    _t: Wasm128Token,
+    gl: &[u8],
+    gh: &[u8],
+    rl: &[u8],
+    rh: &[u8],
+    bl: &[u8],
+    bh: &[u8],
+    al: &[u8],
+    ah: &[u8],
+    pg: &mut [u16],
+    pr: &mut [u16],
+    pb: &mut [u16],
+    pa: &mut [u16],
+    out: &mut [u8],
+) {
+    let w = gl.len();
+    let pg_b: &mut [u8] = bytemuck::cast_slice_mut(pg);
+    let pr_b: &mut [u8] = bytemuck::cast_slice_mut(pr);
+    let pb_b: &mut [u8] = bytemuck::cast_slice_mut(pb);
+    let pa_b: &mut [u8] = bytemuck::cast_slice_mut(pa);
+
+    let mut x = 0usize;
+    while x + 16 <= w {
+        let gl16 = v128_load::<[u8; 16]>(gl[x..x + 16].try_into().unwrap());
+        let gh16 = v128_load::<[u8; 16]>(gh[x..x + 16].try_into().unwrap());
+        let rl16 = v128_load::<[u8; 16]>(rl[x..x + 16].try_into().unwrap());
+        let rh16 = v128_load::<[u8; 16]>(rh[x..x + 16].try_into().unwrap());
+        let bl16 = v128_load::<[u8; 16]>(bl[x..x + 16].try_into().unwrap());
+        let bh16 = v128_load::<[u8; 16]>(bh[x..x + 16].try_into().unwrap());
+        let al16 = v128_load::<[u8; 16]>(al[x..x + 16].try_into().unwrap());
+        let ah16 = v128_load::<[u8; 16]>(ah[x..x + 16].try_into().unwrap());
+
+        let halves = [
+            (
+                u8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(gl16, gh16),
+                u8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(rl16, rh16),
+                u8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(bl16, bh16),
+                u8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(al16, ah16),
+                0usize,
+            ),
+            (
+                u8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(
+                    gl16, gh16,
+                ),
+                u8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(
+                    rl16, rh16,
+                ),
+                u8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(
+                    bl16, bh16,
+                ),
+                u8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(
+                    al16, ah16,
+                ),
+                8usize,
+            ),
+        ];
+        for (dg, dr, db, da, off) in halves {
+            let xb = (x + off) * 2;
+            let pg_s: &mut [u8; 16] = (&mut pg_b[xb..xb + 16]).try_into().unwrap();
+            let pr_s: &mut [u8; 16] = (&mut pr_b[xb..xb + 16]).try_into().unwrap();
+            let pb_s: &mut [u8; 16] = (&mut pb_b[xb..xb + 16]).try_into().unwrap();
+            let pa_s: &mut [u8; 16] = (&mut pa_b[xb..xb + 16]).try_into().unwrap();
+            let gv = i16x8_add(v128_load(pg_s), dg);
+            let drv = i16x8_add(v128_load(pr_s), dr);
+            let dbv = i16x8_add(v128_load(pb_s), db);
+            let av = i16x8_add(v128_load(pa_s), da);
+            v128_store(pg_s, gv);
+            v128_store(pr_s, drv);
+            v128_store(pb_s, dbv);
+            v128_store(pa_s, av);
+
+            let rv = i16x8_add(drv, gv);
+            let bv = i16x8_add(dbv, gv);
+            let rg0 = u16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(rv, gv);
+            let rg1 = u16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(rv, gv);
+            let ba0 = u16x8_shuffle::<0, 8, 1, 9, 2, 10, 3, 11>(bv, av);
+            let ba1 = u16x8_shuffle::<4, 12, 5, 13, 6, 14, 7, 15>(bv, av);
+
+            let ob = (x + off) * 8;
+            v128_store::<[u8; 16]>(
+                (&mut out[ob..ob + 16]).try_into().unwrap(),
+                u32x4_shuffle::<0, 4, 1, 5>(rg0, ba0),
+            );
+            v128_store::<[u8; 16]>(
+                (&mut out[ob + 16..ob + 32]).try_into().unwrap(),
+                u32x4_shuffle::<2, 6, 3, 7>(rg0, ba0),
+            );
+            v128_store::<[u8; 16]>(
+                (&mut out[ob + 32..ob + 48]).try_into().unwrap(),
+                u32x4_shuffle::<0, 4, 1, 5>(rg1, ba1),
+            );
+            v128_store::<[u8; 16]>(
+                (&mut out[ob + 48..ob + 64]).try_into().unwrap(),
+                u32x4_shuffle::<2, 6, 3, 7>(rg1, ba1),
+            );
+        }
+        x += 16;
+    }
+    while x < w {
+        let g = pg[x].wrapping_add(u16::from_le_bytes([gl[x], gh[x]]));
+        let rg = pr[x].wrapping_add(u16::from_le_bytes([rl[x], rh[x]]));
+        let bg = pb[x].wrapping_add(u16::from_le_bytes([bl[x], bh[x]]));
+        let a = pa[x].wrapping_add(u16::from_le_bytes([al[x], ah[x]]));
+        pg[x] = g;
+        pr[x] = rg;
+        pb[x] = bg;
+        pa[x] = a;
+        let r = rg.wrapping_add(g).to_ne_bytes();
+        let gb = g.to_ne_bytes();
+        let b = bg.wrapping_add(g).to_ne_bytes();
+        let ab = a.to_ne_bytes();
+        let ob = x * 8;
+        out[ob] = r[0];
+        out[ob + 1] = r[1];
+        out[ob + 2] = gb[0];
+        out[ob + 3] = gb[1];
+        out[ob + 4] = b[0];
+        out[ob + 5] = b[1];
+        out[ob + 6] = ab[0];
+        out[ob + 7] = ab[1];
+        x += 1;
+    }
+}
+
+#[attune(wrap, import_intrinsics)]
+fn split16_gray_row_v3(_t: X64V3Token, lo: &[u8], hi: &[u8], prev: &mut [u16], out: &mut [u8]) {
+    let w = lo.len();
+    let prev_b: &mut [u8] = bytemuck::cast_slice_mut(prev);
+    let mut x = 0usize;
+    while x + 16 <= w {
+        let l16 = _mm_loadu_si128::<[u8; 16]>(lo[x..x + 16].try_into().unwrap());
+        let h16 = _mm_loadu_si128::<[u8; 16]>(hi[x..x + 16].try_into().unwrap());
+        let d = _mm256_inserti128_si256::<1>(
+            _mm256_castsi128_si256(_mm_unpacklo_epi8(l16, h16)),
+            _mm_unpackhi_epi8(l16, h16),
+        );
+        let xb = x * 2;
+        let p_s: &mut [u8; 32] = (&mut prev_b[xb..xb + 32]).try_into().unwrap();
+        let o_s: &mut [u8; 32] = (&mut out[xb..xb + 32]).try_into().unwrap();
+        let v = _mm256_add_epi16(_mm256_loadu_si256(p_s), d);
+        _mm256_storeu_si256(p_s, v);
+        _mm256_storeu_si256(o_s, v);
+        x += 16;
+    }
+    while x < w {
+        let v = prev[x].wrapping_add(u16::from_le_bytes([lo[x], hi[x]]));
+        prev[x] = v;
+        let b = v.to_ne_bytes();
+        out[x * 2] = b[0];
+        out[x * 2 + 1] = b[1];
+        x += 1;
+    }
+}
+
+#[attune(wrap, import_intrinsics)]
+fn split16_gray_row_neon(_t: NeonToken, lo: &[u8], hi: &[u8], prev: &mut [u16], out: &mut [u8]) {
+    let w = lo.len();
+    let mut x = 0usize;
+    while x + 16 <= w {
+        let l16 = vld1q_u8(lo[x..x + 16].try_into().unwrap());
+        let h16 = vld1q_u8(hi[x..x + 16].try_into().unwrap());
+        let d0 = vreinterpretq_u16_u8(vzip1q_u8(l16, h16));
+        let d1 = vreinterpretq_u16_u8(vzip2q_u8(l16, h16));
+        let (p0_s, p1_s) = prev[x..x + 16].split_at_mut(8);
+        let p0: &mut [u16; 8] = p0_s.try_into().unwrap();
+        let p1: &mut [u16; 8] = p1_s.try_into().unwrap();
+        let v0 = vaddq_u16(vld1q_u16(p0), d0);
+        let v1 = vaddq_u16(vld1q_u16(p1), d1);
+        vst1q_u16(p0, v0);
+        vst1q_u16(p1, v1);
+        let xb = x * 2;
+        vst1q_u8(
+            (&mut out[xb..xb + 16]).try_into().unwrap(),
+            vreinterpretq_u8_u16(v0),
+        );
+        vst1q_u8(
+            (&mut out[xb + 16..xb + 32]).try_into().unwrap(),
+            vreinterpretq_u8_u16(v1),
+        );
+        x += 16;
+    }
+    while x < w {
+        let v = prev[x].wrapping_add(u16::from_le_bytes([lo[x], hi[x]]));
+        prev[x] = v;
+        let b = v.to_ne_bytes();
+        out[x * 2] = b[0];
+        out[x * 2 + 1] = b[1];
+        x += 1;
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[attune(wrap, import_intrinsics)]
+fn split16_gray_row_wasm(_t: Wasm128Token, lo: &[u8], hi: &[u8], prev: &mut [u16], out: &mut [u8]) {
+    let w = lo.len();
+    let prev_b: &mut [u8] = bytemuck::cast_slice_mut(prev);
+    let mut x = 0usize;
+    while x + 16 <= w {
+        let l16 = v128_load::<[u8; 16]>(lo[x..x + 16].try_into().unwrap());
+        let h16 = v128_load::<[u8; 16]>(hi[x..x + 16].try_into().unwrap());
+        let d0 = u8x16_shuffle::<0, 16, 1, 17, 2, 18, 3, 19, 4, 20, 5, 21, 6, 22, 7, 23>(l16, h16);
+        let d1 =
+            u8x16_shuffle::<8, 24, 9, 25, 10, 26, 11, 27, 12, 28, 13, 29, 14, 30, 15, 31>(l16, h16);
+        let xb = x * 2;
+        let (p0_s, p1_s) = prev_b[xb..xb + 32].split_at_mut(16);
+        let p0: &mut [u8; 16] = p0_s.try_into().unwrap();
+        let p1: &mut [u8; 16] = p1_s.try_into().unwrap();
+        let v0 = i16x8_add(v128_load(p0), d0);
+        let v1 = i16x8_add(v128_load(p1), d1);
+        v128_store(p0, v0);
+        v128_store(p1, v1);
+        v128_store::<[u8; 16]>((&mut out[xb..xb + 16]).try_into().unwrap(), v0);
+        v128_store::<[u8; 16]>((&mut out[xb + 16..xb + 32]).try_into().unwrap(), v1);
+        x += 16;
+    }
+    while x < w {
+        let v = prev[x].wrapping_add(u16::from_le_bytes([lo[x], hi[x]]));
+        prev[x] = v;
+        let b = v.to_ne_bytes();
+        out[x * 2] = b[0];
+        out[x * 2 + 1] = b[1];
+        x += 1;
+    }
+}
+
 fn decode_pgd_rgb16(
     planes: &[u8],
     width: usize,
@@ -1429,6 +2323,19 @@ fn decode_pgd_rgb16(
     let (pg, rest) = prev16[..width * 3].split_at_mut(width);
     let (pr, pb) = rest.split_at_mut(width);
 
+    #[cfg(target_arch = "x86_64")]
+    let v3 = (!crate::v1::force_scalar())
+        .then(archmage::X64V3Token::summon)
+        .flatten();
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    let neon = (!crate::v1::force_scalar())
+        .then(archmage::NeonToken::summon)
+        .flatten();
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let wasm = (!crate::v1::force_scalar())
+        .then(archmage::Wasm128Token::summon)
+        .flatten();
+
     for y in 0..rows {
         check_row()?;
         let base = y * width;
@@ -1439,6 +2346,21 @@ fn decode_pgd_rgb16(
         let rl = &p_rl[base..base + width];
         let bl = &p_bl[base..base + width];
         let out_row = &mut output[y * stride..][..width * 6];
+        #[cfg(target_arch = "x86_64")]
+        if let Some(tok) = v3 {
+            pgd_rgb16_row_v3(tok, gl, gh, rl, rh, bl, bh, pg, pr, pb, out_row);
+            continue;
+        }
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        if let Some(tok) = neon {
+            pgd_rgb16_row_neon(tok, gl, gh, rl, rh, bl, bh, pg, pr, pb, out_row);
+            continue;
+        }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        if let Some(tok) = wasm {
+            pgd_rgb16_row_wasm(tok, gl, gh, rl, rh, bl, bh, pg, pr, pb, out_row);
+            continue;
+        }
         for (x, dst) in out_row.as_chunks_mut::<6>().0.iter_mut().enumerate() {
             let g = pg[x].wrapping_add(u16::from_le_bytes([gl[x], gh[x]]));
             let rg = pr[x].wrapping_add(u16::from_le_bytes([rl[x], rh[x]]));
@@ -1483,6 +2405,19 @@ fn decode_pgd_rgba16(
     let (pr, rest) = rest.split_at_mut(width);
     let (pb, pa) = rest.split_at_mut(width);
 
+    #[cfg(target_arch = "x86_64")]
+    let v3 = (!crate::v1::force_scalar())
+        .then(archmage::X64V3Token::summon)
+        .flatten();
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    let neon = (!crate::v1::force_scalar())
+        .then(archmage::NeonToken::summon)
+        .flatten();
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let wasm = (!crate::v1::force_scalar())
+        .then(archmage::Wasm128Token::summon)
+        .flatten();
+
     for y in 0..rows {
         check_row()?;
         let base = y * width;
@@ -1495,6 +2430,21 @@ fn decode_pgd_rgba16(
         let bl = &p_bl[base..base + width];
         let al = &p_al[base..base + width];
         let out_row = &mut output[y * stride..][..width * 8];
+        #[cfg(target_arch = "x86_64")]
+        if let Some(tok) = v3 {
+            pgd_rgba16_row_v3(tok, gl, gh, rl, rh, bl, bh, al, ah, pg, pr, pb, pa, out_row);
+            continue;
+        }
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        if let Some(tok) = neon {
+            pgd_rgba16_row_neon(tok, gl, gh, rl, rh, bl, bh, al, ah, pg, pr, pb, pa, out_row);
+            continue;
+        }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        if let Some(tok) = wasm {
+            pgd_rgba16_row_wasm(tok, gl, gh, rl, rh, bl, bh, al, ah, pg, pr, pb, pa, out_row);
+            continue;
+        }
         for (x, dst) in out_row.as_chunks_mut::<8>().0.iter_mut().enumerate() {
             let g = pg[x].wrapping_add(u16::from_le_bytes([gl[x], gh[x]]));
             let rg = pr[x].wrapping_add(u16::from_le_bytes([rl[x], rh[x]]));
@@ -1536,12 +2486,40 @@ fn decode_split16_gray(
     registry::ensure_zeroed(prev16, width, 0)?;
     let prev = &mut prev16[..width];
 
+    #[cfg(target_arch = "x86_64")]
+    let v3 = (!crate::v1::force_scalar())
+        .then(archmage::X64V3Token::summon)
+        .flatten();
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    let neon = (!crate::v1::force_scalar())
+        .then(archmage::NeonToken::summon)
+        .flatten();
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    let wasm = (!crate::v1::force_scalar())
+        .then(archmage::Wasm128Token::summon)
+        .flatten();
+
     for y in 0..rows {
         check_row()?;
         let base = y * width;
         let hi = &p_hi[base..base + width];
         let lo = &p_lo[base..base + width];
         let out_row = &mut output[y * stride..][..width * 2];
+        #[cfg(target_arch = "x86_64")]
+        if let Some(tok) = v3 {
+            split16_gray_row_v3(tok, lo, hi, prev, out_row);
+            continue;
+        }
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        if let Some(tok) = neon {
+            split16_gray_row_neon(tok, lo, hi, prev, out_row);
+            continue;
+        }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        if let Some(tok) = wasm {
+            split16_gray_row_wasm(tok, lo, hi, prev, out_row);
+            continue;
+        }
         for (x, dst) in out_row.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let v = prev[x].wrapping_add(u16::from_le_bytes([lo[x], hi[x]]));
             prev[x] = v;
@@ -1736,6 +2714,7 @@ fn forward_selected_filter(
     trial: &mut Vec<u8>,
     winner: &mut Vec<u8>,
     probe_comp: Option<&mut misa77::Compressor>,
+    probe_minlz: Option<&mut super::minlz::encode::Encoder>,
     probe_buf: &mut Vec<u8>,
 ) -> Result<u8, Error> {
     let allow_zstd = mode != FilterSelectionMode::Single;
@@ -1762,9 +2741,96 @@ fn forward_selected_filter(
         let sample_pixels = &pixels[y0 * stride + x0 * bpp..];
         let stop = PulseStop(pulse);
         let mut probe_comp = probe_comp;
+        let mut probe_minlz = probe_minlz;
+        let mut score_strip = |buf: &[u8]| -> Result<u64, Error> {
+            if let Some(comp) = probe_comp.as_deref_mut() {
+                let bound = comp.bound(buf.len());
+                if probe_buf.capacity() < bound {
+                    *probe_buf = Vec::new();
+                    probe_buf
+                        .try_reserve_exact(bound)
+                        .map_err(|_| Error::TooLarge)?;
+                }
+                probe_buf.resize(bound, 0);
+                Ok(comp
+                    .compress(buf, &mut probe_buf[..bound], &stop)
+                    .map_err(|e| match e {
+                        misa77::CompressionError::Stopped(_) => Error::Cancelled,
+                        misa77::CompressionError::AllocationFailed
+                        | misa77::CompressionError::InputTooLarge => Error::TooLarge,
+                        _ => Error::InvalidInput("V4 fast-LZ strip probe failed"),
+                    })? as u64)
+            } else if let Some(enc) = probe_minlz.as_deref_mut() {
+                let reserve =
+                    super::minlz::encode::encoded_reserve_len(buf.len()).ok_or(Error::TooLarge)?;
+                probe_buf.clear();
+                if probe_buf.capacity() < reserve {
+                    *probe_buf = Vec::new();
+                    probe_buf
+                        .try_reserve_exact(reserve)
+                        .map_err(|_| Error::TooLarge)?;
+                }
+                encode_minlz_block(
+                    enc,
+                    probe_buf,
+                    buf,
+                    super::minlz::encode::Level::SuperFast,
+                    pulse,
+                )?;
+                Ok(probe_buf.len() as u64)
+            } else {
+                Ok(estimated_filter_cost(buf))
+            }
+        };
+
+        // Fast path for non-RGB8/RGBA8 formats: only probe the natural filter
+        // on the strip if zero-alloc structural screening finds constant, copy,
+        // masked, or sparse byte planes.
+        if ids == [FILTER_BYTE_PLANES_SMART] {
+            trial.clear();
+            if smart_planes::try_forward_smart_planes(
+                sample_pixels,
+                stride,
+                sw,
+                sh,
+                channels,
+                sample,
+                trial,
+                pulse,
+            )? {
+                let smart_cost = score_strip(trial)?;
+                trial.clear();
+                first.forward(
+                    sample_pixels,
+                    stride,
+                    sw,
+                    sh,
+                    channels,
+                    sample,
+                    trial,
+                    pulse,
+                )?;
+                let natural_cost = score_strip(trial)?;
+                if smart_cost < natural_cost {
+                    filtered.clear();
+                    if smart_planes::try_forward_smart_planes(
+                        pixels, stride, width, rows, channels, sample, filtered, pulse,
+                    )? && filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES
+                    {
+                        return Ok(FILTER_BYTE_PLANES_SMART);
+                    }
+                }
+            }
+            filtered.clear();
+            first.forward(
+                pixels, stride, width, rows, channels, sample, filtered, pulse,
+            )?;
+            return Ok(first.id);
+        }
 
         let mut best_pal: Option<(&registry::FilterSpec, u64)> = None;
         let mut best_span8: Option<(&registry::FilterSpec, u64)> = None;
+        let mut best_smart: Option<(&registry::FilterSpec, u64)> = None;
         let mut best_uncond: (&registry::FilterSpec, u64) = (first, u64::MAX);
         let mut pal_failed = false;
 
@@ -1780,6 +2846,19 @@ fn forward_selected_filter(
             trial.clear();
             if id == FILTER_SPAN8_SKIP {
                 if !span8::try_forward_span8_skip_u8(
+                    sample_pixels,
+                    stride,
+                    sw,
+                    sh,
+                    channels,
+                    sample,
+                    trial,
+                    pulse,
+                )? {
+                    continue;
+                }
+            } else if id == FILTER_BYTE_PLANES_SMART {
+                if !smart_planes::try_forward_smart_planes(
                     sample_pixels,
                     stride,
                     sw,
@@ -1812,65 +2891,51 @@ fn forward_selected_filter(
                     Err(e) => return Err(e),
                 }
             }
-            let cost = if let Some(comp) = probe_comp.as_deref_mut() {
-                let bound = comp.bound(trial.len());
-                if probe_buf.capacity() < bound {
-                    *probe_buf = Vec::new();
-                    probe_buf
-                        .try_reserve_exact(bound)
-                        .map_err(|_| Error::TooLarge)?;
-                }
-                probe_buf.resize(bound, 0);
-                comp.compress(trial, &mut probe_buf[..bound], &stop)
-                    .map_err(|e| match e {
-                        misa77::CompressionError::Stopped(_) => Error::Cancelled,
-                        misa77::CompressionError::AllocationFailed
-                        | misa77::CompressionError::InputTooLarge => Error::TooLarge,
-                        _ => Error::InvalidInput("V4 fast-LZ strip probe failed"),
-                    })? as u64
-            } else {
-                estimated_filter_cost(trial)
-            };
+            let cost = score_strip(trial)?;
             if is_pal {
                 if best_pal.is_none_or(|(_, c)| cost < c) {
                     best_pal = Some((spec, cost));
                 }
             } else if id == FILTER_SPAN8_SKIP {
                 best_span8 = Some((spec, cost));
+            } else if id == FILTER_BYTE_PLANES_SMART {
+                best_smart = Some((spec, cost));
             } else if cost < best_uncond.1 {
                 best_uncond = (spec, cost);
             }
         }
 
-        // Try content-gated winners (Palette and Span8Skip) in ascending strip
-        // cost order when they beat every unconditional candidate. If a gated
-        // winner declines the full group (e.g. >256 colors or <12.5% repeat
-        // spans), fall through to the runner-up gated winner or `best_uncond`.
-        let mut gated = [None, None];
+        // Try content-gated winners (Palette, Span8Skip, BytePlanesSmart) in
+        // ascending strip cost order when they beat every unconditional
+        // candidate. If a gated winner declines the full group, fall through
+        // to the next gated winner or `best_uncond`.
+        let mut gated = [None, None, None];
         let mut gated_len = 0usize;
-        if let Some((spec, cost)) = best_pal
-            && cost < best_uncond.1
-        {
-            gated[gated_len] = Some((spec, cost));
-            gated_len += 1;
+        for cand in [best_pal, best_span8, best_smart].into_iter().flatten() {
+            if cand.1 < best_uncond.1 {
+                gated[gated_len] = Some(cand);
+                gated_len += 1;
+            }
         }
-        if let Some((spec, cost)) = best_span8
-            && cost < best_uncond.1
-        {
-            gated[gated_len] = Some((spec, cost));
-            gated_len += 1;
-        }
-        if gated_len == 2
-            && let (Some((_, c0)), Some((_, c1))) = (gated[0], gated[1])
-            && c1 < c0
-        {
-            gated.swap(0, 1);
+        for i in 1..gated_len {
+            let mut j = i;
+            while j > 0 && gated[j].unwrap().1 < gated[j - 1].unwrap().1 {
+                gated.swap(j, j - 1);
+                j -= 1;
+            }
         }
         for (spec, _) in gated[..gated_len].iter().flatten() {
             pulse.check().map_err(|_| Error::Cancelled)?;
             filtered.clear();
             if spec.id == FILTER_SPAN8_SKIP {
                 if span8::try_forward_span8_skip_u8(
+                    pixels, stride, width, rows, channels, sample, filtered, pulse,
+                )? && filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES
+                {
+                    return Ok(spec.id);
+                }
+            } else if spec.id == FILTER_BYTE_PLANES_SMART {
+                if smart_planes::try_forward_smart_planes(
                     pixels, stride, width, rows, channels, sample, filtered, pulse,
                 )? && filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES
                 {
@@ -1936,22 +3001,37 @@ fn forward_selected_filter(
         for spec in [first, second].into_iter().chain(candidates) {
             pulse.check().map_err(|_| Error::Cancelled)?;
             trial.clear();
-            match spec.forward(
-                sample_pixels,
-                stride,
-                sw,
-                sh,
-                channels,
-                sample,
-                trial,
-                pulse,
-            ) {
-                Ok(()) => {}
-                Err(Error::InvalidInput(_)) => continue,
-                Err(e) => return Err(e),
+            if spec.id == FILTER_BYTE_PLANES_SMART {
+                if !smart_planes::try_forward_smart_planes(
+                    sample_pixels,
+                    stride,
+                    sw,
+                    sh,
+                    channels,
+                    sample,
+                    trial,
+                    pulse,
+                )? {
+                    continue;
+                }
+            } else {
+                match spec.forward(
+                    sample_pixels,
+                    stride,
+                    sw,
+                    sh,
+                    channels,
+                    sample,
+                    trial,
+                    pulse,
+                ) {
+                    Ok(()) => {}
+                    Err(Error::InvalidInput(_)) => continue,
+                    Err(e) => return Err(e),
+                }
             }
             let mut cost = estimated_filter_cost(trial);
-            if matches!(spec.id, FILTER_ROWMIX | FILTER_ROWMIX_SG) {
+            if spec.id == FILTER_ROWMIX_SG {
                 // Light layout penalty on sampled packed row-mix (entropy tiers).
                 cost += cost / 64;
             }
@@ -1996,10 +3076,18 @@ fn forward_selected_filter(
     for spec in [first, second].into_iter().chain(candidates) {
         pulse.check().map_err(|_| Error::Cancelled)?;
         trial.clear();
-        match spec.forward(pixels, stride, width, rows, channels, sample, trial, pulse) {
-            Ok(()) => {}
-            Err(Error::InvalidInput(_)) => continue,
-            Err(e) => return Err(e),
+        if spec.id == FILTER_BYTE_PLANES_SMART {
+            if !smart_planes::try_forward_smart_planes(
+                pixels, stride, width, rows, channels, sample, trial, pulse,
+            )? {
+                continue;
+            }
+        } else {
+            match spec.forward(pixels, stride, width, rows, channels, sample, trial, pulse) {
+                Ok(()) => {}
+                Err(Error::InvalidInput(_)) => continue,
+                Err(e) => return Err(e),
+            }
         }
         // The bounded decode side admits at most `MAX_FAST_LZ_GROUP_RAW_BYTES`
         // across every codec before parsing variable-length filters.
@@ -2007,7 +3095,7 @@ fn forward_selected_filter(
             continue;
         }
         let mut cost = estimated_filter_cost(trial);
-        if matches!(spec.id, FILTER_ROWMIX | FILTER_ROWMIX_SG) {
+        if spec.id == FILTER_ROWMIX_SG {
             // Zero-order entropy is layout-blind: it does not charge packed
             // row-mix for giving up the frozen filters' long planar match
             // distances. Keep row-mix conservative; large predictor wins still
@@ -2130,18 +3218,26 @@ fn encode_group_exact(
     for spec in candidates {
         pulse.check().map_err(|_| Error::Cancelled)?;
         filtered.clear();
-        match spec.forward(
-            pixels, stride, width, rows, channels, sample, filtered, pulse,
-        ) {
-            Ok(()) => {}
-            Err(Error::InvalidInput(_)) => continue,
-            Err(e) => return Err(e),
+        if !exhaustive && spec.id == FILTER_BYTE_PLANES_SMART {
+            if !smart_planes::try_forward_smart_planes(
+                pixels, stride, width, rows, channels, sample, filtered, pulse,
+            )? {
+                continue;
+            }
+        } else {
+            match spec.forward(
+                pixels, stride, width, rows, channels, sample, filtered, pulse,
+            ) {
+                Ok(()) => {}
+                Err(Error::InvalidInput(_)) => continue,
+                Err(e) => return Err(e),
+            }
         }
         if filtered.len() > MAX_FAST_LZ_GROUP_RAW_BYTES {
             continue;
         }
         if !exhaustive
-            && spec.id != FILTER_PALETTE
+            && !matches!(spec.id, FILTER_PALETTE | FILTER_BYTE_PLANES_SMART)
             && estimated_filter_cost(filtered) > natural_cost
         {
             continue;
@@ -2235,17 +3331,23 @@ fn compress_fast_lz_packet(
             compress_minlz_packet(filtered, filter, preset, minlz, minlz_simd, pulse, pkt)
         }
         FastLzBackend::Auto => {
-            let c = comp
-                .as_mut()
-                .ok_or(Error::InvalidInput("V4 fast-LZ codec selection"))?;
-            compress_misa_packet(c, filtered, filter, stop, pkt)?;
-            if preset.auto_compare_both() {
-                compress_minlz_packet(filtered, filter, preset, minlz, minlz_simd, pulse, alt_pkt)?;
-                if alt_pkt.len() < pkt.len() {
-                    core::mem::swap(pkt, alt_pkt);
+            if preset.auto_prefers_minlz() {
+                compress_minlz_packet(filtered, filter, preset, minlz, minlz_simd, pulse, pkt)
+            } else {
+                let c = comp
+                    .as_mut()
+                    .ok_or(Error::InvalidInput("V4 fast-LZ codec selection"))?;
+                compress_misa_packet(c, filtered, filter, stop, pkt)?;
+                if preset.auto_compare_both() {
+                    compress_minlz_packet(
+                        filtered, filter, preset, minlz, minlz_simd, pulse, alt_pkt,
+                    )?;
+                    if alt_pkt.len() < pkt.len() {
+                        core::mem::swap(pkt, alt_pkt);
+                    }
                 }
+                Ok(())
             }
-            Ok(())
         }
     }
 }
@@ -2342,8 +3444,12 @@ pub(crate) fn encode_direct_inter(
     let encoded_chunks = crate::par::par_map(jobs, threads, |_, slice| {
         let planar_filters = preset.planar_filters();
         let selection_mode = preset.filter_selection(filters);
-        let mut comp =
-            (backend != FastLzBackend::Minlz).then(|| misa77::Compressor::new().with_mode(mode));
+        let needs_misa = match backend {
+            FastLzBackend::Misa77 => true,
+            FastLzBackend::Minlz => false,
+            FastLzBackend::Auto => !preset.auto_prefers_minlz(),
+        };
+        let mut comp = needs_misa.then(|| misa77::Compressor::new().with_mode(mode));
         let mut screen_comp = (reference.is_some()
             && selection_mode == FilterSelectionMode::ExactSearch
             && comp.is_some())
@@ -2557,6 +3663,7 @@ pub(crate) fn encode_direct_inter(
                         &mut filter_trial,
                         &mut probe_buf,
                         Some(screen),
+                        None,
                         &mut inter_trial_pkt,
                     )?;
                     compress_misa_packet(
@@ -2714,6 +3821,7 @@ pub(crate) fn encode_direct_inter(
                     &mut filter_trial,
                     &mut filter_winner,
                     comp.as_mut(),
+                    Some(&mut minlz),
                     &mut probe_buf,
                 )?;
                 let mut pkt = Vec::new();
@@ -2918,7 +4026,7 @@ pub(crate) fn encode_direct_inter(
         nctx::build_nctx_head(info, stripe_rows, gcols, H_FAST_LZ)
     } else {
         let mut h = Vec::with_capacity(16);
-        put_varint(&mut h, H_QUICK | H_FAST_LZ);
+        put_varint(&mut h, H_NO_RANS | H_FAST_LZ);
         h.push(1);
         put_varint(&mut h, stripe_rows as u64);
         put_varint(&mut h, gcols as u64);
@@ -3064,11 +4172,15 @@ mod tests {
             &mut trial,
             &mut winner,
             None,
+            None,
             &mut probe_buf,
         )
         .unwrap();
         assert!(
-            matches!(id, FILTER_ROWMIX | FILTER_ROWMIX_SG | FILTER_PALETTE),
+            matches!(
+                id,
+                FILTER_ROWMIX_SG | FILTER_PALETTE | FILTER_BYTE_PLANES_SMART
+            ),
             "indexed witness selected legacy id {id}"
         );
         // Single-pass instant presets keep the natural legacy filter without searching Zstd candidates.
@@ -3085,6 +4197,7 @@ mod tests {
             &mut filtered,
             &mut trial,
             &mut winner,
+            None,
             None,
             &mut probe_buf,
         )
@@ -3103,6 +4216,7 @@ mod tests {
             &mut filtered,
             &mut trial,
             &mut winner,
+            None,
             None,
             &mut probe_buf,
         )
@@ -3162,6 +4276,7 @@ mod tests {
                 &mut filtered,
                 &mut trial,
                 &mut winner,
+                None,
                 None,
                 &mut probe_buf,
             )
@@ -3240,6 +4355,7 @@ mod tests {
             &mut trial,
             &mut winner,
             None,
+            None,
             &mut probe_buf,
         )
         .unwrap();
@@ -3266,6 +4382,7 @@ mod tests {
                 &mut trial,
                 &mut winner,
                 Some(&mut probe_comp),
+                None,
                 &mut probe_buf,
             )
             .unwrap();
@@ -3294,6 +4411,7 @@ mod tests {
                 &mut trial,
                 &mut winner,
                 Some(&mut probe_comp),
+                None,
                 &mut probe_buf,
             )
             .unwrap();
@@ -3315,6 +4433,7 @@ mod tests {
                 &mut trial,
                 &mut winner,
                 Some(&mut probe_comp),
+                None,
                 &mut probe_buf,
             )
             .unwrap();
@@ -3806,6 +4925,7 @@ mod tests {
             &mut trial,
             &mut winner,
             Some(&mut probe_comp),
+            None,
             &mut probe_buf,
         )
         .unwrap();
@@ -3878,6 +4998,7 @@ mod tests {
             &mut trial,
             &mut winner,
             Some(&mut probe_comp),
+            None,
             &mut probe_buf,
         )
         .unwrap();
@@ -4056,7 +5177,7 @@ mod tests {
             with_all.len(),
             natural_only.len()
         );
-        for excluded in [FILTER_ROWMIX, FILTER_ROWMIX_SG, FILTER_PALETTE] {
+        for excluded in [FILTER_ROWMIX_SG, FILTER_PALETTE, FILTER_BYTE_PLANES_SMART] {
             let without = encode_group_exact(
                 &px,
                 w * 3,
@@ -4161,6 +5282,7 @@ mod tests {
                 &mut trial,
                 &mut winner,
                 Some(&mut probe_comp),
+                None,
                 &mut probe_buf,
             )
             .unwrap();

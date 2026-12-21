@@ -18,8 +18,8 @@ use super::FILTER_OPAQUE_RGBA_RGB;
 use super::registry::{FilterScratch, ensure_zeroed, lookup};
 #[cfg(feature = "encode")]
 use super::{
-    FILTER_PALETTE, FILTER_PALETTE_ROWMIX, FILTER_PLANAR8, FILTER_RAW_PLANES, FILTER_ROWMIX,
-    FILTER_ROWMIX_SG, MAX_FAST_LZ_GROUP_RAW_BYTES,
+    FILTER_PALETTE, FILTER_PALETTE_ROWMIX, FILTER_PLANAR8, FILTER_RAW_PLANES, FILTER_ROWMIX_SG,
+    MAX_FAST_LZ_GROUP_RAW_BYTES,
 };
 use crate::{Channels, Error, SampleType};
 
@@ -126,7 +126,9 @@ pub(crate) fn opaque_rgba_rgb_len_cap(
     let planar = px_rgb.checked_add(super::super::planar_pred::pred_bytes(3, rows))?;
     let pal = palette_rowmix_len_cap(width, rows, Channels::Rgb, SampleType::U8)?;
     let span8 = super::span8::span8_skip_len_cap(width, rows, Channels::Rgb, SampleType::U8)?;
-    1usize.checked_add(planar.max(pal).max(span8))
+    let smart =
+        super::smart_planes::smart_planes_len_cap(width, rows, Channels::Rgb, SampleType::U8)?;
+    1usize.checked_add(planar.max(pal).max(span8).max(smart))
 }
 
 /// Exact expanded opaque-RGBA-as-RGB length derived from the inner RGB8 filter id.
@@ -200,25 +202,6 @@ fn forward_packed_rowmix<const CH: usize, const SG: bool>(
 
 #[cfg(feature = "encode")]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn forward_packed_rowmix_u8(
-    pixels: &[u8],
-    stride: usize,
-    width: usize,
-    rows: usize,
-    channels: Channels,
-    sample: SampleType,
-    out: &mut Vec<u8>,
-    _pulse: &dyn Pulse,
-) -> Result<(), Error> {
-    match channels.count() {
-        3 => forward_packed_rowmix::<3, false>(pixels, stride, width, rows, channels, sample, out),
-        4 => forward_packed_rowmix::<4, false>(pixels, stride, width, rows, channels, sample, out),
-        _ => Err(Error::InvalidInput("V4 packed row-mix format")),
-    }
-}
-
-#[cfg(feature = "encode")]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn forward_packed_rowmix_sg_u8(
     pixels: &[u8],
     stride: usize,
@@ -237,55 +220,6 @@ pub(crate) fn forward_packed_rowmix_sg_u8(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn inverse_packed_rowmix(
-    raw: &[u8],
-    width: usize,
-    rows: usize,
-    channels: Channels,
-    sample: SampleType,
-    output: &mut [u8],
-    stride: usize,
-    scratch: &mut FilterScratch,
-    check_row: &mut dyn FnMut() -> Result<(), Error>,
-    sg: bool,
-) -> Result<(), Error> {
-    let bpp = channels.count();
-    if !matches!(bpp, 3 | 4) || !zstd_filter::is_1b_sample(sample) {
-        return Err(BAD_ZSTD_CANDIDATE);
-    }
-    zstd_filter::rowmix::inverse_packed_rows(
-        raw,
-        width,
-        rows,
-        bpp,
-        sg,
-        false,
-        output,
-        stride,
-        scratch,
-        check_row,
-        BAD_ZSTD_CANDIDATE,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn inverse_packed_rowmix_u8(
-    raw: &[u8],
-    width: usize,
-    rows: usize,
-    channels: Channels,
-    sample: SampleType,
-    output: &mut [u8],
-    stride: usize,
-    scratch: &mut FilterScratch,
-    check_row: &mut dyn FnMut() -> Result<(), Error>,
-) -> Result<(), Error> {
-    inverse_packed_rowmix(
-        raw, width, rows, channels, sample, output, stride, scratch, check_row, false,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn inverse_packed_rowmix_sg_u8(
     raw: &[u8],
     width: usize,
@@ -297,8 +231,22 @@ pub(crate) fn inverse_packed_rowmix_sg_u8(
     scratch: &mut FilterScratch,
     check_row: &mut dyn FnMut() -> Result<(), Error>,
 ) -> Result<(), Error> {
-    inverse_packed_rowmix(
-        raw, width, rows, channels, sample, output, stride, scratch, check_row, true,
+    let bpp = channels.count();
+    if !matches!(bpp, 3 | 4) || !zstd_filter::is_1b_sample(sample) {
+        return Err(BAD_ZSTD_CANDIDATE);
+    }
+    zstd_filter::rowmix::inverse_packed_rows(
+        raw,
+        width,
+        rows,
+        bpp,
+        true,
+        false,
+        output,
+        stride,
+        scratch,
+        check_row,
+        BAD_ZSTD_CANDIDATE,
     )
 }
 
@@ -523,7 +471,7 @@ fn interleave4_u8_wasm(
     interleave4_u8_scalar(at, bt, ct, et, dt);
 }
 
-fn interleave2_u8_row(p0: &[u8], p1: &[u8], dst: &mut [u8]) {
+pub(crate) fn interleave2_u8_row(p0: &[u8], p1: &[u8], dst: &mut [u8]) {
     #[cfg(target_arch = "x86_64")]
     if let Some(t) = X64V3Token::summon() {
         interleave2_u8_v3(t, p0, p1, dst);
@@ -760,10 +708,9 @@ pub(crate) fn forward_opaque_rgba_rgb(
 
     // Score the admitted RGB8 study filters and wrap the best inner body as
     // `[inner_id][inner_body]`.
-    const INNER_CANDS: [u8; 6] = [
+    const INNER_CANDS: [u8; 5] = [
         FILTER_PLANAR8,
         FILTER_ROWMIX_SG,
-        FILTER_ROWMIX,
         FILTER_PALETTE,
         FILTER_PALETTE_ROWMIX,
         FILTER_RAW_PLANES,

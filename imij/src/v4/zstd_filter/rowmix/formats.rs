@@ -7,7 +7,6 @@ pub(in crate::v4::zstd_filter) fn build_wide16_split(
     height: usize,
     stride: usize,
     channels: usize,
-    sg16: bool,
 ) -> Candidate {
     let n = width * height;
     let nplanes = channels * 2;
@@ -18,35 +17,11 @@ pub(in crate::v4::zstd_filter) fn build_wide16_split(
         let base = y * width;
         for x in 0..width {
             let p = x * channels * 2;
-            if sg16 && channels >= 3 {
-                let r = u16::from_ne_bytes([row[p], row[p + 1]]);
-                let g = u16::from_ne_bytes([row[p + 2], row[p + 3]]);
-                let b = u16::from_ne_bytes([row[p + 4], row[p + 5]]);
-                let dr = r.wrapping_sub(g);
-                let db = b.wrapping_sub(g);
-                // Store [G, dR, dB, (A)] grouped by byte significance:
-                // all MSB planes first, then all LSB planes.
-                let [gl, gh] = g.to_le_bytes();
-                let [rl, rh] = dr.to_le_bytes();
-                let [bl, bh] = db.to_le_bytes();
-                planes[0][base + x] = gh;
-                planes[1][base + x] = rh;
-                planes[2][base + x] = bh;
-                planes[channels][base + x] = gl;
-                planes[channels + 1][base + x] = rl;
-                planes[channels + 2][base + x] = bl;
-                if channels == 4 {
-                    let [hi, lo] = u16::from_ne_bytes([row[p + 6], row[p + 7]]).to_be_bytes();
-                    planes[3][base + x] = hi;
-                    planes[7][base + x] = lo;
-                }
-            } else {
-                for c in 0..channels {
-                    let i = p + c * 2;
-                    let [hi, lo] = u16::from_ne_bytes([row[i], row[i + 1]]).to_be_bytes();
-                    planes[c][base + x] = hi;
-                    planes[channels + c][base + x] = lo;
-                }
+            for c in 0..channels {
+                let i = p + c * 2;
+                let [hi, lo] = u16::from_ne_bytes([row[i], row[i + 1]]).to_be_bytes();
+                planes[c][base + x] = hi;
+                planes[channels + c][base + x] = lo;
             }
         }
     }
@@ -102,7 +77,7 @@ pub(in crate::v4::zstd_filter) fn build_wide16_split(
     }
 
     Candidate {
-        filter: if sg16 { SG16_PLANES } else { MIX_PLANES },
+        filter: MIX_PLANES,
         body,
     }
 }

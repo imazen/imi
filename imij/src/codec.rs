@@ -537,7 +537,6 @@ impl EncodeRequest {
                     return Err(Error::Unsupported("lossy encoder working-memory limit"));
                 }
                 Coder::Lossless => memory::supported(&self.config.lossless_config())?,
-                Coder::Quick(_) => {}
             }
         }
         if let Some(groups) = self.config.row_groups() {
@@ -859,18 +858,11 @@ impl Encoder for ImageEncoder {
                 .flatten()
                 .map(|v| v.len() as u128)
                 .sum();
-                let planned = match job.config.coder() {
-                    Coder::Quick(_) => crate::quick::working_bytes(
-                        &shape,
-                        &job.config.quick_config(),
-                        metadata_bytes,
-                    )?,
-                    _ => u128::from(memory::lossless_bytes(
-                        &shape,
-                        &job.config.lossless_config(),
-                        metadata_bytes,
-                    )?),
-                };
+                let planned = u128::from(memory::lossless_bytes(
+                    &shape,
+                    &job.config.lossless_config(),
+                    metadata_bytes,
+                )?);
                 if planned > u128::from(limit) {
                     return Err(Error::TooLarge.into());
                 }

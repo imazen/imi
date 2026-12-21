@@ -2,9 +2,9 @@
 
 [Format guide](../../SPEC.md)
 
-### 2.1 Numeric and Quick setup
+### 2.1 Numeric setup
 
-A standalone lossless/Quick setup contains, in order:
+A standalone lossless setup contains, in order:
 
 ```
 tile_cols, tile_rows, tile_order                   uvarints
@@ -15,13 +15,14 @@ scoped_checks                                      optional suffix, section 6.1
 The three spatial fields have the same meanings as below; per-object and
 per-tile integrity use the unified `scoped_checks` suffix (section 6.1). Derive
 the coding-group grid from the numeric head's stripe rows/column width and image
-geometry. Its fixed root models, maps, sample arithmetic, Quick controls and
-remaining numeric head records follow the [shared DATA rules](lossless.md#2-data-chunk). Standalone research bank
-bit 2 is not allocated here. No record-63 model switching is introduced for
-standalone numeric/Quick; its main records remain kind 59 with mandatory
-`unit_id` followed directly by the existing stripe entropy.
+geometry. Its fixed root models, maps, sample arithmetic, and remaining numeric
+head records follow the [shared DATA rules](lossless.md#2-data-chunk).
+Standalone lab research bank bit 7 is not allocated in conforming builds. No
+record-63 model switching is introduced for standalone numeric images; its main
+records remain kind 59 with mandatory `unit_id` followed directly by the
+selected group coder or stripe entropy.
 
-Writer policy is independent of this grammar. Completed ordinary numeric/Quick
+Writer policy is independent of this grammar. Completed ordinary numeric
 images use one coding-group column per spatial tile and a front directory.
 A tile contains one native stripe, or enough shorter stripes for a nominal
 height of at least 64 pixel rows, clipped at the image edge. This bounds fetch
@@ -45,35 +46,36 @@ rather than inflating the semantic header budget. Explicit numeric outer-file,
 forward-directory, ordinary entry points and indexed-tile adapters are
 implemented; their qualification is tracked in the implementation coverage.
 
-#### 2.1.1 Unified Adaptive rANS Models (Feature 19: `adaptive_models`)
+#### 2.1.1 Unified Adaptive rANS Models (Feature 16: `adaptive_models`)
 
 In V4 standalone numeric setup (header version 4), the numeric head's presence
 bitfield selects the available coders and shared dictionary.
 
 | Presence bit | Mask | Feature bit | Meaning |
 |---|---|---|---|
-| 5 (`H_ZSTD_GROUPS`) | `0x20` | 20 (`zstd_groups`) | Enables Zstd filter groups (method 2). |
-| 6 (`H_ZSTD_DICT`) | `0x40` | 21 (`zstd_dict`) | Shared Zstd dictionary setup record. |
-| 7 (`H_ADAPTIVE_MODELS`) | `0x80` | 19 (`adaptive_models`) | Replaces root slot models with the V4 `AdaptiveModelTable` below. |
-| 8 (`H_FAST_LZ`) | `0x100` | 22 (`fast_lz`) | Enables MinLZ and misa77 (methods 3 and 4). |
+| 2 (`H_NO_RANS`) | `0x04` | — | Removes rANS (requires bit 3 or 6, `lanes = 1`, omits maps and models). |
+| 3 (`H_ZSTD_GROUPS`) | `0x08` | 17 (`zstd_groups`) | Enables Zstd filter groups (method 2). |
+| 4 (`H_ZSTD_DICT`) | `0x10` | 18 (`zstd_dict`) | Shared Zstd dictionary setup record. |
+| 5 (`H_ADAPTIVE_MODELS`) | `0x20` | 16 (`adaptive_models`) | Replaces root slot models with the V4 `AdaptiveModelTable` below. |
+| 6 (`H_FAST_LZ`) | `0x40` | 19 (`fast_lz`) | Enables MinLZ and misa77 (methods 3 and 4). |
 
-Presence bit 7 (`H_ADAPTIVE_MODELS`) is invalid in nested numeric heads.
-Setting bit 7 requires declaring feature 19 (`adaptive_models`), clearing bits
-2 (`H_LAB_BANK`), 3 (`H_QUICK`), and 4 (`H_QUICK_BITS`), and setting
-`lanes = 16` whenever any declared model uses `ClusteredRes` or `NorthOnly`.
-Presence bit 9 (`0x200`) and higher, and feature bit 25 and higher, are
+Presence bit 5 (`H_ADAPTIVE_MODELS`) is invalid in nested numeric heads.
+Setting bit 5 requires declaring feature 16 (`adaptive_models`), clearing bit
+2 (`H_NO_RANS`), and setting `lanes = 16` whenever any declared model uses
+`ClusteredRes` or `NorthOnly`.
+Presence bit 7 (`0x80`) and higher, and feature bit 22 and higher, are
 unallocated (`Unsupported`).
 
 ##### Kind-59 group selector
 
-When either bit 5 or 8 is set, read a [one-byte selector](filters.md).
+When either bit 3 or 6 is set, read a [one-byte selector](filters.md).
 Zero selects baseline or adaptive rANS when enabled. For filtered groups,
 the low three bits name the [compression method](../BYTE_PACK.md) and the
 upper five bits name the [reversible transform](byte-filters.md).
 
 ##### `AdaptiveModelTable` setup grammar
 
-When bit 7 (`H_ADAPTIVE_MODELS`) is set, [channel maps](lossless.md#21-channel-maps), palette (bit 0), and
+When bit 5 (`H_ADAPTIVE_MODELS`) is set, [channel maps](lossless.md#21-channel-maps), palette (bit 0), and
 optional head records (bit 1) govern coded slot
 count (`num_slots`), per-slot coded depth, 64-bit hi/lo word splitting, and
 sample-domain inversion (including self-inverse `F16` ordering
@@ -173,8 +175,7 @@ flag combination in a future revision requires a new feature bit.
 | Profile | `ctx_model` | `log_m` | `nctx` | `pred_set` | `table_scope` | Flags & tokens | Admitted sample layouts & `inter` |
 |---|---|---|---|---|---|---|---|
 | `P_NSUM_STD` | `NeighbourSum (0)` | `10` | `4` | `Base7 (0)` | `SetupImmutable (0)` | `allow_runs=1`, `direct_u8=0`, `per_slot_predictors=0`, `TokenCfg::v1(k, m, max_depth)` | All coded depths `1..=32` (including 64-bit hi/lo split); `inter` **supported**. |
-| `P_CRES_L8` | `ClusteredRes (1)` | `8` | `8` | `Mod10 (1)` | `SetupImmutable (0)` | `allow_runs=1`, `cross_channel=(color_slots>=3)`, `direct_u8=0`, `per_slot_predictors=1`, `k∈{3,4,5}, m=2, rk=k, rm=2`, `ctx_shift=0` | Exact identity U8 Gray/RGB/RGBA (including `MapMode::Const` alpha with 3 coded slots); `inter` **Unsupported**. |
-| `P_CRES_L9` | `ClusteredRes (1)` | `9` | `8` or `16` | `Mod10 (1)` | `SetupImmutable (0)` | `allow_runs=1`, `cross_channel=(color_slots>=3)`, `direct_u8=0`, `per_slot_predictors=1`, `k∈{3,4,5}, m=2, rk=k, rm=2`; `ctx_shift=0` (U8) or `ctx_shift∈0..=15` (U16/F16; `16..=24` **Unsupported**) | Exact identity U8, U16, or F16 Gray/RGB/RGBA (including `MapMode::Const` alpha with 3 coded slots; `U32`/`F32`/wider **Unsupported**); `inter` **Unsupported**. |
+| `P_CRES_L9` | `ClusteredRes (1)` | `9` | `16` | `Mod10 (1)` | `SetupImmutable (0)` | `allow_runs=1`, `cross_channel=(color_slots>=3)`, `direct_u8=0`, `per_slot_predictors=1`, `k∈{3,4,5}, m=2, rk=k, rm=2`; `ctx_shift=0` (U8) or `ctx_shift∈0..=15` (U16/F16; `16..=24` **Unsupported**) | Exact identity U8, U16, or F16 Gray/RGB/RGBA (including `MapMode::Const` alpha with 3 coded slots; `U32`/`F32`/wider **Unsupported**); `inter` **Unsupported**. |
 | `P_NCTX_U8` | `NorthOnly (2)` | `9` | `4` | `Nctx5 (2)` | `InlinePerGroup (1)` | `allow_runs=0`, `cross_channel=0`, `direct_u8=1`, `per_slot_predictors=1`, `thresh_mode=0`; admits `allow_const_slot ∈ {0, 1}` | Exact identity U8 Gray/RGB/RGBA; `inter` **Unsupported**. |
 | `P_NCTX_U16` | `NorthOnly (2)` | `9` | `4` | `Nctx5 (2)` | `InlinePerGroup (1)` | `allow_runs=0`, `cross_channel=0`, `direct_u8=0`, `per_slot_predictors=1`, `k=4, m=2` (64 tokens), `thresh_mode=0`; admits `allow_const_slot ∈ {0, 1}` | Exact identity U16/F16 Gray/RGB/RGBA (`U32`/`F32`/wider **Unsupported**); `inter` **Unsupported**. |
 
@@ -199,7 +200,7 @@ exclusively when `inter == true` on `P_NSUM_STD`); `Mod10` admits `0..=9`;
 `Nctx5` admits `{0, 1, 2, 3, 7}` directly without remapping. Any predictor ID
 outside the model's admitted set is `Corrupt`.
 
-For `P_CRES_L8` and `P_CRES_L9`, each decoded zigzag residual `u` (`0..=255` on
+For `P_CRES_L9`, each decoded zigzag residual `u` (`0..=255` on
 U8, `0..=65535` on U16/F16) is stored in the per-lane 8-bit `Grid3Res` residual
 history as `res_ctx8(u, ctx_shift) = min(u >> ctx_shift, 255)` (identity on U8
 where `ctx_shift == 0`). Zero-run tokens emit `run_len` exact zeros (`u = 0`,
@@ -231,14 +232,14 @@ with `model_select`:
 
 All slots selected in one group must belong to the same `ctx_model` family
 (`Unsupported` if mixed within one group). When `H_PALETTE` or `H_RECORDS`
-enables special stripes (`decor ∈ {0x80..=0x84}`: palette, bilevel, or
-template stripes), special stripes must select canonical `model_id == 0` on all
+enables special stripes (`decor ∈ {0x80, 0x81, 0x83, 0x84}`: palette or
+template palette stripes), special stripes must select canonical `model_id == 0` on all
 slots (`Corrupt` otherwise) and follow their stripe grammar starting at
 `decor`.
 
 Otherwise, the group continues with `decor: u8` (`0` = None; `1..=3` on
-`P_NSUM_STD`; `1` = SubGreen (`[G, R - G, B - G, (A)]`) on `P_CRES_*` and
-`P_NCTX_*`; `4` = `DECOR_ADAPT_PIX`, strictly requiring feature 18
+`P_NSUM_STD`; `1` = SubGreen (`[G, R - G, B - G, (A)]`) on `P_CRES_L9` and
+`P_NCTX_*`; `4` = `DECOR_ADAPT_PIX`, strictly requiring feature 15
 `adaptive_color`, **8-bit** 3+-channel color slots, and `!inter` — `Corrupt`
 on U16/F16 — followed by `AdaptWeights` for `active` lanes) and the profile
 payload:
@@ -247,7 +248,7 @@ payload:
   nibble first, unused high nibble 0; row 0 in `{P_W}` or `{P_W, P_REF}` when
   `inter`), then for each slot: `active` LE `u32` initial rANS states
   (`>= 65536`), `word_count: uvarint`, and `word_count` LE `u16` words.
-- **`P_CRES_L8` / `P_CRES_L9`**: for each coded slot: `ceil((rows - 1) / 2)`
+- **`P_CRES_L9`**: for each coded slot: `ceil((rows - 1) / 2)`
   nibble-packed `Mod10` predictors for rows `1..rows` (row 0 implicit `P_W`,
   unused high nibble 0), `active` LE `u32` initial states (`>= 65536`),
   `word_count: uvarint`, and `word_count` LE `u16` words.

@@ -66,7 +66,8 @@ fn fixture(
         .map(|i| (i * 73 + i / 7 * 41) as u8)
         .collect();
     let cfg = if quick {
-        ImiEncoderConfig::quick()
+        ImiEncoderConfig::lossless()
+            .tune_lossless(|t| t.set_fast_lz(Some(crate::FastLzPreset::UltraFast)))
     } else {
         ImiEncoderConfig::lossless()
     }

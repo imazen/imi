@@ -64,7 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .create_new(true)
         .open(path)?;
     let info = ImageInfo::new(width, height, Channels::Gray, SampleType::U8);
-    let config = ImiEncoderConfig::quick()
+    let config = ImiEncoderConfig::lossless()
         .with_checksum(false)
         .with_row_groups(RowGroups::new(1024, 128, 64 << 20));
     let sink = PixelSumWriter {

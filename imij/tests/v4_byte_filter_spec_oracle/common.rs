@@ -13,22 +13,19 @@ pub(crate) const MAX_SHARED_DICT: usize = 65_536;
 // Outer feature bits (SPEC.md §0.1 & SPEC_V4.md §12.1)
 pub(crate) const FEAT_SIGNED_SAMPLES: u64 = 1 << 2;
 pub(crate) const FEAT_WIDE_SAMPLES: u64 = 1 << 3;
-pub(crate) const FEAT_PIXEL_MODELS: u64 = 1 << 13;
-pub(crate) const FEAT_QUICK_PIXELS: u64 = 1 << 14;
-pub(crate) const FEAT_QUICK_BIT_SMARTS: u64 = 1 << 15;
-pub(crate) const FEAT_ZSTD_GROUPS: u64 = 1 << 20;
-pub(crate) const FEAT_ZSTD_DICT: u64 = 1 << 21;
-pub(crate) const FEAT_FAST_LZ: u64 = 1 << 22;
+pub(crate) const FEAT_PIXEL_MODELS: u64 = 1 << 12;
+pub(crate) const FEAT_ZSTD_GROUPS: u64 = 1 << 17;
+pub(crate) const FEAT_ZSTD_DICT: u64 = 1 << 18;
+pub(crate) const FEAT_FAST_LZ: u64 = 1 << 19;
 
 // V4 standalone lossless head presence bits (SPEC_V4.md §12.1)
 pub(crate) const H_PALETTE: u64 = 1 << 0;
 pub(crate) const H_RECORDS: u64 = 1 << 1;
-pub(crate) const H_QUICK: u64 = 1 << 3;
-pub(crate) const H_QUICK_BITS: u64 = 1 << 4;
-pub(crate) const H_ZSTD_GROUPS: u64 = 1 << 5;
-pub(crate) const H_ZSTD_DICT: u64 = 1 << 6;
-pub(crate) const H_ADAPTIVE_MODELS: u64 = 1 << 7;
-pub(crate) const H_FAST_LZ: u64 = 1 << 8;
+pub(crate) const H_NO_RANS: u64 = 1 << 2;
+pub(crate) const H_ZSTD_GROUPS: u64 = 1 << 3;
+pub(crate) const H_ZSTD_DICT: u64 = 1 << 4;
+pub(crate) const H_ADAPTIVE_MODELS: u64 = 1 << 5;
+pub(crate) const H_FAST_LZ: u64 = 1 << 6;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodedImage {

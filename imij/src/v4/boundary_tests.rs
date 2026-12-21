@@ -11,7 +11,7 @@ fn unindexed_open_data_retains_later_metadata_and_exact_pixels() {
         .collect();
     for config in [
         ImiEncoderConfig::lossless(),
-        ImiEncoderConfig::quick(),
+        ImiEncoderConfig::lossless(),
         ImiEncoderConfig::lossy(73.0).with_column_groups(Some(16)),
     ] {
         let original = config

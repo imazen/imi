@@ -68,7 +68,6 @@ fn candidate_decoder_bytes(
     match rans_cfg {
         Some(RansPlan::Cres(rcfg)) => {
             let model = cres::model_bytes(
-                rcfg.log_m,
                 u128::from(rcfg.nctx),
                 u128::from(rcfg.buckets),
                 info.channels.count() as u128,
@@ -190,11 +189,9 @@ pub(crate) fn plan(
                 6
             };
             (
-                if is_16bit {
-                    None
-                } else {
-                    Some(RansPlan::Cres(CresConfig::l1_compact()))
-                },
+                Some(RansPlan::Nctx {
+                    adaptive_color: false,
+                }),
                 Some((ZstdFilterProfile::FastSimd, lvl, false)),
             )
         }
@@ -614,8 +611,7 @@ pub(crate) fn select_from_baseline(
                     Some(d) if d <= DECOR_ADAPT_PIX => need_nsum = true,
                     Some(PAL_STRIPE) => need_pal = true,
                     Some(
-                        crate::bilevel::STRIPE
-                        | crate::bilevel::PAL
+                        crate::template::SHARED_DENSE
                         | crate::template::STRIPE
                         | crate::template::SHARED,
                     ) => need_records = true,
@@ -995,8 +991,7 @@ pub(crate) fn select_from_baseline(
                         match imi_units[id].first().copied() {
                             Some(PAL_STRIPE) => need_pal = true,
                             Some(
-                                crate::bilevel::STRIPE
-                                | crate::bilevel::PAL
+                                crate::template::SHARED_DENSE
                                 | crate::template::STRIPE
                                 | crate::template::SHARED,
                             ) => need_records = true,

@@ -680,7 +680,7 @@ fn store_words(_t: X64V3Token, r: __m128i, g: __m128i, b: __m128i, dst: &mut [u8
 }
 
 #[attune(wrap, import_intrinsics)]
-pub(super) fn rgb_words(t: X64V3Token, p: [&[u8]; 6], sg: bool, dst: &mut [u8]) {
+pub(super) fn rgb_words(t: X64V3Token, p: [&[u8]; 6], dst: &mut [u8]) {
     let [a, b, c, d, e, f] = p.map(|r| r.as_chunks::<16>().0);
     for (i, o) in dst.as_chunks_mut::<96>().0.iter_mut().enumerate() {
         let h0 = _mm_loadu_si128(&a[i]);
@@ -693,16 +693,7 @@ pub(super) fn rgb_words(t: X64V3Token, p: [&[u8]; 6], sg: bool, dst: &mut [u8]) 
         let v1 = [_mm_unpacklo_epi8(l1, h1), _mm_unpackhi_epi8(l1, h1)];
         let v2 = [_mm_unpacklo_epi8(l2, h2), _mm_unpackhi_epi8(l2, h2)];
         for (j, out) in o.as_chunks_mut::<48>().0.iter_mut().enumerate() {
-            let (r, g, b) = if sg {
-                (
-                    _mm_add_epi16(v0[j], v1[j]),
-                    v0[j],
-                    _mm_add_epi16(v0[j], v2[j]),
-                )
-            } else {
-                (v0[j], v1[j], v2[j])
-            };
-            store_words(t, r, g, b, out);
+            store_words(t, v0[j], v1[j], v2[j], out);
         }
     }
 }

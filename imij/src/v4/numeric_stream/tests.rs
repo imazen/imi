@@ -1,7 +1,7 @@
 use super::*;
 use crate::decode_resources::DecodePolicy;
 use crate::v4::{Directory, DirectoryWriter};
-use crate::{Channels, Coder, ImiEncoderConfig, QuickBitSmarts, RowGroups, SampleType};
+use crate::{Channels, Coder, ImiEncoderConfig, RowGroups, SampleType};
 use alloc::vec;
 
 fn spatial(order: TileOrder, integrity: ObjectIntegrity) -> SpatialConfig {
@@ -163,40 +163,32 @@ fn one_pass_native_lossless_and_quick_payloads_preserve_all_sample_bits() {
             Channels::Oklab,
             Channels::OklabAlpha,
         ] {
-            for coder in [Coder::Lossless, Coder::Quick(QuickBitSmarts::Off)] {
-                roundtrip(
-                    sample,
-                    channels,
-                    coder,
-                    TileOrder::Morton,
-                    ObjectIntegrity::ObjectsAndTiles,
-                );
-            }
+            roundtrip(
+                sample,
+                channels,
+                Coder::Lossless,
+                TileOrder::Morton,
+                ObjectIntegrity::ObjectsAndTiles,
+            );
         }
     }
 }
 
 #[test]
-fn all_spatial_integrity_and_quick_preprocessing_choices_roundtrip() {
+fn all_spatial_and_integrity_choices_roundtrip() {
     for order in [TileOrder::Raster, TileOrder::Morton] {
         for integrity in [
             ObjectIntegrity::None,
             ObjectIntegrity::Objects,
             ObjectIntegrity::ObjectsAndTiles,
         ] {
-            for bits in [
-                QuickBitSmarts::Off,
-                QuickBitSmarts::Packed,
-                QuickBitSmarts::Packets,
-            ] {
-                roundtrip(
-                    SampleType::U16,
-                    Channels::Rgba,
-                    Coder::Quick(bits),
-                    order,
-                    integrity,
-                );
-            }
+            roundtrip(
+                SampleType::U16,
+                Channels::Rgba,
+                Coder::Lossless,
+                order,
+                integrity,
+            );
         }
     }
 }
@@ -334,20 +326,30 @@ fn standalone_research_bank_flag_is_not_a_v4_setup_field() {
     let info = ImageInfo::new(41, 31, Channels::Rgba, SampleType::U8);
     let cfg = ImiEncoderConfig::lossless().with_row_groups(RowGroups::new(9, 7, 8 << 20));
     let sp = spatial(TileOrder::Morton, ObjectIntegrity::ObjectsAndTiles);
-    let (_, mut setup) = NumericGroupEncoder::new(info.clone(), &cfg, sp).unwrap();
+    let (_, setup) = NumericGroupEncoder::new(info.clone(), &cfg, sp).unwrap();
     let mut prefix = ByteReader::new(&setup);
-    prefix.varint().unwrap();
+    let body_len = prefix.var_usize().unwrap();
+    let body_start = prefix.pos;
     for _ in 0..3 {
         prefix.varint().unwrap();
     }
-    let present = prefix.pos;
-    setup[present] |= crate::v1::H_LAB_BANK as u8;
+    let present_pos = prefix.pos;
+    let old_present = prefix.varint().unwrap();
+    let mut patched = Vec::new();
+    let mut new_present = Vec::new();
+    crate::put_varint(&mut new_present, old_present | crate::v1::H_LAB_BANK);
+    let old_present_len = prefix.pos - present_pos;
+    let new_body_len = body_len - old_present_len + new_present.len();
+    crate::put_varint(&mut patched, new_body_len as u64);
+    patched.extend_from_slice(&setup[body_start..present_pos]);
+    patched.extend_from_slice(&new_present);
+    patched.extend_from_slice(&setup[prefix.pos..]);
     let session = DecodeSession::new(DecodePolicy::default());
     assert!(matches!(
         NumericGroupDecoder::new(
             info,
             crate::supported_features(),
-            &setup,
+            &patched,
             sp.limits,
             &session
         ),

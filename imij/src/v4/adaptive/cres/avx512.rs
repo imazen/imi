@@ -1116,26 +1116,15 @@ pub(super) fn decode_row4_avx512_dispatch(
     cross: [Option<&[[u8; NL]]>; 4],
     out: [&mut OutRow<'_>; 4],
 ) {
-    match (&md[0].dec, md[0].depth > 8) {
-        (DecTableV2::M8(d0), false) => {
-            let dec = [d0, md[1].dec.as_m8(), md[2].dec.as_m8(), md[3].dec.as_m8()];
-            decode_row4_avx512::<8, TBL_LEN_M8, false>(
-                t, md, dec, words, st, widths, lw, rows, prev, cross, out,
-            );
-        }
-        (DecTableV2::M9(d0), false) => {
-            let dec = [d0, md[1].dec.as_m9(), md[2].dec.as_m9(), md[3].dec.as_m9()];
-            decode_row4_avx512::<9, TBL_LEN_M9, false>(
-                t, md, dec, words, st, widths, lw, rows, prev, cross, out,
-            );
-        }
-        (DecTableV2::M9(d0), true) => {
-            let dec = [d0, md[1].dec.as_m9(), md[2].dec.as_m9(), md[3].dec.as_m9()];
-            decode_row4_avx512::<9, TBL_LEN_M9, true>(
-                t, md, dec, words, st, widths, lw, rows, prev, cross, out,
-            );
-        }
-        _ => unreachable!("P_CRES_L8 is U8-only"),
+    let dec = [&*md[0].dec, &*md[1].dec, &*md[2].dec, &*md[3].dec];
+    if md[0].depth > 8 {
+        decode_row4_avx512::<9, TBL_LEN_M9, true>(
+            t, md, dec, words, st, widths, lw, rows, prev, cross, out,
+        );
+    } else {
+        decode_row4_avx512::<9, TBL_LEN_M9, false>(
+            t, md, dec, words, st, widths, lw, rows, prev, cross, out,
+        );
     }
 }
 
@@ -1151,26 +1140,15 @@ pub(super) fn decode_row3_avx512_dispatch(
     cross: [Option<&[[u8; NL]]>; 3],
     out: [&mut OutRow<'_>; 3],
 ) {
-    match (&md[0].dec, md[0].depth > 8) {
-        (DecTableV2::M8(d0), false) => {
-            let dec = [d0, md[1].dec.as_m8(), md[2].dec.as_m8()];
-            decode_row3_avx512::<8, TBL_LEN_M8, false>(
-                t, md, dec, words, st, widths, lw, rows, prev, cross, out,
-            );
-        }
-        (DecTableV2::M9(d0), false) => {
-            let dec = [d0, md[1].dec.as_m9(), md[2].dec.as_m9()];
-            decode_row3_avx512::<9, TBL_LEN_M9, false>(
-                t, md, dec, words, st, widths, lw, rows, prev, cross, out,
-            );
-        }
-        (DecTableV2::M9(d0), true) => {
-            let dec = [d0, md[1].dec.as_m9(), md[2].dec.as_m9()];
-            decode_row3_avx512::<9, TBL_LEN_M9, true>(
-                t, md, dec, words, st, widths, lw, rows, prev, cross, out,
-            );
-        }
-        _ => unreachable!("P_CRES_L8 is U8-only"),
+    let dec = [&*md[0].dec, &*md[1].dec, &*md[2].dec];
+    if md[0].depth > 8 {
+        decode_row3_avx512::<9, TBL_LEN_M9, true>(
+            t, md, dec, words, st, widths, lw, rows, prev, cross, out,
+        );
+    } else {
+        decode_row3_avx512::<9, TBL_LEN_M9, false>(
+            t, md, dec, words, st, widths, lw, rows, prev, cross, out,
+        );
     }
 }
 
@@ -1186,23 +1164,14 @@ pub(super) fn decode_row_avx512_dispatch(
     cross: Option<&[[u8; NL]]>,
     out: &mut OutRow<'_>,
 ) {
-    match (&md.dec, md.depth > 8) {
-        (DecTableV2::M8(dec), false) => {
-            decode_row_avx512::<8, TBL_LEN_M8, false>(
-                t, md, dec, words, st, widths, lw, row, prev, cross, out,
-            );
-        }
-        (DecTableV2::M9(dec), false) => {
-            decode_row_avx512::<9, TBL_LEN_M9, false>(
-                t, md, dec, words, st, widths, lw, row, prev, cross, out,
-            );
-        }
-        (DecTableV2::M9(dec), true) => {
-            decode_row_avx512::<9, TBL_LEN_M9, true>(
-                t, md, dec, words, st, widths, lw, row, prev, cross, out,
-            );
-        }
-        _ => unreachable!("P_CRES_L8 is U8-only"),
+    if md.depth > 8 {
+        decode_row_avx512::<9, TBL_LEN_M9, true>(
+            t, md, &md.dec, words, st, widths, lw, row, prev, cross, out,
+        );
+    } else {
+        decode_row_avx512::<9, TBL_LEN_M9, false>(
+            t, md, &md.dec, words, st, widths, lw, row, prev, cross, out,
+        );
     }
 }
 
@@ -1218,25 +1187,14 @@ pub(super) fn decode_row2_avx512_dispatch(
     cross: Option<&[[u8; NL]]>,
     out: [&mut OutRow<'_>; 2],
 ) {
-    match (&md[0].dec, md[0].depth > 8) {
-        (DecTableV2::M8(d0), false) => {
-            let dec = [d0, md[1].dec.as_m8()];
-            decode_row2_avx512::<8, TBL_LEN_M8, false>(
-                t, md, dec, words, st, widths, lw, row, prev, cross, out,
-            );
-        }
-        (DecTableV2::M9(d0), false) => {
-            let dec = [d0, md[1].dec.as_m9()];
-            decode_row2_avx512::<9, TBL_LEN_M9, false>(
-                t, md, dec, words, st, widths, lw, row, prev, cross, out,
-            );
-        }
-        (DecTableV2::M9(d0), true) => {
-            let dec = [d0, md[1].dec.as_m9()];
-            decode_row2_avx512::<9, TBL_LEN_M9, true>(
-                t, md, dec, words, st, widths, lw, row, prev, cross, out,
-            );
-        }
-        _ => unreachable!("P_CRES_L8 is U8-only"),
+    let dec = [&*md[0].dec, &*md[1].dec];
+    if md[0].depth > 8 {
+        decode_row2_avx512::<9, TBL_LEN_M9, true>(
+            t, md, dec, words, st, widths, lw, row, prev, cross, out,
+        );
+    } else {
+        decode_row2_avx512::<9, TBL_LEN_M9, false>(
+            t, md, dec, words, st, widths, lw, row, prev, cross, out,
+        );
     }
 }

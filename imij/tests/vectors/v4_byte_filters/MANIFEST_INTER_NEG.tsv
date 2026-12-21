@@ -1,17 +1,17 @@
 name	expect	bytes	description
-neg_inter_t1_k13_copy_up1_row0	Corrupt	381	filter 25 TempSpan8Up COPY_UP1 on row 0
-neg_inter_t2_f25_copy_up1_row0	Corrupt	382	filter 25 TempSpan8Up COPY_UP1 on row 0
-neg_inter_t1_k13_row_flags_tail	Corrupt	217	filter 25 TempSpan8Up nonzero unused row_flags tail bit
-neg_inter_t2_f25_row_flags_tail	Corrupt	218	filter 25 TempSpan8Up nonzero unused row_flags tail bit
-neg_inter_t1_k14_ops_tail	Corrupt	381	filter 26 TempSpan8Delta nonzero unused ops tail bits
-neg_inter_t2_f26_ops_tail	Corrupt	213	filter 26 TempSpan8Delta nonzero unused ops tail bits
-neg_inter_t1_k13_bad_body_len	Corrupt	381	filter 25 TempSpan8Up trailing byte past expanded_len
-neg_inter_t2_f26_bad_body_len	Corrupt	384	filter 26 TempSpan8Delta truncated deltas stream
-neg_inter_t1_k12_on_gray8	Corrupt	217	filter 24 TempSubSgPlanar on Gray8
-neg_inter_t2_f24_on_scalar_u8	Corrupt	306	filter 24 TempSubSgPlanar on Scalar U8
-neg_inter_t1_k13_on_rgb16	Corrupt	620	filter 25 TempSpan8Up on RGB16
-neg_inter_t2_f26_on_rgb16	Corrupt	621	filter 26 TempSpan8Delta on RGB16
-neg_inter_t1_k11_wrong_len	Corrupt	380	filter 23 TempSub Zstd frame FCS != w*h*bpp
-neg_inter_t2_f23_wrong_len	Corrupt	617	filter 23 TempSub MinLZ decoded len != w*h*bpp
-neg_inter_t2_f25_on_rgba16	Corrupt	843	filter 25 TempSpan8Up on RGBA16 (bpp=8 > 4)
+neg_inter_t1_k13_copy_up1_row0	Corrupt	379	filter 25 TempSpan8Up COPY_UP1 on row 0
+neg_inter_t2_f25_copy_up1_row0	Corrupt	378	filter 25 TempSpan8Up COPY_UP1 on row 0
+neg_inter_t1_k13_row_flags_tail	Corrupt	215	filter 25 TempSpan8Up nonzero unused row_flags tail bit
+neg_inter_t2_f25_row_flags_tail	Corrupt	214	filter 25 TempSpan8Up nonzero unused row_flags tail bit
+neg_inter_t1_k14_ops_tail	Corrupt	379	filter 26 TempSpan8Delta nonzero unused ops tail bits
+neg_inter_t2_f26_ops_tail	Corrupt	209	filter 26 TempSpan8Delta nonzero unused ops tail bits
+neg_inter_t1_k13_bad_body_len	Corrupt	379	filter 25 TempSpan8Up trailing byte past expanded_len
+neg_inter_t2_f26_bad_body_len	Corrupt	380	filter 26 TempSpan8Delta truncated deltas stream
+neg_inter_t1_k12_on_gray8	Corrupt	215	filter 24 TempSubSgPlanar on Gray8
+neg_inter_t2_f24_on_scalar_u8	Corrupt	302	filter 24 TempSubSgPlanar on Scalar U8
+neg_inter_t1_k13_on_rgb16	Corrupt	618	filter 25 TempSpan8Up on RGB16
+neg_inter_t2_f26_on_rgb16	Corrupt	617	filter 26 TempSpan8Delta on RGB16
+neg_inter_t1_k11_wrong_len	Corrupt	378	filter 23 TempSub Zstd frame FCS != w*h*bpp
+neg_inter_t2_f23_wrong_len	Corrupt	613	filter 23 TempSub MinLZ decoded len != w*h*bpp
+neg_inter_t2_f25_on_rgba16	Corrupt	839	filter 25 TempSpan8Up on RGBA16 (bpp=8 > 4)
 neg_inter_t1_k12_on_grayalpha8	Corrupt	336	filter 24 TempSubSgPlanar on GrayAlpha U8 (ch=2)

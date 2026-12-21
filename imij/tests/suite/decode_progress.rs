@@ -146,9 +146,9 @@ fn threaded_decode_reports_every_unit_with_exact_pixels() {
 
 #[cfg(feature = "lab")]
 #[test]
-fn threaded_quick_decode_reports_every_stripe() {
+fn threaded_fast_lz_decode_reports_every_stripe() {
     let (info, raw, _) = image(None);
-    let mut cfg = imij::ImiEncoderConfig::quick();
+    let mut cfg = imij::ImiEncoderConfig::lossless().with_decode_speed(imij::DecodeSpeed::Fastest);
     cfg = cfg.tune_lossless(|t| t.set_stripe_rows(Some(8)));
     let file = cfg
         .encode_samples(

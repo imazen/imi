@@ -38,10 +38,27 @@ fn plane(kind: usize, gw: usize, rows: usize, n: usize, seed: u64) -> Vec<u8> {
 
 /// SPEC 2.14 pixel by pixel: one unit's indices from the bytes after its
 /// entries.
-fn reference(t: &Table, bytes: &[u8], rows: usize, gw: usize, lw: usize, n: usize) -> Vec<u8> {
+fn reference(
+    t: &Table,
+    has_bitmap: bool,
+    bytes: &[u8],
+    rows: usize,
+    gw: usize,
+    lw: usize,
+    n: usize,
+) -> Vec<u8> {
     let widths = crate::v1::lane_widths(gw, lw);
-    let (typical, rest) = split_rows(bytes, rows).unwrap();
-    let (words, x0) = Words::from_bytes(rest, crate::v1::active_lanes(&widths)).unwrap();
+    let (typical, rest) = if has_bitmap {
+        split_rows(bytes, rows).unwrap()
+    } else {
+        (vec![false; rows], bytes)
+    };
+    let (words, x0) = if typical.iter().all(|&t| t) {
+        assert!(rest.is_empty(), "all-typical stripe must have empty stream");
+        (Words::EMPTY, [RANS_L; NL])
+    } else {
+        Words::from_bytes(rest, crate::v1::active_lanes(&widths)).unwrap()
+    };
     let mut x = x0;
     let mut wp = 0;
     let mut v = vec![0u8; rows * gw];
@@ -142,6 +159,7 @@ fn reference(t: &Table, bytes: &[u8], rows: usize, gw: usize, lw: usize, n: usiz
 fn kernel_decode(
     rowf: kernel::RowFn,
     t: &Table,
+    has_bitmap: bool,
     bytes: &[u8],
     rows: usize,
     gw: usize,
@@ -149,8 +167,17 @@ fn kernel_decode(
     n: usize,
 ) -> Vec<u8> {
     let widths = crate::v1::lane_widths(gw, lw);
-    let (typical, rest) = split_rows(bytes, rows).unwrap();
-    let (words, x) = Words::from_bytes(rest, crate::v1::active_lanes(&widths)).unwrap();
+    let (typical, rest) = if has_bitmap {
+        split_rows(bytes, rows).unwrap()
+    } else {
+        (vec![false; rows], bytes)
+    };
+    let (words, x) = if typical.iter().all(|&t| t) {
+        assert!(rest.is_empty(), "all-typical stripe must have empty stream");
+        (Words::EMPTY, [RANS_L; NL])
+    } else {
+        Words::from_bytes(rest, crate::v1::active_lanes(&widths)).unwrap()
+    };
     let mut st = LaneState {
         x,
         run: [0; NL],
@@ -209,20 +236,22 @@ fn tiers_and_reference_reconstruct_the_encoder_planes() {
                 // Entry counts as the planes use them (at most n).
                 let units: Vec<UnitIndices<'_>> = planes
                     .iter()
-                    .map(|p| UnitIndices {
+                    .enumerate()
+                    .map(|(k, p)| UnitIndices {
                         unit: (0, rows, 0, gw, lw),
                         idx: p,
                         n: *p.iter().max().unwrap() as usize + 1,
+                        shared: (k & 1) == 0,
                     })
                     .collect();
                 let (rec, streams) = encode(&units, None, 1);
                 let t = Table::read(&rec, &[8]).unwrap();
-                for (u, st) in units.iter().zip(&streams) {
+                for (u, (has_bm, st)) in units.iter().zip(&streams) {
                     let want = u.idx;
-                    let got = reference(&t, st, rows, gw, lw, u.n);
+                    let got = reference(&t, *has_bm, st, rows, gw, lw, u.n);
                     assert_eq!(got, want, "reference n={n} {gw}x{rows} lw={lw}");
                     for (name, f) in kernel::tiers() {
-                        let got = kernel_decode(f, &t, st, rows, gw, lw, u.n);
+                        let got = kernel_decode(f, &t, *has_bm, st, rows, gw, lw, u.n);
                         assert_eq!(got, want, "{name} n={n} {gw}x{rows} lw={lw}");
                     }
                     checked += 1;
@@ -243,6 +272,7 @@ fn encoding_is_deterministic_across_threads() {
             unit: (0, 30, 0, 70, 5),
             idx: p,
             n: 12,
+            shared: false,
         })
         .collect();
     assert_eq!(encode(&units, None, 1), encode(&units, None, 4));
@@ -256,6 +286,7 @@ fn record_admission() {
         unit: (0, 20, 0, 40, 3),
         idx: &p,
         n: 9,
+        shared: false,
     }];
     let (rec, _) = encode(&units, None, 1);
     assert!(Table::read(&rec, &[8]).is_ok());
@@ -269,6 +300,7 @@ fn record_admission() {
     // The first context's probability set to M + 1 (11 bits).
     let mut w = BitWriter::new();
     w.put(7, 3);
+    w.put(0, 1); // binary_only = 0
     w.put(1, 1);
     w.put(M + 1, 11);
     for _ in 1..1024 + NBCTX {
@@ -282,6 +314,7 @@ fn record_admission() {
     // No escape table: every slot decodes 0 and keeps the state.
     let mut w = BitWriter::new();
     w.put(0, 3);
+    w.put(0, 1); // binary_only = 0
     for _ in 0..1024 + NBCTX + 2 {
         w.put(0, 1);
     }
@@ -298,6 +331,7 @@ fn record_admission() {
     // slot's depth.
     let mut w = BitWriter::new();
     w.put(2, 3);
+    w.put(0, 1); // binary_only = 0
     w.put(1, 1);
     w.put(37, 6);
     for _ in 1..1024 + NBCTX + 1 {
@@ -311,6 +345,35 @@ fn record_admission() {
     let t = Table::read(&w.finish(), &[3, 10]).unwrap();
     assert_eq!(t.a[0], 37 << 4);
     assert_eq!(t.shared, Some(vec![vec![5, 7], vec![300, 1023]]));
+    // binary_only = 1 omits candidate & escape tables and rejects > 2 shared entries.
+    let mut w = BitWriter::new();
+    w.put(2, 3);
+    w.put(1, 1); // binary_only = 1
+    for _ in 0..1024 {
+        w.put(0, 1);
+    }
+    w.put(1, 1); // shared present
+    w.put(1, 8); // 2 entries
+    w.put(1, 1);
+    w.put(0, 1);
+    let t_bin = Table::read(&w.finish(), &[1]).unwrap();
+    assert!(t_bin.binary_only);
+    assert_eq!(t_bin.shared, Some(vec![vec![1, 0]]));
+    let mut w_bad = BitWriter::new();
+    w_bad.put(2, 3);
+    w_bad.put(1, 1);
+    for _ in 0..1024 {
+        w_bad.put(0, 1);
+    }
+    w_bad.put(1, 1);
+    w_bad.put(2, 8); // 3 entries -> corrupt on binary_only!
+    w_bad.put(0, 8);
+    w_bad.put(1, 8);
+    w_bad.put(2, 8);
+    assert!(matches!(
+        Table::read(&w_bad.finish(), &[8]),
+        Err(Error::Corrupt(_))
+    ));
 }
 
 /// The typical-row bitmap's padding bits must be 0.

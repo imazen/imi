@@ -47,7 +47,7 @@ fn main() {
         let info = ImageInfo::new(769, 1793, Channels::Rgb, SampleType::U8);
         let expected = pixels(&info);
         let cfg = if quick {
-            ImiEncoderConfig::quick()
+            ImiEncoderConfig::lossless()
         } else {
             ImiEncoderConfig::lossless()
         }
