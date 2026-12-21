@@ -243,6 +243,7 @@ fn write_rect_into_plane(
 fn decode_subplane_for_encoder(
     sub_info: &crate::ImageInfo,
     plane_coding: Coding,
+    plane_lossy_color: Option<crate::LossyColor>,
     declared: Features,
     payload: &[u8],
     inter: bool,
@@ -260,6 +261,7 @@ fn decode_subplane_for_encoder(
     decode_subplane_into(
         sub_info.clone(),
         plane_coding,
+        plane_lossy_color,
         declared,
         payload,
         &mut buf,
@@ -272,10 +274,12 @@ fn decode_subplane_for_encoder(
 
 /// Encode a nested planar file with explicit `data_flags` and per-plane payloads.
 #[cfg(feature = "encode")]
+#[allow(clippy::too_many_arguments)]
 fn assemble_planar_nested_file(
     nested_info: &PlanarInfo,
     meta: &Metadata,
     outer_coding: Coding,
+    outer_lossy_color: Option<crate::LossyColor>,
     speed: crate::DecodeSpeed,
     features: Features,
     data_flags: u8,
@@ -290,6 +294,7 @@ fn assemble_planar_nested_file(
         nested_info,
         meta,
         outer_coding,
+        outer_lossy_color,
         speed,
         features,
     )?;
@@ -339,20 +344,9 @@ impl PlanarFrameEncoder {
         config: FrameConfig,
         plane_configs: Vec<ImiEncoderConfig>,
     ) -> Result<Self, Error> {
-        if plane_configs.len() != info.plane_count() {
-            return Err(Error::InvalidInput("planar plane config count mismatch"));
-        }
-        let default_coding = match plane_configs[0].lower() {
-            crate::config::Lowered::Lossy(_) => Coding::Lossy,
-            _ => Coding::Lossless,
-        };
-        let outer = info.outer_coding(default_coding);
-        info.validate(outer).map_err(|e| match e {
-            Error::Corrupt(m) => Error::InvalidInput(m),
-            other => other,
-        })?;
+        let (resolved_info, _, _) = info.resolve_encoding(&plane_configs)?;
         Ok(Self {
-            canvas_info: info,
+            canvas_info: resolved_info,
             meta,
             config,
             plane_configs,
@@ -400,16 +394,20 @@ impl PlanarFrameEncoder {
             }
             let _ = pw;
         }
-        let default_coding = match self.plane_configs[0].lower() {
-            crate::config::Lowered::Lossy(_) => Coding::Lossy,
-            _ => Coding::Lossless,
-        };
-        let outer_coding = self.canvas_info.outer_coding(default_coding);
+        let (resolved_canvas, outer_coding, outer_lossy_color) =
+            self.canvas_info.resolve_encoding(&self.plane_configs)?;
         let speed = self.plane_configs[0].decode_speed().unwrap_or_default();
 
         // Frame 0: always full-canvas intra.
         if self.first.is_none() {
-            let (file, recon) = self.encode_full_intra(planes, outer_coding, speed, &self.meta)?;
+            let (file, recon) = self.encode_full_intra(
+                &resolved_canvas,
+                planes,
+                outer_coding,
+                outer_lossy_color,
+                speed,
+                &self.meta,
+            )?;
             self.first = Some((file, duration));
             self.prev_canvas = Some(recon);
             self.since_key = 0;
@@ -443,7 +441,14 @@ impl PlanarFrameEncoder {
 
         let none_meta = Metadata::default();
         if !self.config.inter || key_due {
-            let (file, recon) = self.encode_full_intra(planes, outer_coding, speed, &none_meta)?;
+            let (file, recon) = self.encode_full_intra(
+                &resolved_canvas,
+                planes,
+                outer_coding,
+                outer_lossy_color,
+                speed,
+                &none_meta,
+            )?;
             self.frames
                 .push(make_frame_payload(0, 0, duration, 0, &file));
             self.prev_canvas = Some(recon);
@@ -500,15 +505,15 @@ impl PlanarFrameEncoder {
         } else {
             0
         };
-        let mut nested_info = PlanarInfo::new(rw, rh, self.canvas_info.planes().to_vec())
+        let mut nested_info = PlanarInfo::new(rw, rh, resolved_canvas.planes().to_vec())
             .with_crop_origin(nested_ox, nested_oy)
-            .with_chroma_siting(self.canvas_info.chroma_siting())
-            .with_cicp(self.canvas_info.cicp())
-            .with_alpha_mode(self.canvas_info.alpha_mode());
-        if let Some(pc) = self.canvas_info.parametric_cicp() {
+            .with_chroma_siting(resolved_canvas.chroma_siting())
+            .with_cicp(resolved_canvas.cicp())
+            .with_alpha_mode(resolved_canvas.alpha_mode());
+        if let Some(pc) = resolved_canvas.parametric_cicp() {
             nested_info = nested_info.with_parametric_cicp(*pc);
         }
-        let dst_rects = validate_planar_subrect(&self.canvas_info, &nested_info, x0, y0)?;
+        let dst_rects = validate_planar_subrect(&resolved_canvas, &nested_info, x0, y0)?;
 
         // 4. Per-plane mode selection: Skip / Intra / Inter.
         let mut modes = Vec::with_capacity(n);
@@ -525,16 +530,18 @@ impl PlanarFrameEncoder {
                 continue;
             }
             let (px0, py0, pw, ph) = dst_rects[k];
-            let spec = self.canvas_info.planes()[k];
+            let spec = resolved_canvas.planes()[k];
             let sb = spec.sample().bytes();
-            let pc = self.canvas_info.effective_plane_coding(k, outer_coding);
-            let sub_info = nested_info.sub_plane_info(k, pw, ph, pc);
+            let (pc, plc) =
+                resolved_canvas.effective_plane_mode(k, outer_coding, outer_lossy_color);
+            let sub_info = nested_info.sub_plane_info(k, pw, ph, pc, plc);
             let cur_rect = extract_rect_slice(planes[k], px0, py0, pw, ph, sb)?;
             let row = pw as usize * sb;
 
             let (mut best_bytes, mut best_feats) = encode_subplane(
                 &sub_info,
                 pc,
+                plc,
                 PlaneSlice::packed(&cur_rect, row),
                 None,
                 &self.plane_configs[k],
@@ -548,6 +555,7 @@ impl PlanarFrameEncoder {
                 && let Ok((inter_bytes, inter_feats)) = encode_subplane(
                     &sub_info,
                     pc,
+                    plc,
                     PlaneSlice::packed(&cur_rect, row),
                     Some(PlaneSlice::packed(&prev_rect, row)),
                     &self.plane_configs[k],
@@ -567,6 +575,7 @@ impl PlanarFrameEncoder {
                     decode_subplane_for_encoder(
                         &sub_info,
                         pc,
+                        plc,
                         best_feats,
                         &best_bytes,
                         best_mode == PlaneMode::Inter,
@@ -583,6 +592,7 @@ impl PlanarFrameEncoder {
             &nested_info,
             &none_meta,
             outer_coding,
+            outer_lossy_color,
             speed,
             features,
             1, // data_flags = 0x01 (per-plane mode map)
@@ -594,8 +604,14 @@ impl PlanarFrameEncoder {
         // 5. If large changed area (2 * area >= W * H), compare against full-canvas intra.
         let area = u64::from(rw) * u64::from(rh);
         if area.saturating_mul(2) >= w * h {
-            let (intra_file, intra_recon) =
-                self.encode_full_intra(planes, outer_coding, speed, &none_meta)?;
+            let (intra_file, intra_recon) = self.encode_full_intra(
+                &resolved_canvas,
+                planes,
+                outer_coding,
+                outer_lossy_color,
+                speed,
+                &none_meta,
+            )?;
             let intra_fram = make_frame_payload(0, 0, duration, 0, &intra_file);
             if intra_fram.len() <= dep_fram.len() {
                 self.frames.push(intra_fram);
@@ -630,22 +646,25 @@ impl PlanarFrameEncoder {
 
     fn encode_full_intra(
         &self,
+        canvas: &PlanarInfo,
         planes: &[PlaneSlice<'_>],
         outer_coding: Coding,
+        outer_lossy_color: Option<crate::LossyColor>,
         speed: crate::DecodeSpeed,
         meta: &Metadata,
     ) -> Result<(Vec<u8>, PlanarImage), Error> {
-        let n = self.canvas_info.plane_count();
-        let mut features = self.canvas_info.required_sample_features(outer_coding);
+        let n = canvas.plane_count();
+        let mut features = canvas.required_sample_features(outer_coding);
         let mut payloads = Vec::with_capacity(n);
-        let mut recon = PlanarImage::zeroed(self.canvas_info.clone())?;
+        let mut recon = PlanarImage::zeroed(canvas.clone())?;
         for k in 0..n {
-            let (pw, ph) = self.canvas_info.plane_dimensions(k)?;
-            let pc = self.canvas_info.effective_plane_coding(k, outer_coding);
-            let sub_info = self.canvas_info.sub_plane_info(k, pw, ph, pc);
+            let (pw, ph) = canvas.plane_dimensions(k)?;
+            let (pc, plc) = canvas.effective_plane_mode(k, outer_coding, outer_lossy_color);
+            let sub_info = canvas.sub_plane_info(k, pw, ph, pc, plc);
             let (bytes, sub_feats) = encode_subplane(
                 &sub_info,
                 pc,
+                plc,
                 planes[k],
                 None,
                 &self.plane_configs[k],
@@ -659,17 +678,19 @@ impl PlanarFrameEncoder {
                     recon.planes[k].data[d..d + row].copy_from_slice(&planes[k].data()[s..s + row]);
                 }
             } else {
-                let dec =
-                    decode_subplane_for_encoder(&sub_info, pc, sub_feats, &bytes, false, None)?;
+                let dec = decode_subplane_for_encoder(
+                    &sub_info, pc, plc, sub_feats, &bytes, false, None,
+                )?;
                 recon.planes[k].data = dec;
             }
             features = features.union(sub_feats);
             payloads.push(bytes);
         }
         let file = assemble_planar_nested_file(
-            &self.canvas_info,
+            canvas,
             meta,
             outer_coding,
+            outer_lossy_color,
             speed,
             features,
             0, // data_flags = 0x00 (all Intra)
@@ -773,15 +794,7 @@ impl PlanarSequenceEncoder {
         if cfgs.len() != n {
             return Err(Error::InvalidInput("planar item config count mismatch"));
         }
-        let default_coding = match cfgs[0].lower() {
-            crate::config::Lowered::Lossy(_) => Coding::Lossy,
-            _ => Coding::Lossless,
-        };
-        let outer_coding = info.outer_coding(default_coding);
-        info.validate(outer_coding).map_err(|e| match e {
-            Error::Corrupt(m) => Error::InvalidInput(m),
-            other => other,
-        })?;
+        let (resolved_info, outer_coding, outer_lossy_color) = info.resolve_encoding(cfgs)?;
         let default_meta = Metadata::default();
         let meta = meta.unwrap_or(&default_meta);
         let speed = cfgs[0].decode_speed().unwrap_or_default();
@@ -793,7 +806,7 @@ impl PlanarSequenceEncoder {
                 .identities
                 .get(ref_idx)
                 .ok_or(Error::InvalidInput("reference is not an earlier item"))?;
-            validate_planar_subrect(ref_info, info, 0, 0)?;
+            validate_planar_subrect(ref_info, &resolved_info, 0, 0)?;
             let ref_slices = ref_img.plane_slices();
             let got = crate::pixelsum::digest_planar(
                 ref_hash.algorithm(),
@@ -810,16 +823,17 @@ impl PlanarSequenceEncoder {
         }
 
         // Encode independent intra version first.
-        let mut intra_features = info.required_sample_features(outer_coding);
+        let mut intra_features = resolved_info.required_sample_features(outer_coding);
         let mut intra_payloads = Vec::with_capacity(n);
-        let mut intra_recon = PlanarImage::zeroed(info.clone())?;
+        let mut intra_recon = PlanarImage::zeroed(resolved_info.clone())?;
         for k in 0..n {
-            let (pw, ph) = info.plane_dimensions(k)?;
-            let pc = info.effective_plane_coding(k, outer_coding);
-            let sub_info = info.sub_plane_info(k, pw, ph, pc);
+            let (pw, ph) = resolved_info.plane_dimensions(k)?;
+            let (pc, plc) = resolved_info.effective_plane_mode(k, outer_coding, outer_lossy_color);
+            let sub_info = resolved_info.sub_plane_info(k, pw, ph, pc, plc);
             let (bytes, sub_feats) = encode_subplane(
                 &sub_info,
                 pc,
+                plc,
                 planes[k],
                 None,
                 &cfgs[k],
@@ -834,16 +848,18 @@ impl PlanarSequenceEncoder {
                         .copy_from_slice(&planes[k].data()[s..s + row]);
                 }
             } else {
-                intra_recon.planes[k].data =
-                    decode_subplane_for_encoder(&sub_info, pc, sub_feats, &bytes, false, None)?;
+                intra_recon.planes[k].data = decode_subplane_for_encoder(
+                    &sub_info, pc, plc, sub_feats, &bytes, false, None,
+                )?;
             }
             intra_features = intra_features.union(sub_feats);
             intra_payloads.push(bytes);
         }
         let mut best_file = assemble_planar_nested_file(
-            info,
+            &resolved_info,
             meta,
             outer_coding,
+            outer_lossy_color,
             speed,
             intra_features,
             0,
@@ -861,19 +877,20 @@ impl PlanarSequenceEncoder {
         {
             let mut modes = Vec::with_capacity(n);
             let mut payloads = Vec::with_capacity(n);
-            let mut dep_features = info.required_sample_features(outer_coding);
+            let mut dep_features = resolved_info.required_sample_features(outer_coding);
             let mut dep_recon = ref_img.clone();
             for k in 0..n {
-                let (pw, ph) = info.plane_dimensions(k)?;
-                let spec = info.planes()[k];
+                let (pw, ph) = resolved_info.plane_dimensions(k)?;
+                let spec = resolved_info.planes()[k];
                 let sb = spec.sample().bytes();
-                let pc = info.effective_plane_coding(k, outer_coding);
+                let (pc, plc) =
+                    resolved_info.effective_plane_mode(k, outer_coding, outer_lossy_color);
                 if changed_plane_bbox(planes[k], &ref_img.planes[k], pw, ph, sb).is_none() {
                     modes.push(PlaneMode::Skip);
                     payloads.push(Vec::new());
                     continue;
                 }
-                let sub_info = info.sub_plane_info(k, pw, ph, pc);
+                let sub_info = resolved_info.sub_plane_info(k, pw, ph, pc, plc);
                 let mut plane_bytes = intra_payloads[k].clone();
                 let mut plane_feats = intra_features;
                 let mut plane_mode = PlaneMode::Intra;
@@ -882,6 +899,7 @@ impl PlanarSequenceEncoder {
                     && let Ok((inter_bytes, inter_feats)) = encode_subplane(
                         &sub_info,
                         pc,
+                        plc,
                         planes[k],
                         Some(ref_img.planes[k].as_slice()),
                         &cfgs[k],
@@ -905,6 +923,7 @@ impl PlanarSequenceEncoder {
                     dep_recon.planes[k].data = decode_subplane_for_encoder(
                         &sub_info,
                         pc,
+                        plc,
                         plane_feats,
                         &plane_bytes,
                         plane_mode == PlaneMode::Inter,
@@ -916,9 +935,10 @@ impl PlanarSequenceEncoder {
                 payloads.push(plane_bytes);
             }
             let dep_file = assemble_planar_nested_file(
-                info,
+                &resolved_info,
                 meta,
                 outer_coding,
+                outer_lossy_color,
                 speed,
                 dep_features,
                 1,
@@ -938,7 +958,8 @@ impl PlanarSequenceEncoder {
         let ordinal = self.identities.len();
         let algo = self.config.coding.hash_algorithm();
         let recon_slices = best_recon.plane_slices();
-        let digest = crate::pixelsum::digest_planar(algo, info, ordinal as u64, &recon_slices)?;
+        let digest =
+            crate::pixelsum::digest_planar(algo, &resolved_info, ordinal as u64, &recon_slices)?;
         if ordinal == 0 {
             self.first = Some((best_file, duration));
         } else {
@@ -963,7 +984,7 @@ impl PlanarSequenceEncoder {
             };
             self.items.push(fram);
         }
-        self.identities.push((info.clone(), digest));
+        self.identities.push((resolved_info, digest));
         self.since_key = if chosen_ref.is_some() {
             self.since_key.saturating_add(1)
         } else {
@@ -1004,6 +1025,7 @@ pub struct PlanarFrameDecoder<'a> {
     data: &'a [u8],
     canvas: PlanarInfo,
     outer_coding: Coding,
+    outer_lossy_color: Option<crate::LossyColor>,
     outer_declared: Features,
     kind: FrameKind,
     unified: bool,
@@ -1079,6 +1101,7 @@ impl<'a> PlanarFrameDecoder<'a> {
             data,
             canvas,
             outer_coding: file.header.coding,
+            outer_lossy_color: file.header.lossy_color,
             outer_declared: file.declared,
             kind,
             unified,
@@ -1215,7 +1238,7 @@ impl<'a> PlanarFrameDecoder<'a> {
         let hdr = self
             .cur
             .ok_or(Error::InvalidInput("no current planar frame"))?;
-        if canvas.info() != &self.canvas {
+        if !canvas.info().same_buffer_layout(&self.canvas) {
             return Err(Error::InvalidInput("planar canvas layout mismatch"));
         }
         let session = DecodeSession::new(DecodePolicy::default().with_output_limits(self.limits));
@@ -1225,13 +1248,16 @@ impl<'a> PlanarFrameDecoder<'a> {
             let parsed = parse_planar_data(self.primary_data, self.canvas.plane_count(), false)?;
             for k in 0..self.canvas.plane_count() {
                 let (pw, ph) = self.canvas.plane_dimensions(k)?;
-                let pc = self.canvas.effective_plane_coding(k, self.outer_coding);
-                let sub_info = self.canvas.sub_plane_info(k, pw, ph, pc);
+                let (pc, plc) =
+                    self.canvas
+                        .effective_plane_mode(k, self.outer_coding, self.outer_lossy_color);
+                let sub_info = self.canvas.sub_plane_info(k, pw, ph, pc, plc);
                 let stride = canvas.planes[k].stride;
                 let _inp = session.v4_precharged()?;
                 decode_subplane_into(
                     sub_info,
                     pc,
+                    plc,
                     self.outer_declared,
                     parsed.payloads[k],
                     &mut canvas.planes[k].data,
@@ -1284,14 +1310,19 @@ impl<'a> PlanarFrameDecoder<'a> {
                     continue;
                 }
                 let (px0, py0, pw, ph) = dst_rects[k];
-                let pc = nested_planar.effective_plane_coding(k, nested_file.header.coding);
-                let sub_info = nested_planar.sub_plane_info(k, pw, ph, pc);
+                let (pc, plc) = nested_planar.effective_plane_mode(
+                    k,
+                    nested_file.header.coding,
+                    nested_file.header.lossy_color,
+                );
+                let sub_info = nested_planar.sub_plane_info(k, pw, ph, pc, plc);
                 let sb = nested_planar.planes()[k].sample().bytes();
                 let stride = canvas.planes[k].stride;
                 let offset = py0 as usize * stride + px0 as usize * sb;
                 decode_subplane_into(
                     sub_info,
                     pc,
+                    plc,
                     nested_file.declared,
                     parsed.payloads[k],
                     &mut canvas.planes[k].data[offset..],

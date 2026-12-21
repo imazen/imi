@@ -156,6 +156,7 @@ pub(crate) const OPSIN_F32: [[f32; 3]; 3] = [
 /// Normative constants of the XYB inverse.
 pub(crate) const OPSIN_BIAS: f32 = 0.003_793_073_3;
 pub(crate) const CBRT_BIAS: f32 = 0.155_954_2;
+#[cfg(test)]
 pub(crate) const INV_OPSIN: [[f32; 3]; 3] = [
     [11.031_567, -9.866_944, -0.164_623],
     [-3.254_147_3, 4.418_770_3, -0.164_623],
@@ -472,20 +473,11 @@ pub(crate) fn forward_xyb_linear(scale: [f32; 3], l: [f32; 3]) -> [f32; 3] {
     [y * scale[0], x * scale[1], (lms[2] - y) * scale[2]]
 }
 
-/// Normative XYB inverse to linear RGB (no transfer function, no clamp).
+/// Normative XYB inverse to linear RGB (factored 4-mul `xyb_linear_rgb!` form,
+/// no transfer function, no clamp).
 #[inline]
 pub(crate) fn inverse_xyb_linear(inv_scale: [f32; 3], v: [f32; 3]) -> [f32; 3] {
-    let y = v[0] * inv_scale[0];
-    let x = v[1] * inv_scale[1];
-    let b = v[2] * inv_scale[2] + y;
-    let l = (y + x + CBRT_BIAS).clamp(-64.0, 64.0);
-    let m = (y - x + CBRT_BIAS).clamp(-64.0, 64.0);
-    let s = (b + CBRT_BIAS).clamp(-64.0, 64.0);
-    let l3 = l * l * l - OPSIN_BIAS;
-    let m3 = m * m * m - OPSIN_BIAS;
-    let s3 = s * s * s - OPSIN_BIAS;
-    let k = &INV_OPSIN;
-    [0, 1, 2].map(|i| k[i][0] * l3 + k[i][1] * m3 + k[i][2] * s3)
+    super::xyb_power::linear_px(inv_scale, v)
 }
 
 /// f32 -> f16 bits, round to nearest even (overflow to infinity, NaN kept

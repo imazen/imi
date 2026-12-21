@@ -407,7 +407,7 @@ mod tests {
                         transfer::Transfer::Hlg => Cicp::BT2100_HLG,
                         _ => unreachable!(),
                     };
-                    let table = (t.table(), t.linear_max_f32());
+                    let table = t.uses_table().then(|| (t.table(), t.linear_max_f32()));
                     for color in [LossyColor::Xyb, LossyColor::QYbr] {
                         let inv = color.default_scales().map(|v| 1.0 / v);
                         for n in 1..=23 {
@@ -420,8 +420,9 @@ mod tests {
                                 qybr::QYbrParams::SRGB,
                                 inv,
                                 p,
-                                (color == LossyColor::Xyb && t != transfer::Transfer::Srgb)
-                                    .then_some(&table),
+                                (color == LossyColor::Xyb)
+                                    .then_some(table.as_ref())
+                                    .flatten(),
                                 &mut expected,
                                 n,
                             );
@@ -452,6 +453,7 @@ mod tests {
                                     n,
                                 );
                             } else {
+                                let table = table.as_ref().unwrap();
                                 let mut lin = vec![0.0; n * 3];
                                 super::super::simd::xyb_row_linear(
                                     p[0], p[1], p[2], inv, &mut lin, n,

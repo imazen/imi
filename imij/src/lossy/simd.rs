@@ -7,7 +7,7 @@
 //! add/sub/mul, min/max-based clamps on finite values, round-to-nearest-even
 //! through the +2^23 adder, and truncating conversion of in-range values.
 
-use super::color::{CBRT_BIAS, INV_OPSIN, OPSIN_BIAS};
+use super::color::{CBRT_BIAS, OPSIN_BIAS};
 use super::dct::{AAN_C1, AAN_C2, AAN_C3, AAN_R2};
 use archmage::prelude::*;
 
@@ -847,7 +847,9 @@ pub(crate) fn recon_block_row_tier(
     )
 }
 
-/// XYB planes -> `w` linear RGB pixels (f32, interleaved).
+/// XYB planes -> `w` linear RGB pixels (f32, interleaved), using the shared
+/// 4-multiply factored `xyb_linear_rgb!` inverse (0-ULP parity with scalar
+/// [`super::color::inverse_xyb_linear`]).
 #[magetypes(define(f32x8), v3, neon, wasm128, scalar)]
 fn xyb_row_linear_impl(
     token: Token,
@@ -858,15 +860,8 @@ fn xyb_row_linear_impl(
     out: &mut [f32],
     w: usize,
 ) {
-    let i0 = f32x8::splat_t(token, inv[0]);
-    let i1 = f32x8::splat_t(token, inv[1]);
-    let i2 = f32x8::splat_t(token, inv[2]);
-    let bias = f32x8::splat_t(token, CBRT_BIAS);
-    let lo = f32x8::splat_t(token, -64.0);
-    let hi = f32x8::splat_t(token, 64.0);
-    let ob = f32x8::splat_t(token, OPSIN_BIAS);
-    let m: [[f32x8; 3]; 3] =
-        core::array::from_fn(|r| core::array::from_fn(|c| f32x8::splat_t(token, INV_OPSIN[r][c])));
+    let splat = |v: f32| f32x8::splat_t(token, v);
+    let clamp = |v: f32x8, lo: f32x8, hi: f32x8| incant!(crate::wasm_relaxed::clamp_f32x8(token, v, lo, hi) without token);
     let out = &mut out[..w * 3];
     let mut x = 0;
     for ((a, b), c) in p0
@@ -879,19 +874,13 @@ fn xyb_row_linear_impl(
         if x >= w {
             break;
         }
-        let y = f32x8::load_t(token, a) * i0;
-        let xx = f32x8::load_t(token, b) * i1;
-        let bb = f32x8::load_t(token, c) * i2 + y;
-        let l =
-            incant!(crate::wasm_relaxed::clamp_f32x8(token, y + xx + bias, lo, hi) without token);
-        let mm =
-            incant!(crate::wasm_relaxed::clamp_f32x8(token, y - xx + bias, lo, hi) without token);
-        let s = incant!(crate::wasm_relaxed::clamp_f32x8(token, bb + bias, lo, hi) without token);
-        let l3 = l * l * l - ob;
-        let m3 = mm * mm * mm - ob;
-        let s3 = s * s * s - ob;
-        let v: [[f32; 8]; 3] =
-            core::array::from_fn(|ch| (m[ch][0] * l3 + m[ch][1] * m3 + m[ch][2] * s3).to_array());
+        let planes = [
+            f32x8::load_t(token, a),
+            f32x8::load_t(token, b),
+            f32x8::load_t(token, c),
+        ];
+        let [r, g, b] = super::xyb_power::xyb_linear_rgb!(f32x8, splat, clamp, planes, inv);
+        let v = [r.to_array(), g.to_array(), b.to_array()];
         for i in 0..(w - x).min(8) {
             for ch in 0..3 {
                 out[(x + i) * 3 + ch] = v[ch][i];

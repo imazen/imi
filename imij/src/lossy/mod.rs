@@ -68,6 +68,8 @@ mod qybr;
 mod reconstruction;
 mod xyb_power;
 use reconstruction::Reconstruction;
+#[cfg(feature = "encode")]
+pub(crate) use xyb_power::resolve_encoder_color_and_transfer;
 pub(crate) mod v4;
 #[cfg(feature = "std")]
 #[cfg(feature = "encode")]
@@ -283,7 +285,7 @@ fn huf_max_ratio(speed: crate::DecodeSpeed) -> Option<f64> {
 
 /// Pixel formats the lossy mode accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum InputKind {
+pub(crate) enum InputKind {
     U8,
     U16,
     U32,

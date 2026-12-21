@@ -37,10 +37,6 @@ fn artifacts() -> Vec<(&'static str, Vec<u8>)> {
         ),
         ("`metadata_pack::SEED`", crate::metadata_pack::SEED.to_vec()),
         (
-            "`Transfer::Srgb.table()`",
-            f32_bytes(&transfer::Transfer::Srgb.table()),
-        ),
-        (
             "`Transfer::Pq.table()`",
             f32_bytes(&transfer::Transfer::Pq.table()),
         ),

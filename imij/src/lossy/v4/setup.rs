@@ -313,7 +313,7 @@ pub(in crate::lossy) fn parameters<C: Fn() -> bool + Sync>(
     let valid_color = color.supports_sample(info.sample)
         && (!color.uses_linear_light()
             || matches!(kind, InputKind::F16 | InputKind::F32)
-            || transfer.is_some());
+            || (transfer.is_some() && info.cicp.full_range && info.cicp.matrix_coefficients == 0));
     if !valid_color
         || ((info.has_custom_precision() || kind == InputKind::U32)
             && (!info.cicp.full_range || info.cicp.matrix_coefficients != 0))

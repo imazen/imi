@@ -182,6 +182,7 @@ macro_rules! xyb_linear_rgb {
         ]
     }};
 }
+pub(super) use xyb_linear_rgb;
 
 /// Normative scalar `SrgbPower` (`u16_dsqrt_d6`) inverse returning unrounded
 /// code values in `[0.0, 65535.09]` for custom-precision and U32 reconstruction.

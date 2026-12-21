@@ -527,14 +527,17 @@ pub(crate) fn write_planar_head(
     planar: &crate::PlanarInfo,
     meta: &crate::Metadata,
     outer_coding: Coding,
+    outer_lossy_color: Option<crate::LossyColor>,
     speed: DecodeSpeed,
     features: Features,
 ) -> Result<(), Error> {
     use crate::parse::header::Feature;
-    planar.validate(outer_coding).map_err(|e| match e {
-        Error::Corrupt(m) => Error::InvalidInput(m),
-        other => other,
-    })?;
+    planar
+        .validate(outer_coding, outer_lossy_color)
+        .map_err(|e| match e {
+            Error::Corrupt(m) => Error::InvalidInput(m),
+            other => other,
+        })?;
     let alpha_mode = match planar.alpha_mode() {
         crate::AlphaMode::Straight => 0u8,
         crate::AlphaMode::Premultiplied => 1,
@@ -561,9 +564,10 @@ pub(crate) fn write_planar_head(
     if outer_coding == Coding::Lossy {
         features = features.without(Feature::Lossy);
     }
-    let coding_byte = match outer_coding {
-        Coding::Lossless => 0u8,
-        Coding::Lossy => 1u8,
+    let coding_byte = match (outer_coding, outer_lossy_color) {
+        (Coding::Lossless, _) => 0u8,
+        (Coding::Lossy, Some(crate::LossyColor::QYbr)) => 2u8,
+        (Coding::Lossy, _) => 1u8,
     };
     let orient = match meta.orientation {
         0 => 1,
@@ -585,7 +589,7 @@ pub(crate) fn write_planar_head(
         None
     };
     let mut planar_record = Vec::with_capacity(32);
-    planar.encode_header_record(outer_coding, &mut planar_record)?;
+    planar.encode_header_record(outer_coding, outer_lossy_color, &mut planar_record)?;
 
     let mut present = 0u64;
     present |= u64::from(coding_byte != 0) * F_CODING;

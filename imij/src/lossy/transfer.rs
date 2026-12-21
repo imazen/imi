@@ -53,9 +53,9 @@ impl Transfer {
     }
 
     /// Whether decoding this transfer allocates a 5,633-entry lookup table.
-    /// `Linear` maps `[0, 1]` directly with zero table memory.
+    /// `Linear` and `Srgb` are table-free (`xyb_power` handles both directly).
     pub(crate) const fn uses_table(self) -> bool {
-        !matches!(self, Transfer::Linear)
+        !matches!(self, Transfer::Linear | Transfer::Srgb)
     }
 
     /// Largest linear value a code value maps to.
@@ -111,16 +111,12 @@ impl Transfer {
         }
     }
 
-    /// Linear light -> code value in [0, 1].
+    /// Linear light -> code value in [0, 1] for table-backed transfers.
     fn encode(self, l: f64) -> f64 {
         let l = l.max(0.0).min(self.linear_max());
         match self {
-            Transfer::Srgb => {
-                if l <= 0.003_130_8 {
-                    l * 12.92
-                } else {
-                    1.055 * pow(l, 1.0 / 2.4) - 0.055
-                }
+            Transfer::Srgb | Transfer::Linear => {
+                unreachable!("table-free transfer uses xyb_power")
             }
             Transfer::Pq => {
                 let y = l * PQ_WHITE_NITS / 10000.0;
@@ -138,7 +134,6 @@ impl Transfer {
                     HLG_A * ln(12.0 * e - HLG_B) + HLG_C
                 }
             }
-            Transfer::Linear => l,
             Transfer::Bt709 => {
                 if l < BT709_BETA {
                     4.5 * l
@@ -166,6 +161,9 @@ impl Transfer {
         self,
         mut poll: impl FnMut() -> Result<(), crate::Error>,
     ) -> Result<Vec<f32>, crate::Error> {
+        if !self.uses_table() {
+            return Err(crate::Error::InvalidInput("table-free transfer"));
+        }
         let len = (TABLE_N as usize) + 1;
         let mut out = Vec::new();
         out.try_reserve_exact(len)
@@ -336,7 +334,12 @@ mod tests {
 
     #[test]
     fn transfers_roundtrip_and_tables_are_accurate() {
-        for t in [Transfer::Srgb, Transfer::Pq, Transfer::Hlg] {
+        for t in [
+            Transfer::Pq,
+            Transfer::Hlg,
+            Transfer::Bt709,
+            Transfer::Gamma22,
+        ] {
             let table = t.table();
             let lmax = t.linear_max_f32();
             let mut worst = 0i32;
@@ -353,8 +356,11 @@ mod tests {
 
     #[test]
     fn extended_transfers_roundtrip_and_preserve_endpoints() {
+        for t in [Transfer::Srgb, Transfer::Linear] {
+            assert!(!t.uses_table(), "{t:?} must be table-free");
+            assert!(t.try_table_checked(|| Ok(())).is_err());
+        }
         for t in [
-            Transfer::Linear,
             Transfer::Bt709,
             Transfer::Gamma22,
             Transfer::Gamma28,

@@ -1110,14 +1110,12 @@ fn read_header_sized_for<const V4: bool>(
                 "planar header forbids F_SAMPLE, F_CHANNELS, and F_BITS",
             ));
         }
-        if coding_byte == 2 {
-            return Err(Error::Corrupt("planar header forbids QYbr coding"));
-        }
         let p = crate::PlanarInfo::parse_header_record(
             record,
             width as u32,
             height as u32,
             coding,
+            lossy_color,
             has(F_ALPHA),
             alpha_mode_enum,
             has(F_CICP),

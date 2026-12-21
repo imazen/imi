@@ -131,6 +131,7 @@ pub struct PlaneSpec {
     hx: u8,
     vy: u8,
     coding: Option<Coding>,
+    lossy_color: Option<crate::LossyColor>,
 }
 
 impl PlaneSpec {
@@ -144,6 +145,7 @@ impl PlaneSpec {
             hx: 1,
             vy: 1,
             coding: None,
+            lossy_color: None,
         }
     }
 
@@ -170,6 +172,17 @@ impl PlaneSpec {
     #[must_use]
     pub const fn with_coding(mut self, coding: Coding) -> Self {
         self.coding = Some(coding);
+        if matches!(coding, Coding::Lossless) {
+            self.lossy_color = None;
+        }
+        self
+    }
+
+    /// Explicitly set per-plane lossy color space (`Xyb` or `QYbr`), enabling `HEADER_PLANAR` bit 2.
+    #[must_use]
+    pub const fn with_lossy_color(mut self, color: crate::LossyColor) -> Self {
+        self.coding = Some(Coding::Lossy);
+        self.lossy_color = Some(color);
         self
     }
 
@@ -212,6 +225,11 @@ impl PlaneSpec {
     #[must_use]
     pub const fn coding(self) -> Option<Coding> {
         self.coding
+    }
+
+    #[must_use]
+    pub const fn lossy_color(self) -> Option<crate::LossyColor> {
+        self.lossy_color
     }
 
     /// Compare layout identity (excluding per-plane coding, which may vary between frames).
@@ -349,6 +367,21 @@ impl PlanarInfo {
         self.planes.iter().any(|p| p.role == PlanarRole::Alpha)
     }
 
+    /// True if two planar declarations have identical canvas geometry and plane
+    /// layouts (ignoring per-plane coding/lossy-color metadata).
+    pub(crate) fn same_buffer_layout(&self, other: &Self) -> bool {
+        self.width == other.width
+            && self.height == other.height
+            && self.crop_origin == other.crop_origin
+            && self.chroma_siting == other.chroma_siting
+            && self.planes.len() == other.planes.len()
+            && self
+                .planes
+                .iter()
+                .zip(&other.planes)
+                .all(|(a, b)| a.same_layout(*b))
+    }
+
     #[must_use]
     pub fn has_specified_cicp(&self) -> bool {
         self.cicp != Cicp::UNSPECIFIED || self.parametric_cicp.is_some()
@@ -415,6 +448,36 @@ impl PlanarInfo {
             .unwrap_or(outer_coding)
     }
 
+    /// Effective `(Coding, Option<LossyColor>)` of plane `index` given outer header coding.
+    #[must_use]
+    pub fn effective_plane_lossy_color(
+        &self,
+        index: usize,
+        outer_coding: Coding,
+        outer_lossy_color: Option<crate::LossyColor>,
+    ) -> Option<crate::LossyColor> {
+        self.effective_plane_mode(index, outer_coding, outer_lossy_color)
+            .1
+    }
+
+    pub(crate) fn effective_plane_mode(
+        &self,
+        index: usize,
+        outer_coding: Coding,
+        outer_lossy_color: Option<crate::LossyColor>,
+    ) -> (Coding, Option<crate::LossyColor>) {
+        if !self.per_plane_coding {
+            return (outer_coding, outer_lossy_color);
+        }
+        let Some(p) = self.planes.get(index) else {
+            return (outer_coding, outer_lossy_color);
+        };
+        match p.coding.unwrap_or(outer_coding) {
+            Coding::Lossless => (Coding::Lossless, None),
+            Coding::Lossy => (Coding::Lossy, p.lossy_color.or(outer_lossy_color)),
+        }
+    }
+
     /// Synthetic 1-channel `ImageInfo` for plane `index` per §3.5 rule 4.
     pub(crate) fn sub_plane_info(
         &self,
@@ -422,13 +485,15 @@ impl PlanarInfo {
         plane_w: u32,
         plane_h: u32,
         plane_coding: Coding,
+        plane_lossy_color: Option<crate::LossyColor>,
     ) -> ImageInfo {
         let spec = self.planes[index];
-        let channels = if matches!(spec.role, PlanarRole::Generic(_)) {
-            Channels::Scalar
-        } else {
-            Channels::Gray
-        };
+        let channels =
+            if plane_coding == Coding::Lossless && matches!(spec.role, PlanarRole::Generic(_)) {
+                Channels::Scalar
+            } else {
+                Channels::Gray
+            };
         let mut info = ImageInfo::new(plane_w, plane_h, channels, spec.sample);
         info.significant_bits = [spec.sig_bits, 0, 0, 0];
         info.alpha_mode = AlphaMode::Straight;
@@ -436,7 +501,9 @@ impl PlanarInfo {
             Coding::Lossless => Cicp::UNSPECIFIED,
             Coding::Lossy => Cicp {
                 color_primaries: 2,
-                transfer_characteristics: if spec.sample.is_float() {
+                transfer_characteristics: if plane_lossy_color == Some(crate::LossyColor::QYbr) {
+                    2
+                } else if spec.sample.is_float() {
                     8
                 } else {
                     self.cicp.transfer_characteristics
@@ -445,25 +512,187 @@ impl PlanarInfo {
                 full_range: true,
             },
         };
+        if plane_coding == Coding::Lossy
+            && plane_lossy_color != Some(crate::LossyColor::QYbr)
+            && let Some(pc) = self.parametric_cicp
+        {
+            info = info.with_parametric_cicp(pc);
+        }
         info
     }
 
-    /// Outer header coding implied by this planar layout.
+    /// Resolve per-plane and outer `(Coding, Option<LossyColor>)` for encoding.
     #[cfg(feature = "encode")]
-    pub(crate) fn outer_coding(&self, default_coding: Coding) -> Coding {
+    pub(crate) fn resolve_encoding(
+        &self,
+        plane_configs: &[crate::ImiEncoderConfig],
+    ) -> Result<(Self, Coding, Option<crate::LossyColor>), Error> {
+        use crate::LossyColor;
+        use crate::config::Lowered;
+        if plane_configs.len() != self.planes.len() {
+            return Err(Error::InvalidInput("planar plane config count mismatch"));
+        }
+        let cfg_coding = |cfg: &crate::ImiEncoderConfig| match cfg.lower() {
+            Lowered::Lossy(_) => Coding::Lossy,
+            _ => Coding::Lossless,
+        };
+        let default_coding = cfg_coding(&plane_configs[0]);
+        let mut resolved_planes: Vec<(Coding, Option<LossyColor>, bool)> =
+            Vec::with_capacity(self.planes.len());
+
+        for (i, spec) in self.planes.iter().enumerate() {
+            let pc = if self.per_plane_coding {
+                spec.coding.unwrap_or_else(|| cfg_coding(&plane_configs[i]))
+            } else {
+                default_coding
+            };
+            if pc == Coding::Lossless {
+                resolved_planes.push((Coding::Lossless, None, false));
+                continue;
+            }
+            if !spec.sample.lossy_capable() {
+                return Err(Error::Unsupported("planar lossy plane sample type"));
+            }
+            let lossy_cfg = match plane_configs[i].lower() {
+                Lowered::Lossy(c) => c,
+                _ => {
+                    let Lowered::Lossy(c) = crate::ImiEncoderConfig::lossy(85.0).lower() else {
+                        unreachable!()
+                    };
+                    c
+                }
+            };
+            let explicit_color = match (spec.lossy_color, lossy_cfg.color_explicit) {
+                (Some(a), true) if a != lossy_cfg.color => {
+                    return Err(Error::InvalidInput(
+                        "plane lossy color conflicts with encoder config",
+                    ));
+                }
+                (Some(a), _) => Some(a),
+                (None, true) => Some(lossy_cfg.color),
+                (None, false) => None,
+            };
+            let (req_color, color_explicit) = match explicit_color {
+                Some(c) => (c, true),
+                None => (lossy_cfg.color, false),
+            };
+            let is_light_plane = matches!(
+                spec.role,
+                PlanarRole::Y | PlanarRole::R | PlanarRole::G | PlanarRole::B
+            );
+            let mut probe_info = ImageInfo::new(8, 8, Channels::Gray, spec.sample);
+            probe_info.significant_bits = [spec.sig_bits, 0, 0, 0];
+            probe_info.cicp = Cicp {
+                color_primaries: 2,
+                transfer_characteristics: if spec.sample.is_float() {
+                    8
+                } else if is_light_plane || (color_explicit && req_color == LossyColor::Xyb) {
+                    self.cicp.transfer_characteristics
+                } else {
+                    // Non-luminance planes (Cb/Cr/CMYK/Alpha/Generic) default to code-value QYbr
+                    // under Auto instead of applying an RGB EOTF.
+                    2
+                },
+                matrix_coefficients: 0,
+                full_range: true,
+            };
+            if let Some(pc_meta) = self.parametric_cicp
+                && (is_light_plane || (color_explicit && req_color == LossyColor::Xyb))
+            {
+                probe_info = probe_info.with_parametric_cicp(pc_meta);
+            }
+            let kind = match spec.sample {
+                SampleType::U8 => crate::lossy::InputKind::U8,
+                SampleType::U16 => crate::lossy::InputKind::U16,
+                SampleType::U32 => crate::lossy::InputKind::U32,
+                SampleType::F16 => crate::lossy::InputKind::F16,
+                SampleType::F32 => crate::lossy::InputKind::F32,
+                _ => return Err(Error::Unsupported("planar lossy plane sample type")),
+            };
+            let (color, _, _) = crate::lossy::resolve_encoder_color_and_transfer(
+                &probe_info,
+                kind,
+                req_color,
+                color_explicit,
+                lossy_cfg.decode_speed,
+                lossy_cfg.qybr_params,
+            )?;
+            resolved_planes.push((Coding::Lossy, Some(color), color_explicit));
+        }
+
         if self.per_plane_coding {
-            if self
+            let mut info = self.clone();
+            let mut any_xyb = false;
+            let mut any_qybr = false;
+            for (p, &(pc, plc, _)) in info.planes.iter_mut().zip(&resolved_planes) {
+                p.coding = Some(pc);
+                p.lossy_color = plc;
+                if plc == Some(LossyColor::Xyb) {
+                    any_xyb = true;
+                } else if plc == Some(LossyColor::QYbr) {
+                    any_qybr = true;
+                }
+            }
+            let (outer_coding, outer_color) = if any_xyb {
+                (Coding::Lossy, Some(LossyColor::Xyb))
+            } else if any_qybr {
+                (Coding::Lossy, Some(LossyColor::QYbr))
+            } else {
+                (Coding::Lossless, None)
+            };
+            info.validate(outer_coding, outer_color)
+                .map_err(|e| match e {
+                    Error::Corrupt(m) => Error::InvalidInput(m),
+                    other => other,
+                })?;
+            return Ok((info, outer_coding, outer_color));
+        }
+
+        if default_coding == Coding::Lossless {
+            self.validate(Coding::Lossless, None).map_err(|e| match e {
+                Error::Corrupt(m) => Error::InvalidInput(m),
+                other => other,
+            })?;
+            return Ok((self.clone(), Coding::Lossless, None));
+        }
+
+        let any_xyb = resolved_planes
+            .iter()
+            .any(|&(_, c, _)| c == Some(LossyColor::Xyb));
+        let any_qybr = resolved_planes
+            .iter()
+            .any(|&(_, c, _)| c == Some(LossyColor::QYbr));
+        let outer_color = if any_xyb && any_qybr {
+            let any_explicit_xyb = resolved_planes
+                .iter()
+                .any(|&(_, c, exp)| exp && c == Some(LossyColor::Xyb));
+            let any_explicit_qybr = resolved_planes
+                .iter()
+                .any(|&(_, c, exp)| exp && c == Some(LossyColor::QYbr));
+            let all_qybr_ok = self
                 .planes
                 .iter()
-                .any(|p| p.coding.unwrap_or(default_coding) == Coding::Lossy)
-            {
-                Coding::Lossy
+                .all(|p| LossyColor::QYbr.supports_sample(p.sample));
+            if all_qybr_ok && !any_explicit_xyb {
+                LossyColor::QYbr
+            } else if !any_explicit_qybr {
+                LossyColor::Xyb
             } else {
-                Coding::Lossless
+                return Err(Error::InvalidInput(
+                    "mixed planar lossy colors require per-plane coding",
+                ));
             }
+        } else if any_qybr {
+            LossyColor::QYbr
         } else {
-            default_coding
-        }
+            LossyColor::Xyb
+        };
+        self.validate(Coding::Lossy, Some(outer_color))
+            .map_err(|e| match e {
+                Error::Corrupt(m) => Error::InvalidInput(m),
+                other => other,
+            })?;
+        Ok((self.clone(), Coding::Lossy, Some(outer_color)))
     }
 
     /// Union of sample/model features required by this planar layout.
@@ -487,12 +716,20 @@ impl PlanarInfo {
     }
 
     /// Validate all §3.2–§3.4 invariants.
-    pub(crate) fn validate(&self, outer_coding: Coding) -> Result<(), Error> {
+    pub(crate) fn validate(
+        &self,
+        outer_coding: Coding,
+        outer_lossy_color: Option<crate::LossyColor>,
+    ) -> Result<(), Error> {
         if self.width == 0 || self.height == 0 {
             return Err(Error::Corrupt("bad planar dimensions"));
         }
         if self.planes.is_empty() || self.planes.len() > 255 {
             return Err(Error::Corrupt("invalid planar plane_count"));
+        }
+        match (outer_coding, outer_lossy_color) {
+            (Coding::Lossless, None) | (Coding::Lossy, Some(_)) => {}
+            _ => return Err(Error::Corrupt("planar outer coding mismatch")),
         }
         let mut has_anchor = false;
         let mut family = 0u8;
@@ -501,7 +738,8 @@ impl PlanarInfo {
         let mut has_rgb = false;
         let mut has_cmyk = false;
         let mut has_alpha = false;
-        let mut any_lossy = false;
+        let mut any_xyb = false;
+        let mut any_qybr = false;
 
         for (i, p) in self.planes.iter().enumerate() {
             if p.hx == 0 || p.vy == 0 {
@@ -538,10 +776,16 @@ impl PlanarInfo {
                 PlanarRole::Alpha => has_alpha = true,
                 PlanarRole::Generic(_) => {}
             }
-            let pcoding = p.coding.unwrap_or(outer_coding);
+            let (pcoding, pcolor) = self.effective_plane_mode(i, outer_coding, outer_lossy_color);
             if pcoding == Coding::Lossy {
-                any_lossy = true;
-                if !p.sample.lossy_capable() {
+                let Some(color) = pcolor else {
+                    return Err(Error::Corrupt("planar outer coding mismatch"));
+                };
+                match color {
+                    crate::LossyColor::Xyb => any_xyb = true,
+                    crate::LossyColor::QYbr => any_qybr = true,
+                }
+                if !p.sample.lossy_capable() || !color.supports_sample(p.sample) {
                     return Err(Error::Corrupt("planar lossy plane sample type"));
                 }
             }
@@ -550,12 +794,14 @@ impl PlanarInfo {
             return Err(Error::Corrupt("planar image lacks (1, 1) anchor plane"));
         }
         if self.per_plane_coding {
-            let expected_outer = if any_lossy {
-                Coding::Lossy
+            let (expected_outer, expected_color) = if any_xyb {
+                (Coding::Lossy, Some(crate::LossyColor::Xyb))
+            } else if any_qybr {
+                (Coding::Lossy, Some(crate::LossyColor::QYbr))
             } else {
-                Coding::Lossless
+                (Coding::Lossless, None)
             };
-            if outer_coding != expected_outer {
+            if outer_coding != expected_outer || outer_lossy_color != expected_color {
                 return Err(Error::Corrupt("planar outer coding mismatch"));
             }
         }
@@ -598,12 +844,14 @@ impl PlanarInfo {
     pub(crate) fn encode_header_record(
         &self,
         outer_coding: Coding,
+        outer_lossy_color: Option<crate::LossyColor>,
         out: &mut Vec<u8>,
     ) -> Result<(), Error> {
-        self.validate(outer_coding).map_err(|e| match e {
-            Error::Corrupt(m) => Error::InvalidInput(m),
-            other => other,
-        })?;
+        self.validate(outer_coding, outer_lossy_color)
+            .map_err(|e| match e {
+                Error::Corrupt(m) => Error::InvalidInput(m),
+                other => other,
+            })?;
         let mut flags = 0u64;
         if self.crop_origin != (0, 0) {
             flags |= FLAG_CROP_ORIGIN;
@@ -623,7 +871,7 @@ impl PlanarInfo {
         if flags & FLAG_CHROMA_SITING != 0 {
             out.push(self.chroma_siting as u8);
         }
-        for p in &self.planes {
+        for (i, p) in self.planes.iter().enumerate() {
             out.push(p.role.wire_kind());
             if let PlanarRole::Generic(id) = p.role {
                 put_varint(out, u64::from(id));
@@ -633,8 +881,13 @@ impl PlanarInfo {
             out.push(p.hx);
             out.push(p.vy);
             if self.per_plane_coding {
-                let pc = p.coding.unwrap_or(outer_coding);
-                out.push(pc as u8);
+                let (pc, plc) = self.effective_plane_mode(i, outer_coding, outer_lossy_color);
+                let byte = match (pc, plc) {
+                    (Coding::Lossless, _) => 0u8,
+                    (Coding::Lossy, Some(crate::LossyColor::QYbr)) => 2u8,
+                    (Coding::Lossy, _) => 1u8,
+                };
+                out.push(byte);
             }
         }
         Ok(())
@@ -647,6 +900,7 @@ impl PlanarInfo {
         width: u32,
         height: u32,
         outer_coding: Coding,
+        outer_lossy_color: Option<crate::LossyColor>,
         has_f_alpha: bool,
         alpha_mode: AlphaMode,
         has_f_cicp: bool,
@@ -714,14 +968,15 @@ impl PlanarInfo {
             let sig_bits = r.u8()?;
             let hx = r.u8()?;
             let vy = r.u8()?;
-            let coding = if per_plane_coding {
-                Some(match r.u8()? {
-                    0 => Coding::Lossless,
-                    1 => Coding::Lossy,
+            let (coding, lossy_color) = if per_plane_coding {
+                match r.u8()? {
+                    0 => (Some(Coding::Lossless), None),
+                    1 => (Some(Coding::Lossy), Some(crate::LossyColor::Xyb)),
+                    2 => (Some(Coding::Lossy), Some(crate::LossyColor::QYbr)),
                     _ => return Err(Error::Unsupported("unknown planar plane coding")),
-                })
+                }
             } else {
-                None
+                (None, None)
             };
             planes.push(PlaneSpec {
                 role,
@@ -730,6 +985,7 @@ impl PlanarInfo {
                 hx,
                 vy,
                 coding,
+                lossy_color,
             });
         }
         if r.remaining() != 0 {
@@ -754,7 +1010,7 @@ impl PlanarInfo {
         if has_f_alpha && !info.has_alpha() {
             return Err(Error::Corrupt("planar F_ALPHA without Alpha plane"));
         }
-        info.validate(outer_coding)?;
+        info.validate(outer_coding, outer_lossy_color)?;
         // Outer declared features MUST cover every plane's required sample/coding features.
         let need = info.required_sample_features(outer_coding);
         if !declared.covers(need) {
@@ -1107,11 +1363,12 @@ pub(crate) fn check_subplane_directory_placement(
     Ok(placement)
 }
 
-/// Encode a single 1-channel V4 sub-plane payload, returning `(data_payload, features, reconstructed)`.
+/// Encode a single 1-channel V4 sub-plane payload, returning `(data_payload, features)`.
 #[cfg(feature = "encode")]
 pub(crate) fn encode_subplane(
     sub_info: &ImageInfo,
     plane_coding: Coding,
+    plane_lossy_color: Option<crate::LossyColor>,
     src: PlaneSlice<'_>,
     reference: Option<PlaneSlice<'_>>,
     cfg: &crate::ImiEncoderConfig,
@@ -1231,6 +1488,9 @@ pub(crate) fn encode_subplane(
             }
         }
         Coding::Lossy => {
+            let color = plane_lossy_color.ok_or(Error::InvalidInput(
+                "planar lossy sub-plane needs lossy color",
+            ))?;
             let lossy_cfg = match &lowered {
                 Lowered::Lossy(c) => c.clone(),
                 _ => {
@@ -1241,17 +1501,11 @@ pub(crate) fn encode_subplane(
                 }
             };
             let mut lossy_cfg = lossy_cfg;
-            // Planar lossy sub-planes are wire-constrained to 1-ch V4 XYB
-            // (`coding_byte == 1`; `parse/header.rs` forbids planar QYbr).
-            if (lossy_cfg.color_explicit && lossy_cfg.color != crate::LossyColor::Xyb)
-                || lossy_cfg.qybr_params.is_some()
-            {
-                return Err(Error::Unsupported(
-                    "planar lossy encoding supports only XYB",
-                ));
-            }
-            lossy_cfg.color = crate::LossyColor::Xyb;
+            lossy_cfg.color = color;
             lossy_cfg.color_explicit = true;
+            // 1-ch QYbr is exact linear identity independent of (g1,g2,k0,k2,alpha);
+            // keep default SRGB params to omit 20 wire bytes per sub-plane.
+            lossy_cfg.qybr_params = None;
             crate::lossy::encode_lossy_v4_frame(
                 src.data,
                 src.stride,
@@ -1264,10 +1518,8 @@ pub(crate) fn encode_subplane(
     };
     let session = DecodeSession::new(DecodePolicy::default().with_output_limits(Limits::NONE));
     let parsed = crate::v4::file::parse_file(&encoded_file, &session)?;
-    if plane_coding == Coding::Lossy && parsed.header.lossy_color != Some(crate::LossyColor::Xyb) {
-        return Err(Error::Unsupported(
-            "planar lossy sub-plane must encode as XYB",
-        ));
+    if plane_coding == Coding::Lossy && parsed.header.lossy_color != plane_lossy_color {
+        return Err(Error::Unsupported("planar lossy sub-plane color mismatch"));
     }
     let mut payload = parsed.data.to_vec();
     if directory == DirectoryPlacement::Front {
@@ -1288,6 +1540,7 @@ pub(crate) fn encode_subplane(
 pub(crate) fn decode_subplane_into<C: Fn() -> bool + Sync>(
     sub_info: ImageInfo,
     plane_coding: Coding,
+    plane_lossy_color: Option<crate::LossyColor>,
     outer_declared: Features,
     payload: &[u8],
     dst: &mut [u8],
@@ -1300,7 +1553,7 @@ pub(crate) fn decode_subplane_into<C: Fn() -> bool + Sync>(
         version: 4,
         info: sub_info,
         coding: plane_coding,
-        lossy_color: (plane_coding == Coding::Lossy).then_some(crate::LossyColor::Xyb),
+        lossy_color: plane_lossy_color,
         decode_speed: crate::DecodeSpeed::Balanced,
         orientation: 1,
         features: outer_declared,
@@ -1385,23 +1638,22 @@ pub(crate) fn encode_planar_with_configs_raw(
     if planes.len() != info.plane_count() || plane_configs.len() != info.plane_count() {
         return Err(Error::InvalidInput("planar plane or config count mismatch"));
     }
-    let default_coding = match plane_configs[0].lower() {
-        crate::config::Lowered::Lossy(_) => Coding::Lossy,
-        _ => Coding::Lossless,
-    };
-    let outer_coding = info.outer_coding(default_coding);
-    info.validate(outer_coding).map_err(|e| match e {
-        Error::Corrupt(m) => Error::InvalidInput(m),
-        other => other,
-    })?;
-    let mut features = info.required_sample_features(outer_coding);
-    let mut sub_payloads: Vec<Vec<u8>> = Vec::with_capacity(info.plane_count());
-    for i in 0..info.plane_count() {
-        let (pw, ph) = info.plane_dimensions(i)?;
-        let pc = info.effective_plane_coding(i, outer_coding);
-        let sub_info = info.sub_plane_info(i, pw, ph, pc);
-        let (bytes, sub_feats) =
-            encode_subplane(&sub_info, pc, planes[i], None, &plane_configs[i], directory)?;
+    let (resolved_info, outer_coding, outer_lossy_color) = info.resolve_encoding(plane_configs)?;
+    let mut features = resolved_info.required_sample_features(outer_coding);
+    let mut sub_payloads: Vec<Vec<u8>> = Vec::with_capacity(resolved_info.plane_count());
+    for i in 0..resolved_info.plane_count() {
+        let (pw, ph) = resolved_info.plane_dimensions(i)?;
+        let (pc, plc) = resolved_info.effective_plane_mode(i, outer_coding, outer_lossy_color);
+        let sub_info = resolved_info.sub_plane_info(i, pw, ph, pc, plc);
+        let (bytes, sub_feats) = encode_subplane(
+            &sub_info,
+            pc,
+            plc,
+            planes[i],
+            None,
+            &plane_configs[i],
+            directory,
+        )?;
         features = features.union(sub_feats);
         sub_payloads.push(bytes);
     }
@@ -1410,9 +1662,10 @@ pub(crate) fn encode_planar_with_configs_raw(
     let mut out = Vec::new();
     crate::container::write_planar_head(
         &mut out,
-        info,
+        &resolved_info,
         meta,
         outer_coding,
+        outer_lossy_color,
         plane_configs[0].decode_speed().unwrap_or_default(),
         features,
     )?;
@@ -1486,12 +1739,13 @@ pub(crate) fn decode_planar_with_session_raw<C: Fn() -> bool + Sync>(
     let mut image = PlanarImage::zeroed(planar.clone())?;
     for i in 0..planar.plane_count() {
         let (pw, ph) = planar.plane_dimensions(i)?;
-        let pc = planar.effective_plane_coding(i, file.header.coding);
-        let sub_info = planar.sub_plane_info(i, pw, ph, pc);
+        let (pc, plc) = planar.effective_plane_mode(i, file.header.coding, file.header.lossy_color);
+        let sub_info = planar.sub_plane_info(i, pw, ph, pc, plc);
         let dst_stride = image.planes[i].stride;
         decode_subplane_into(
             sub_info,
             pc,
+            plc,
             file.declared,
             parsed.payloads[i],
             &mut image.planes[i].data,
@@ -1549,6 +1803,7 @@ pub(crate) fn decode_planar_threads_raw(
     let parsed = parse_planar_data(file.data, planar.plane_count(), false)?;
     let mut image = PlanarImage::zeroed(planar.clone())?;
     let outer_coding = file.header.coding;
+    let outer_lossy_color = file.header.lossy_color;
     let declared = file.declared;
     let payloads = &parsed.payloads;
     let planar_ref = &planar;
@@ -1556,8 +1811,8 @@ pub(crate) fn decode_planar_threads_raw(
         let mut handles = Vec::with_capacity(image.planes.len());
         for (i, plane_buf) in image.planes.iter_mut().enumerate() {
             let (pw, ph) = planar_ref.plane_dimensions(i)?;
-            let pc = planar_ref.effective_plane_coding(i, outer_coding);
-            let sub_info = planar_ref.sub_plane_info(i, pw, ph, pc);
+            let (pc, plc) = planar_ref.effective_plane_mode(i, outer_coding, outer_lossy_color);
+            let sub_info = planar_ref.sub_plane_info(i, pw, ph, pc, plc);
             let payload = payloads[i];
             let stride = plane_buf.stride;
             let dst = plane_buf.data.as_mut_slice();
@@ -1565,7 +1820,7 @@ pub(crate) fn decode_planar_threads_raw(
                 let s =
                     DecodeSession::new(DecodePolicy::default().with_output_limits(Limits::NONE));
                 let _inp = s.v4_precharged()?;
-                decode_subplane_into(sub_info, pc, declared, payload, dst, stride, false, &s)
+                decode_subplane_into(sub_info, pc, plc, declared, payload, dst, stride, false, &s)
             }));
         }
         for h in handles {
@@ -1624,14 +1879,16 @@ pub(crate) fn decode_plane_with_session_raw<C: Fn() -> bool + Sync>(
     let (pw, ph) = planar.plane_dimensions(plane_index)?;
     let stride = planar.plane_row_bytes(plane_index)?;
     let len = planar.plane_buffer_len(plane_index)?;
-    let pc = planar.effective_plane_coding(plane_index, file.header.coding);
-    let sub_info = planar.sub_plane_info(plane_index, pw, ph, pc);
+    let (pc, plc) =
+        planar.effective_plane_mode(plane_index, file.header.coding, file.header.lossy_color);
+    let sub_info = planar.sub_plane_info(plane_index, pw, ph, pc, plc);
     let mut buf = Vec::new();
     buf.try_reserve_exact(len).map_err(|_| Error::TooLarge)?;
     buf.resize(len, 0);
     decode_subplane_into(
         sub_info,
         pc,
+        plc,
         file.declared,
         parsed.payloads[plane_index],
         &mut buf,

@@ -379,7 +379,7 @@ fn generalized_srgb_power_supports_wide_gamut_srgb_transfer() {
     assert!(xyb_power::supports(&param_info, LossyColor::Xyb));
     assert!(file_param.inspection_setup().parameters.xfer16.is_none());
     decode_tier_parity(&enc_param);
-    // Limited-range tc=13 falls back to the transfer table rather than SrgbPower.
+    // Limited-range tc=13 is rejected by SrgbPower (integer XYB requires full-range RGB).
     param_info.cicp.full_range = false;
     assert!(!xyb_power::supports(&param_info, LossyColor::Xyb));
 }
