@@ -225,23 +225,33 @@ pub(crate) fn select_group_candidate_rect_with_mode(
             && !matches!(
                 spec.id,
                 FILTER_RAW
-                    | FILTER_ROWMIX
                     | FILTER_ROWMIX_SG
                     | FILTER_PALETTE
                     | FILTER_RAW_PLANES
                     | FILTER_OPAQUE_RGBA_RGB
                     | FILTER_PALETTE_ROWMIX
+                    | FILTER_BYTE_PLANES_SMART
                     | SG_SUB
                     | SG_PLANES
                     | BYTE_PLANES
                     | MIX_PLANES
-                    | SG16_PLANES
             )
         {
             continue;
         }
         check_cancel(pulse)?;
         let mut body = Vec::new();
+        if spec.id == FILTER_BYTE_PLANES_SMART && !full {
+            if super::super::fast_lz::smart_planes::try_forward_smart_planes(
+                pixels, stride, width, height, channels, sample, &mut body, pulse,
+            )? {
+                consider(Candidate {
+                    filter: spec.id,
+                    body,
+                })?;
+            }
+            continue;
+        }
         match spec.forward(
             pixels, stride, width, height, channels, sample, &mut body, pulse,
         ) {
@@ -271,10 +281,8 @@ pub(crate) fn select_group_candidate_rect_with_mode(
                 packed.push(u32::from_le_bytes([r, g, b, 0]));
             }
         }
-        for sg in [false, true] {
-            consider(build_packed_rgb_none(&packed, width, height, sg))?;
-            consider(build_packed_rgb_up(&packed, width, height, sg))?;
-        }
+        consider(build_packed_rgb_sg_none(&packed, width, height))?;
+        consider(build_packed_rgb_sg_up(&packed, width, height))?;
     }
     append_inter_candidates(
         &mut consider,

@@ -67,15 +67,13 @@ fn edge_rows_share_two_bit_codes_and_clamp_gradient() {
     let gray = [5, 20, 10, 30, 10, 50, 30, 77, 9, 19];
     let rgb: Vec<u8> = gray.into_iter().flat_map(|v| [v; 3]).collect();
     let residuals = [5, 20, 10, 20, 0, 20, 20, 27, 9, 19];
-    for filter in 7..=9 {
+    for filter in [SG_PLANES_MED, PACKED_SG_MED] {
         let mut body = vec![0xe4, 0];
-        match filter {
-            7 => {
-                body.extend(residuals);
-                body.extend([0; 20]);
-            }
-            8 => body.extend(residuals.into_iter().flat_map(|v| [v; 3])),
-            _ => body.extend(residuals.into_iter().flat_map(|v| [0, v, 0])),
+        if filter == SG_PLANES_MED {
+            body.extend(residuals);
+            body.extend([0; 20]);
+        } else {
+            body.extend(residuals.into_iter().flat_map(|v| [0, v, 0]));
         }
         filtered_roundtrip(
             &Candidate { filter, body },
@@ -137,13 +135,11 @@ fn all_active_wire_kinds_match_source_on_every_available_tier() {
         }
     };
     check_all(Channels::Rgb, SampleType::U8, &rgb);
-    for sg in [false, true] {
-        for candidate in [
-            build_packed_rgb_none(&words, w, h, sg),
-            build_packed_rgb_up(&words, w, h, sg),
-        ] {
-            filtered_roundtrip(&candidate, Channels::Rgb, SampleType::U8, w, h, &rgb);
-        }
+    for candidate in [
+        build_packed_rgb_sg_none(&words, w, h),
+        build_packed_rgb_sg_up(&words, w, h),
+    ] {
+        filtered_roundtrip(&candidate, Channels::Rgb, SampleType::U8, w, h, &rgb);
     }
     // Exercise all packed palette widths, including solid and odd row tails.
     for size in [1, 2, 3, 9, 17, 256] {
@@ -182,12 +178,10 @@ fn all_active_wire_kinds_match_source_on_every_available_tier() {
         .iter()
         .flat_map(|&v| (u16::from(v) * 257).to_ne_bytes())
         .collect();
-    for sg in [false, true] {
-        let candidate = build_wide16_split(&wide, w, h, w * 8, 4, sg);
-        assert_eq!(candidate.filter, if sg { SG16_PLANES } else { MIX_PLANES });
-        filtered_roundtrip(&candidate, Channels::Rgba, SampleType::U16, w, h, &wide);
-        filtered_roundtrip(&candidate, Channels::Rgba, SampleType::F16, w, h, &wide);
-    }
+    let candidate = build_wide16_split(&wide, w, h, w * 8, 4);
+    assert_eq!(candidate.filter, MIX_PLANES);
+    filtered_roundtrip(&candidate, Channels::Rgba, SampleType::U16, w, h, &wide);
+    filtered_roundtrip(&candidate, Channels::Rgba, SampleType::F16, w, h, &wide);
 }
 
 #[test]
@@ -199,7 +193,7 @@ fn unassigned_and_removed_wire_kinds_are_rejected_as_corrupt() {
     comp.compress(&mut frame, &[0u8; 64]).unwrap();
 
     // Wrong channel count and unassigned filter IDs fail before reconstruction.
-    for bad_kind in [2u8, 12, 27, 31, 255] {
+    for bad_kind in [2u8, 12, 25, 31, 255] {
         let mut direct = vec![crate::v4::ZSTD | (bad_kind << 3)];
         direct.extend_from_slice(&frame);
         let mut out_rgb = vec![0xA5u8; w * h * 3];
@@ -253,7 +247,7 @@ fn unassigned_and_removed_wire_kinds_are_rejected_as_corrupt() {
         FILTER_TEMP_SUB_SG_PLANAR,
         FILTER_TEMP_SPAN8_UP,
         FILTER_TEMP_SPAN8_DELTA,
-        15u8,
+        FILTER_ROWMIX_SG,
     ] {
         let mut out_gray = vec![0x33u8; w * h];
         let err = decode_filter_group(
@@ -1137,7 +1131,7 @@ fn wide_planes_match_native_words_at_all_vector_tails() {
     let report = for_each_token_permutation(CompileTimePolicy::Warn, |_| {
         for width in (1..=129usize).chain([255, 256, 257, 1023, 1024, 1025]) {
             for pitch in [width, 3 * width + 2] {
-                for (nch, sb, sg) in [(3, 2, false), (3, 2, true), (1, 4, false)] {
+                for (nch, sb) in [(3, 2), (1, 4)] {
                     let n = nch * sb;
                     let src = (0..pitch * n)
                         .map(|i| (i * 37 + i / 7 + i * i / 31) as u8)
@@ -1153,12 +1147,7 @@ fn wide_planes_match_native_words_at_all_vector_tails() {
                             let v: [u16; 3] = core::array::from_fn(|c| {
                                 u16::from_be_bytes([src[c * pitch + x], src[(c + 3) * pitch + x]])
                             });
-                            let [g, r, b] = v;
-                            for word in if sg {
-                                [g.wrapping_add(r), g, g.wrapping_add(b)]
-                            } else {
-                                v
-                            } {
+                            for word in v {
                                 expected.extend_from_slice(&word.to_ne_bytes());
                             }
                         }
@@ -1170,7 +1159,6 @@ fn wide_planes_match_native_words_at_all_vector_tails() {
                         pitch,
                         nch,
                         sb,
-                        sg,
                         &mut dst[..width * n]
                     ));
                     assert_eq!(&dst[..width * n], expected);

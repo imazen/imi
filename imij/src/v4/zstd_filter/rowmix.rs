@@ -6,8 +6,7 @@ use simd::{ROW_GRAD, ROW_NONE, ROW_UP, med_u8};
 #[cfg(feature = "encode")]
 mod formats;
 use crate::v4::fast_lz::{
-    BYTE_PLANES, MIX_PLANES, PACKED_MED, PACKED_SG_MED, SG_PLANES, SG_PLANES_MED, SG_SUB,
-    SG16_PLANES,
+    BYTE_PLANES, MIX_PLANES, PACKED_SG_MED, SG_PLANES, SG_PLANES_MED, SG_SUB,
 };
 #[cfg(feature = "encode")]
 pub(super) use formats::{build_byte_planes, build_four_planes_rowmix, build_wide16_split};
@@ -222,40 +221,23 @@ pub(super) fn build_three_planes_rowmix(
 }
 
 #[cfg(feature = "encode")]
-pub(super) fn build_packed_rgb_none(
-    pixels: &[u32],
-    width: usize,
-    height: usize,
-    sg: bool,
-) -> Candidate {
+pub(super) fn build_packed_rgb_sg_none(pixels: &[u32], width: usize, height: usize) -> Candidate {
     let modes_len = row_modes2_bytes(height);
     let n = width * height;
     let mut body = vec![0u8; modes_len + n * 3];
     let dst = &mut body[modes_len..];
-    if sg {
-        for (chunk, &p) in dst.as_chunks_mut::<3>().0.iter_mut().zip(pixels) {
-            let [r, g, b, _] = p.to_le_bytes();
-            *chunk = [r.wrapping_sub(g), g, b.wrapping_sub(g)];
-        }
-    } else {
-        for (chunk, &p) in dst.as_chunks_mut::<3>().0.iter_mut().zip(pixels) {
-            let [r, g, b, _] = p.to_le_bytes();
-            *chunk = [r, g, b];
-        }
+    for (chunk, &p) in dst.as_chunks_mut::<3>().0.iter_mut().zip(pixels) {
+        let [r, g, b, _] = p.to_le_bytes();
+        *chunk = [r.wrapping_sub(g), g, b.wrapping_sub(g)];
     }
     Candidate {
-        filter: FILTER_ROWMIX + u8::from(sg),
+        filter: FILTER_ROWMIX_SG,
         body,
     }
 }
 
 #[cfg(feature = "encode")]
-pub(super) fn build_packed_rgb_up(
-    pixels: &[u32],
-    width: usize,
-    height: usize,
-    sg: bool,
-) -> Candidate {
+pub(super) fn build_packed_rgb_sg_up(pixels: &[u32], width: usize, height: usize) -> Candidate {
     let modes_len = row_modes2_bytes(height);
     let row_bytes = width * 3;
     let mut body = vec![0u8; modes_len + row_bytes * height];
@@ -264,16 +246,9 @@ pub(super) fn build_packed_rgb_up(
     let mut cur = vec![0u8; row_bytes];
     for y in 0..height {
         let src = &pixels[y * width..(y + 1) * width];
-        if sg {
-            for (chunk, &p) in cur.as_chunks_mut::<3>().0.iter_mut().zip(src) {
-                let [r, g, b, _] = p.to_le_bytes();
-                *chunk = [r.wrapping_sub(g), g, b.wrapping_sub(g)];
-            }
-        } else {
-            for (chunk, &p) in cur.as_chunks_mut::<3>().0.iter_mut().zip(src) {
-                let [r, g, b, _] = p.to_le_bytes();
-                *chunk = [r, g, b];
-            }
+        for (chunk, &p) in cur.as_chunks_mut::<3>().0.iter_mut().zip(src) {
+            let [r, g, b, _] = p.to_le_bytes();
+            *chunk = [r.wrapping_sub(g), g, b.wrapping_sub(g)];
         }
         let dst = &mut payload[y * row_bytes..(y + 1) * row_bytes];
         if y == 0 {
@@ -288,7 +263,7 @@ pub(super) fn build_packed_rgb_up(
         core::mem::swap(&mut prev, &mut cur);
     }
     Candidate {
-        filter: FILTER_ROWMIX + u8::from(sg),
+        filter: FILTER_ROWMIX_SG,
         body,
     }
 }
@@ -462,7 +437,7 @@ fn write_med_rows<const ID: u8>(
                 cur[width + x] = r.wrapping_sub(g);
                 cur[2 * width + x] = b.wrapping_sub(g);
             }
-        } else if ID == PACKED_SG_MED {
+        } else {
             for (&[r, g, b], px) in src
                 .as_chunks::<3>()
                 .0
@@ -471,8 +446,6 @@ fn write_med_rows<const ID: u8>(
             {
                 *px = [r.wrapping_sub(g), g, b.wrapping_sub(g)];
             }
-        } else {
-            cur.copy_from_slice(src);
         }
 
         let mut best = (u64::MAX, ROW_NONE);
@@ -527,16 +500,13 @@ pub(crate) fn forward<const ID: u8>(
 ) -> Result<(), Error> {
     let ch = channels.count();
     let candidate = match ID {
-        SG_PLANES_MED | PACKED_MED | PACKED_SG_MED => {
+        SG_PLANES_MED | PACKED_SG_MED => {
             return write_med_rows::<ID>(pixels, stride, width, height, out, pulse);
         }
-        SG16_PLANES => build_wide16_split(pixels, width, height, stride, ch, true),
         MIX_PLANES if ch == 1 && sample.bytes() == 1 => {
             build_gray8_rowmix(pixels, width, height, stride)
         }
-        MIX_PLANES if sample.bytes() == 2 => {
-            build_wide16_split(pixels, width, height, stride, ch, false)
-        }
+        MIX_PLANES if sample.bytes() == 2 => build_wide16_split(pixels, width, height, stride, ch),
         BYTE_PLANES | MIX_PLANES => {
             build_byte_planes::<ID>(pixels, width, height, stride, channels, sample, pulse)?
         }
@@ -628,19 +598,9 @@ pub(crate) fn inverse<const ID: u8>(
     let bpp = nch * sb;
     let pixels = width * height;
     let row_bytes = width * bpp;
-    if matches!(ID, PACKED_MED | PACKED_SG_MED) {
+    if ID == PACKED_SG_MED {
         return inverse_packed_rows(
-            data,
-            width,
-            height,
-            bpp,
-            ID == PACKED_SG_MED,
-            true,
-            output,
-            stride,
-            scratch,
-            check_row,
-            BAD_FILTER,
+            data, width, height, bpp, true, true, output, stride, scratch, check_row, BAD_FILTER,
         );
     }
     if ID == BYTE_PLANES {
@@ -648,7 +608,7 @@ pub(crate) fn inverse<const ID: u8>(
             check_row()?;
             let off = y * width;
             let dst = &mut output[y * stride..][..row_bytes];
-            if simd::merge_words(&data[off..], width, pixels, nch, sb, false, dst) {
+            if simd::merge_words(&data[off..], width, pixels, nch, sb, dst) {
                 continue;
             }
             for lane in 0..sb {
@@ -763,7 +723,7 @@ pub(crate) fn inverse<const ID: u8>(
             Ok(())
         }
 
-        SG16_PLANES | MIX_PLANES => {
+        MIX_PLANES => {
             let payload = planes;
             let mut empty = [];
             for y in 0..height {
@@ -776,51 +736,21 @@ pub(crate) fn inverse<const ID: u8>(
                     simd::rowmix_1plane(mode, src, prev, &mut empty);
                 }
                 let dst = &mut output[y * stride..][..row_bytes];
-                if simd::merge_words(ring, width, width, nch, sb, ID == SG16_PLANES, dst) {
+                if simd::merge_words(ring, width, width, nch, sb, dst) {
                     continue;
                 }
-                if ID == SG16_PLANES {
-                    let nplanes = bpp;
-                    let lo_base = nch * width;
-                    for x in 0..width {
-                        let g = u16::from_le_bytes([ring[lo_base + x], ring[x]]);
-                        let dr = u16::from_le_bytes([ring[lo_base + width + x], ring[width + x]]);
-                        let db = u16::from_le_bytes([
-                            ring[lo_base + 2 * width + x],
-                            ring[2 * width + x],
-                        ]);
-                        let r = dr.wrapping_add(g).to_ne_bytes();
-                        let gb = g.to_ne_bytes();
-                        let b = db.wrapping_add(g).to_ne_bytes();
-                        let p = x * nplanes;
-                        dst[p] = r[0];
-                        dst[p + 1] = r[1];
-                        dst[p + 2] = gb[0];
-                        dst[p + 3] = gb[1];
-                        dst[p + 4] = b[0];
-                        dst[p + 5] = b[1];
-                        if nch == 4 {
-                            let a = u16::from_be_bytes([
-                                ring[3 * width + x],
-                                ring[lo_base + 3 * width + x],
-                            ]);
-                            dst[p + 6..p + 8].copy_from_slice(&a.to_ne_bytes());
-                        }
-                    }
-                } else {
-                    for lane in 0..sb {
-                        let mem_byte = if cfg!(target_endian = "big") {
-                            lane
-                        } else {
-                            sb - 1 - lane
-                        };
-                        for c in 0..nch {
-                            let pl = lane * nch + c;
-                            let src = &ring[pl * width..][..width];
-                            let byte_off = c * sb + mem_byte;
-                            for (x, &v) in src.iter().enumerate() {
-                                dst[x * bpp + byte_off] = v;
-                            }
+                for lane in 0..sb {
+                    let mem_byte = if cfg!(target_endian = "big") {
+                        lane
+                    } else {
+                        sb - 1 - lane
+                    };
+                    for c in 0..nch {
+                        let pl = lane * nch + c;
+                        let src = &ring[pl * width..][..width];
+                        let byte_off = c * sb + mem_byte;
+                        for (x, &v) in src.iter().enumerate() {
+                            dst[x * bpp + byte_off] = v;
                         }
                     }
                 }

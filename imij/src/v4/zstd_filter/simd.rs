@@ -683,7 +683,6 @@ pub(super) fn merge_words(
     pitch: usize,
     nch: usize,
     sb: usize,
-    sg: bool,
     dst: &mut [u8],
 ) -> bool {
     let plane = |n: usize| &data[n * pitch..][..width];
@@ -701,7 +700,7 @@ pub(super) fn merge_words(
     let p = [plane(0), plane(1), plane(2), plane(3), plane(4), plane(5)];
     #[cfg(target_arch = "x86_64")]
     let start = if let Some(t) = X64V3Token::summon() {
-        rgb_words(t, p, sg, dst);
+        rgb_words(t, p, dst);
         width / 16 * 16
     } else {
         0
@@ -710,12 +709,7 @@ pub(super) fn merge_words(
     let start = 0;
     for x in start..width {
         let get = |i: usize| u16::from_be_bytes([p[i][x], p[i + 3][x]]);
-        let (a, b, c) = (get(0), get(1), get(2));
-        let [r, g, b] = if sg {
-            [b.wrapping_add(a), a, c.wrapping_add(a)]
-        } else {
-            [a, b, c]
-        };
+        let [r, g, b] = [get(0), get(1), get(2)];
         let row = &mut dst[6 * x..][..6];
         row[..2].copy_from_slice(&r.to_ne_bytes());
         row[2..4].copy_from_slice(&g.to_ne_bytes());

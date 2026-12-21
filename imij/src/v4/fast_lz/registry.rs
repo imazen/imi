@@ -3,18 +3,15 @@
 //! defines admission, expanded length, reconstruction and forward transform.
 //! Wide word predictors (13 and 14) require the extended feature.
 
-use super::{
-    BYTE_PLANES, MIX_PLANES, PACKED_MED, PACKED_SG_MED, SG_PLANES, SG_PLANES_MED, SG_SUB,
-    SG16_PLANES,
-};
+use super::{BYTE_PLANES, MIX_PLANES, PACKED_SG_MED, SG_PLANES, SG_PLANES_MED, SG_SUB};
 use crate::v4::zstd_filter::rowmix;
 use alloc::vec::Vec;
 
 use super::{
-    BAD_FAST_LZ, FILTER_OPAQUE_RGBA_RGB, FILTER_PALETTE, FILTER_PALETTE_ROWMIX, FILTER_PGD8,
-    FILTER_PGD16, FILTER_PLANAR_PLAIN, FILTER_PLANAR8, FILTER_PLANAR16, FILTER_RAW,
-    FILTER_RAW_PLANES, FILTER_ROWMIX, FILTER_ROWMIX_SG, FILTER_SPAN8_SKIP, FILTER_TEMP_SPAN8_DELTA,
-    FILTER_TEMP_SPAN8_UP, FILTER_TEMP_SUB, FILTER_TEMP_SUB_SG_PLANAR,
+    BAD_FAST_LZ, FILTER_BYTE_PLANES_SMART, FILTER_OPAQUE_RGBA_RGB, FILTER_PALETTE,
+    FILTER_PALETTE_ROWMIX, FILTER_PGD8, FILTER_PGD16, FILTER_PLANAR_PLAIN, FILTER_PLANAR8,
+    FILTER_PLANAR16, FILTER_RAW, FILTER_RAW_PLANES, FILTER_ROWMIX_SG, FILTER_SPAN8_SKIP,
+    FILTER_TEMP_SPAN8_DELTA, FILTER_TEMP_SPAN8_UP, FILTER_TEMP_SUB, FILTER_TEMP_SUB_SG_PLANAR,
 };
 #[cfg(feature = "extended")]
 use super::{FILTER_ORDERED_WIDE, FILTER_PLANAR_WIDE};
@@ -659,8 +656,8 @@ macro_rules! row_filter {
     };
 }
 
-/// Filter ids `0..=26` are dense and ascending; lookup of every unassigned id
-/// (`>= 27`, and `13..=14` without `extended`) fails closed here.
+/// Filter ids `0..=24` are dense and ascending; lookup of every unassigned id
+/// (`>= 25`, and `12..=13` without `extended`) fails closed here.
 const ENTRIES: &[Entry] = &[
     spec!(
         FILTER_RAW,
@@ -713,7 +710,6 @@ const ENTRIES: &[Entry] = &[
         S_1B,
         shared_row_len
     ),
-    row_filter!(PACKED_MED, ScratchKind::Bytes, CH_3, S_1B, shared_row_len),
     row_filter!(
         PACKED_SG_MED,
         ScratchKind::Bytes,
@@ -735,13 +731,23 @@ const ENTRIES: &[Entry] = &[
         S_FAST_LZ,
         shared_row_len
     ),
-    row_filter!(
-        SG16_PLANES,
-        ScratchKind::Bytes,
-        CH_3_4,
-        S_2B,
-        shared_row_len
-    ),
+    Entry {
+        spec: FilterSpec {
+            id: FILTER_BYTE_PLANES_SMART,
+            inter_only: false,
+            scratch: ScratchKind::Bytes,
+            channels: CH_ALL,
+            samples: S_FAST_LZ,
+            max_bpp: 0,
+            #[cfg(feature = "encode")]
+            planar: false,
+            raw_len: super::smart_planes::smart_planes_len_cap,
+            expanded_len: Some(super::smart_planes::smart_planes_expanded_len),
+            inverse: super::smart_planes::inverse_smart_planes,
+        },
+        #[cfg(feature = "encode")]
+        forward: super::smart_planes::forward_smart_planes,
+    },
     #[cfg(feature = "extended")]
     spec!(
         FILTER_ORDERED_WIDE,
@@ -764,23 +770,6 @@ const ENTRIES: &[Entry] = &[
         super::wide::inverse_planar_wide,
         super::wide::forward_planar_wide
     ),
-    Entry {
-        spec: FilterSpec {
-            id: FILTER_ROWMIX,
-            inter_only: false,
-            scratch: ScratchKind::Bytes,
-            channels: CH_3_4,
-            samples: S_1B,
-            max_bpp: 0,
-            #[cfg(feature = "encode")]
-            planar: false,
-            raw_len: super::packed::packed_rowmix_len,
-            expanded_len: None,
-            inverse: super::packed::inverse_packed_rowmix_u8,
-        },
-        #[cfg(feature = "encode")]
-        forward: super::packed::forward_packed_rowmix_u8,
-    },
     Entry {
         spec: FilterSpec {
             id: FILTER_ROWMIX_SG,
@@ -996,7 +985,10 @@ impl FilterSpec {
 
 #[cfg(feature = "encode")]
 const fn is_screened_candidate(id: u8) -> bool {
-    matches!(id, FILTER_ROWMIX | FILTER_ROWMIX_SG | FILTER_PALETTE)
+    matches!(
+        id,
+        FILTER_ROWMIX_SG | FILTER_PALETTE | FILTER_BYTE_PLANES_SMART
+    )
 }
 
 /// Production filters excluded from default automatic search to preserve
@@ -1004,14 +996,15 @@ const fn is_screened_candidate(id: u8) -> bool {
 /// selectable by explicit/high-search callers).
 #[cfg(feature = "encode")]
 fn is_explicit_only_candidate(id: u8) -> bool {
-    (SG_SUB..=SG16_PLANES).contains(&id) || matches!(id, FILTER_RAW_PLANES | FILTER_OPAQUE_RGBA_RGB)
+    (SG_SUB..=MIX_PLANES).contains(&id) || matches!(id, FILTER_RAW_PLANES | FILTER_OPAQUE_RGBA_RGB)
 }
 
 /// Ordered filter ids evaluated on the 8-row LZ77 strip by `SampledFast`
 /// (`UltraFast` / `Light`). Every candidate here decodes faster than or equal
 /// to the natural `PGD` filter so Instant-tier decode speed is preserved or
-/// improved. Non-RGB8/RGBA8 formats return an empty slice and run their
-/// natural filter directly.
+/// improved. Non-RGB8/RGBA8 formats probe only the zero-alloc content-gated
+/// `FILTER_BYTE_PLANES_SMART` filter and run their natural filter directly
+/// whenever no byte plane has structural savings.
 #[cfg(feature = "encode")]
 pub(crate) const fn sampled_fast_candidates(
     channels: Channels,
@@ -1024,14 +1017,16 @@ pub(crate) const fn sampled_fast_candidates(
             FILTER_SPAN8_SKIP,
             FILTER_PALETTE,
             FILTER_PALETTE_ROWMIX,
+            FILTER_BYTE_PLANES_SMART,
         ],
         (Channels::Rgba, SampleType::U8) => &[
             FILTER_PGD8,
             FILTER_RAW,
             FILTER_SPAN8_SKIP,
             FILTER_PALETTE_ROWMIX,
+            FILTER_BYTE_PLANES_SMART,
         ],
-        _ => &[],
+        _ => &[FILTER_BYTE_PLANES_SMART],
     }
 }
 
@@ -1062,21 +1057,16 @@ pub(crate) fn encode_candidates(
 ) -> impl Iterator<Item = &'static FilterSpec> {
     let natural_narrow = has_natural_narrow_filter(channels, sample);
     let is_narrow = sample.bytes() <= 2;
-    FILTERS.iter().filter(move |spec| {
+    let is_natural = move |spec: &&FilterSpec| {
         if spec.inter_only
             || spec.id == FILTER_RAW
             || spec.id == FILTER_PALETTE_ROWMIX
             || spec.id == FILTER_SPAN8_SKIP
             || is_explicit_only_candidate(spec.id)
+            || is_screened_candidate(spec.id)
             || !spec.admits(channels, sample)
         {
             return false;
-        }
-        if is_screened_candidate(spec.id) {
-            // Avoid SubGreen on non-RGB spaces unless searching full candidates.
-            return allow_screened_candidates
-                && (spec.id != FILTER_ROWMIX_SG
-                    || matches!(channels, Channels::Rgb | Channels::Rgba));
         }
         if spec.id == FILTER_PLANAR_PLAIN {
             return !natural_narrow;
@@ -1088,7 +1078,17 @@ pub(crate) fn encode_candidates(
             return false;
         }
         spec.planar == planar
-    })
+    };
+    let is_screened = move |spec: &&FilterSpec| {
+        allow_screened_candidates
+            && is_screened_candidate(spec.id)
+            && spec.admits(channels, sample)
+            && (spec.id != FILTER_ROWMIX_SG || matches!(channels, Channels::Rgb | Channels::Rgba))
+    };
+    FILTERS
+        .iter()
+        .filter(is_natural)
+        .chain(FILTERS.iter().filter(is_screened))
 }
 
 pub(crate) fn lookup(id: u8) -> Option<&'static FilterSpec> {
@@ -1180,13 +1180,13 @@ mod tests {
         for (i, spec) in FILTERS.iter().enumerate() {
             assert_eq!(
                 spec.id as usize, i,
-                "extended filter ids are contiguous 0..=26"
+                "extended filter ids are contiguous 0..=24"
             );
         }
         #[cfg(not(feature = "extended"))]
         {
+            assert!(lookup(12).is_none());
             assert!(lookup(13).is_none());
-            assert!(lookup(14).is_none());
         }
         for (channels, sample) in admitted_formats() {
             let (packed, planar) = filter_pair(channels, sample);
@@ -1196,21 +1196,19 @@ mod tests {
             let is_1b = sb == 1;
             let is_2b = sb == 2;
             let is_wide = sb >= 4;
-            for id in 0..=26u8 {
+            for id in 0..=24u8 {
                 let want = match id {
-                    FILTER_RAW | FILTER_TEMP_SUB | MIX_PLANES => true,
-                    SG_SUB | SG_PLANES_MED | PACKED_MED | PACKED_SG_MED => ch == 3 && is_1b,
+                    FILTER_RAW | FILTER_TEMP_SUB | MIX_PLANES | FILTER_BYTE_PLANES_SMART => true,
+                    SG_SUB | SG_PLANES_MED | PACKED_SG_MED => ch == 3 && is_1b,
                     SG_PLANES => ch >= 3 && is_1b,
-                    SG16_PLANES => ch >= 3 && is_2b,
                     BYTE_PLANES => sb > 1,
                     FILTER_PGD8 | FILTER_PLANAR8 => ch != 2 && is_1b,
                     FILTER_PGD16 | FILTER_PLANAR16 => ch != 2 && is_2b,
                     FILTER_PALETTE => ch == 3 && is_1b,
-                    13 | 14 => cfg!(feature = "extended") && is_wide,
-                    FILTER_ROWMIX
-                    | FILTER_ROWMIX_SG
-                    | FILTER_PALETTE_ROWMIX
-                    | FILTER_TEMP_SUB_SG_PLANAR => matches!(ch, 3 | 4) && is_1b,
+                    12 | 13 => cfg!(feature = "extended") && is_wide,
+                    FILTER_ROWMIX_SG | FILTER_PALETTE_ROWMIX | FILTER_TEMP_SUB_SG_PLANAR => {
+                        matches!(ch, 3 | 4) && is_1b
+                    }
                     FILTER_PLANAR_PLAIN => is_1b || is_2b,
                     FILTER_RAW_PLANES => ch >= 2 && is_1b,
                     FILTER_OPAQUE_RGBA_RGB => {
@@ -1238,7 +1236,7 @@ mod tests {
             );
             assert_eq!(encode_candidates(channels, sample, false, false).count(), 1);
         }
-        assert!(lookup(27).is_none(), "filter id 27 must be unassigned");
+        assert!(lookup(25).is_none(), "filter id 25 must be unassigned");
         assert!(lookup(255).is_none());
     }
 
@@ -1406,10 +1404,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(
-            seen,
-            [0, 1, 3, 5, 6, 7, 8, 9, 11, 15, 16, 17, 18, 19, 21, 22]
-        );
+        assert_eq!(seen, [0, 1, 3, 5, 6, 7, 8, 10, 11, 14, 15, 16, 17, 19, 20]);
     }
 
     #[test]
@@ -1431,9 +1426,9 @@ mod tests {
             body
         };
         let b2 = make_body(FILTER_PGD16);
-        let b11 = make_body(MIX_PLANES);
-        let b12 = make_body(SG16_PLANES);
-        let b10 = make_body(BYTE_PLANES);
+        let b10 = make_body(MIX_PLANES);
+        let b11 = make_body(FILTER_BYTE_PLANES_SMART);
+        let b9 = make_body(BYTE_PLANES);
 
         let mut scratch = FilterScratch::default();
         let mut out = vec![0u8; stride * h];
@@ -1457,21 +1452,21 @@ mod tests {
         };
 
         // Start with word-family PGD16 (`prev16`), then switch to byte-family
-        // SG16_PLANES (`prev8`): `prev16` must be freed, never retained alongside `prev8`.
+        // MIX_PLANES (`prev8`): `prev16` must be freed, never retained alongside `prev8`.
         run(FILTER_PGD16, &b2, &mut scratch);
         assert!(scratch.prev16.capacity() > 0);
         assert_eq!(scratch.prev8.capacity(), 0);
 
-        run(SG16_PLANES, &b12, &mut scratch);
+        run(MIX_PLANES, &b10, &mut scratch);
         assert!(scratch.prev8.capacity() > 0);
         assert_eq!(scratch.prev16.capacity(), 0);
 
-        // Repeated byte-family calls (`12 -> 12 -> 11 -> 11`) must reuse `prev8`
+        // Repeated byte-family calls (`10 -> 11 -> 10`) must reuse `prev8`
         // with zero allocations.
         let stats = allocation_counter::measure(|| {
-            run(SG16_PLANES, &b12, &mut scratch);
-            run(MIX_PLANES, &b11, &mut scratch);
-            run(MIX_PLANES, &b11, &mut scratch);
+            run(MIX_PLANES, &b10, &mut scratch);
+            run(FILTER_BYTE_PLANES_SMART, &b11, &mut scratch);
+            run(MIX_PLANES, &b10, &mut scratch);
         });
         assert_eq!(
             stats.count_total, 0,
@@ -1479,7 +1474,7 @@ mod tests {
         );
 
         // ScratchKind::None (`BYTE_PLANES`) releases both scratch families.
-        run(BYTE_PLANES, &b10, &mut scratch);
+        run(BYTE_PLANES, &b9, &mut scratch);
         assert_eq!(scratch.prev8.capacity(), 0);
         assert_eq!(scratch.prev16.capacity(), 0);
     }

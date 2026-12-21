@@ -39,44 +39,41 @@ pub(crate) const FILTER_PGD8: u8 = 1;
 pub(crate) const FILTER_PGD16: u8 = 2;
 pub(crate) const FILTER_PLANAR8: u8 = 3;
 pub(crate) const FILTER_PLANAR16: u8 = 4;
-#[cfg(feature = "extended")]
-pub(crate) const FILTER_ORDERED_WIDE: u8 = 13;
-#[cfg(feature = "extended")]
-pub(crate) const FILTER_PLANAR_WIDE: u8 = 14;
-// Provisional shared-registry ports of the Zstd-group UI/docs survivors.
-// Sub-green variants use separate ids rather than a payload flags byte so each
-// id names one exact reversible byte transform.
-pub(crate) const FILTER_ROWMIX: u8 = 15;
-pub(crate) const FILTER_ROWMIX_SG: u8 = 16;
-pub(crate) const FILTER_PALETTE: u8 = 17;
-// Production format-polymorphic per-plane planar predictor for 8/16-bit
-// layouts without green subtraction (GrayAlpha, CMYK, Oklab, OklabAlpha,
-// Scalar, and signed I8/I16 coded as unsigned after sign flip).
-pub(crate) const FILTER_PLANAR_PLAIN: u8 = 18;
-pub(crate) const FILTER_RAW_PLANES: u8 = 19;
-pub(crate) const FILTER_OPAQUE_RGBA_RGB: u8 = 20;
-pub(crate) const FILTER_PALETTE_ROWMIX: u8 = 21;
-// Production sequential 8-pixel span / whole-row exact-repeat filter (RGB8 /
-// RGBA8) used by SampledFast instant presets for screen/document/UI content.
-pub(crate) const FILTER_SPAN8_SKIP: u8 = 22;
-// Production inter-frame temporal-delta filters (require `inter == true`;
-// rejected on intra frames).
-pub(crate) const FILTER_TEMP_SUB: u8 = 23;
-pub(crate) const FILTER_TEMP_SUB_SG_PLANAR: u8 = 24;
-pub(crate) const FILTER_TEMP_SPAN8_UP: u8 = 25;
-pub(crate) const FILTER_TEMP_SPAN8_DELTA: u8 = 26;
-
 pub(crate) const SG_SUB: u8 = 5;
 pub(crate) const SG_PLANES: u8 = 6;
 pub(crate) const SG_PLANES_MED: u8 = 7;
-pub(crate) const PACKED_MED: u8 = 8;
-pub(crate) const PACKED_SG_MED: u8 = 9;
-pub(crate) const BYTE_PLANES: u8 = 10;
-pub(crate) const MIX_PLANES: u8 = 11;
-pub(crate) const SG16_PLANES: u8 = 12;
+pub(crate) const PACKED_SG_MED: u8 = 8;
+pub(crate) const BYTE_PLANES: u8 = 9;
+pub(crate) const MIX_PLANES: u8 = 10;
+// Self-describing byte-plane filter (Raw/Constant/Copy/MaskPack/DictPack/SubN).
+pub(crate) const FILTER_BYTE_PLANES_SMART: u8 = 11;
+#[cfg(feature = "extended")]
+pub(crate) const FILTER_ORDERED_WIDE: u8 = 12;
+#[cfg(feature = "extended")]
+pub(crate) const FILTER_PLANAR_WIDE: u8 = 13;
+// Shared-registry UI/docs filters.
+pub(crate) const FILTER_ROWMIX_SG: u8 = 14;
+pub(crate) const FILTER_PALETTE: u8 = 15;
+// Production format-polymorphic per-plane planar predictor for 8/16-bit
+// layouts without green subtraction (GrayAlpha, CMYK, Oklab, OklabAlpha,
+// Scalar, and signed I8/I16 coded as unsigned after sign flip).
+pub(crate) const FILTER_PLANAR_PLAIN: u8 = 16;
+pub(crate) const FILTER_RAW_PLANES: u8 = 17;
+pub(crate) const FILTER_OPAQUE_RGBA_RGB: u8 = 18;
+pub(crate) const FILTER_PALETTE_ROWMIX: u8 = 19;
+// Production sequential 8-pixel span / whole-row exact-repeat filter (bpp <= 4)
+// used by SampledFast instant presets for screen/document/UI content.
+pub(crate) const FILTER_SPAN8_SKIP: u8 = 20;
+// Production inter-frame temporal-delta filters (require `inter == true`;
+// rejected on intra frames).
+pub(crate) const FILTER_TEMP_SUB: u8 = 21;
+pub(crate) const FILTER_TEMP_SUB_SG_PLANAR: u8 = 22;
+pub(crate) const FILTER_TEMP_SPAN8_UP: u8 = 23;
+pub(crate) const FILTER_TEMP_SPAN8_DELTA: u8 = 24;
 
 pub(crate) mod packed;
 pub(crate) mod registry;
+pub(crate) mod smart_planes;
 mod span8;
 #[cfg(feature = "extended")]
 mod wide;
@@ -2737,9 +2734,77 @@ fn forward_selected_filter(
         let sample_pixels = &pixels[y0 * stride + x0 * bpp..];
         let stop = PulseStop(pulse);
         let mut probe_comp = probe_comp;
+        let mut score_strip = |buf: &[u8]| -> Result<u64, Error> {
+            if let Some(comp) = probe_comp.as_deref_mut() {
+                let bound = comp.bound(buf.len());
+                if probe_buf.capacity() < bound {
+                    *probe_buf = Vec::new();
+                    probe_buf
+                        .try_reserve_exact(bound)
+                        .map_err(|_| Error::TooLarge)?;
+                }
+                probe_buf.resize(bound, 0);
+                Ok(comp
+                    .compress(buf, &mut probe_buf[..bound], &stop)
+                    .map_err(|e| match e {
+                        misa77::CompressionError::Stopped(_) => Error::Cancelled,
+                        misa77::CompressionError::AllocationFailed
+                        | misa77::CompressionError::InputTooLarge => Error::TooLarge,
+                        _ => Error::InvalidInput("V4 fast-LZ strip probe failed"),
+                    })? as u64)
+            } else {
+                Ok(estimated_filter_cost(buf))
+            }
+        };
+
+        // Fast path for non-RGB8/RGBA8 formats: only probe the natural filter
+        // on the strip if zero-alloc structural screening finds constant, copy,
+        // masked, or sparse byte planes.
+        if ids == [FILTER_BYTE_PLANES_SMART] {
+            trial.clear();
+            if smart_planes::try_forward_smart_planes(
+                sample_pixels,
+                stride,
+                sw,
+                sh,
+                channels,
+                sample,
+                trial,
+                pulse,
+            )? {
+                let smart_cost = score_strip(trial)?;
+                trial.clear();
+                first.forward(
+                    sample_pixels,
+                    stride,
+                    sw,
+                    sh,
+                    channels,
+                    sample,
+                    trial,
+                    pulse,
+                )?;
+                let natural_cost = score_strip(trial)?;
+                if smart_cost < natural_cost {
+                    filtered.clear();
+                    if smart_planes::try_forward_smart_planes(
+                        pixels, stride, width, rows, channels, sample, filtered, pulse,
+                    )? && filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES
+                    {
+                        return Ok(FILTER_BYTE_PLANES_SMART);
+                    }
+                }
+            }
+            filtered.clear();
+            first.forward(
+                pixels, stride, width, rows, channels, sample, filtered, pulse,
+            )?;
+            return Ok(first.id);
+        }
 
         let mut best_pal: Option<(&registry::FilterSpec, u64)> = None;
         let mut best_span8: Option<(&registry::FilterSpec, u64)> = None;
+        let mut best_smart: Option<(&registry::FilterSpec, u64)> = None;
         let mut best_uncond: (&registry::FilterSpec, u64) = (first, u64::MAX);
         let mut pal_failed = false;
 
@@ -2755,6 +2820,19 @@ fn forward_selected_filter(
             trial.clear();
             if id == FILTER_SPAN8_SKIP {
                 if !span8::try_forward_span8_skip_u8(
+                    sample_pixels,
+                    stride,
+                    sw,
+                    sh,
+                    channels,
+                    sample,
+                    trial,
+                    pulse,
+                )? {
+                    continue;
+                }
+            } else if id == FILTER_BYTE_PLANES_SMART {
+                if !smart_planes::try_forward_smart_planes(
                     sample_pixels,
                     stride,
                     sw,
@@ -2787,65 +2865,51 @@ fn forward_selected_filter(
                     Err(e) => return Err(e),
                 }
             }
-            let cost = if let Some(comp) = probe_comp.as_deref_mut() {
-                let bound = comp.bound(trial.len());
-                if probe_buf.capacity() < bound {
-                    *probe_buf = Vec::new();
-                    probe_buf
-                        .try_reserve_exact(bound)
-                        .map_err(|_| Error::TooLarge)?;
-                }
-                probe_buf.resize(bound, 0);
-                comp.compress(trial, &mut probe_buf[..bound], &stop)
-                    .map_err(|e| match e {
-                        misa77::CompressionError::Stopped(_) => Error::Cancelled,
-                        misa77::CompressionError::AllocationFailed
-                        | misa77::CompressionError::InputTooLarge => Error::TooLarge,
-                        _ => Error::InvalidInput("V4 fast-LZ strip probe failed"),
-                    })? as u64
-            } else {
-                estimated_filter_cost(trial)
-            };
+            let cost = score_strip(trial)?;
             if is_pal {
                 if best_pal.is_none_or(|(_, c)| cost < c) {
                     best_pal = Some((spec, cost));
                 }
             } else if id == FILTER_SPAN8_SKIP {
                 best_span8 = Some((spec, cost));
+            } else if id == FILTER_BYTE_PLANES_SMART {
+                best_smart = Some((spec, cost));
             } else if cost < best_uncond.1 {
                 best_uncond = (spec, cost);
             }
         }
 
-        // Try content-gated winners (Palette and Span8Skip) in ascending strip
-        // cost order when they beat every unconditional candidate. If a gated
-        // winner declines the full group (e.g. >256 colors or <12.5% repeat
-        // spans), fall through to the runner-up gated winner or `best_uncond`.
-        let mut gated = [None, None];
+        // Try content-gated winners (Palette, Span8Skip, BytePlanesSmart) in
+        // ascending strip cost order when they beat every unconditional
+        // candidate. If a gated winner declines the full group, fall through
+        // to the next gated winner or `best_uncond`.
+        let mut gated = [None, None, None];
         let mut gated_len = 0usize;
-        if let Some((spec, cost)) = best_pal
-            && cost < best_uncond.1
-        {
-            gated[gated_len] = Some((spec, cost));
-            gated_len += 1;
+        for cand in [best_pal, best_span8, best_smart].into_iter().flatten() {
+            if cand.1 < best_uncond.1 {
+                gated[gated_len] = Some(cand);
+                gated_len += 1;
+            }
         }
-        if let Some((spec, cost)) = best_span8
-            && cost < best_uncond.1
-        {
-            gated[gated_len] = Some((spec, cost));
-            gated_len += 1;
-        }
-        if gated_len == 2
-            && let (Some((_, c0)), Some((_, c1))) = (gated[0], gated[1])
-            && c1 < c0
-        {
-            gated.swap(0, 1);
+        for i in 1..gated_len {
+            let mut j = i;
+            while j > 0 && gated[j].unwrap().1 < gated[j - 1].unwrap().1 {
+                gated.swap(j, j - 1);
+                j -= 1;
+            }
         }
         for (spec, _) in gated[..gated_len].iter().flatten() {
             pulse.check().map_err(|_| Error::Cancelled)?;
             filtered.clear();
             if spec.id == FILTER_SPAN8_SKIP {
                 if span8::try_forward_span8_skip_u8(
+                    pixels, stride, width, rows, channels, sample, filtered, pulse,
+                )? && filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES
+                {
+                    return Ok(spec.id);
+                }
+            } else if spec.id == FILTER_BYTE_PLANES_SMART {
+                if smart_planes::try_forward_smart_planes(
                     pixels, stride, width, rows, channels, sample, filtered, pulse,
                 )? && filtered.len() <= MAX_FAST_LZ_GROUP_RAW_BYTES
                 {
@@ -2911,22 +2975,37 @@ fn forward_selected_filter(
         for spec in [first, second].into_iter().chain(candidates) {
             pulse.check().map_err(|_| Error::Cancelled)?;
             trial.clear();
-            match spec.forward(
-                sample_pixels,
-                stride,
-                sw,
-                sh,
-                channels,
-                sample,
-                trial,
-                pulse,
-            ) {
-                Ok(()) => {}
-                Err(Error::InvalidInput(_)) => continue,
-                Err(e) => return Err(e),
+            if spec.id == FILTER_BYTE_PLANES_SMART {
+                if !smart_planes::try_forward_smart_planes(
+                    sample_pixels,
+                    stride,
+                    sw,
+                    sh,
+                    channels,
+                    sample,
+                    trial,
+                    pulse,
+                )? {
+                    continue;
+                }
+            } else {
+                match spec.forward(
+                    sample_pixels,
+                    stride,
+                    sw,
+                    sh,
+                    channels,
+                    sample,
+                    trial,
+                    pulse,
+                ) {
+                    Ok(()) => {}
+                    Err(Error::InvalidInput(_)) => continue,
+                    Err(e) => return Err(e),
+                }
             }
             let mut cost = estimated_filter_cost(trial);
-            if matches!(spec.id, FILTER_ROWMIX | FILTER_ROWMIX_SG) {
+            if spec.id == FILTER_ROWMIX_SG {
                 // Light layout penalty on sampled packed row-mix (entropy tiers).
                 cost += cost / 64;
             }
@@ -2971,10 +3050,18 @@ fn forward_selected_filter(
     for spec in [first, second].into_iter().chain(candidates) {
         pulse.check().map_err(|_| Error::Cancelled)?;
         trial.clear();
-        match spec.forward(pixels, stride, width, rows, channels, sample, trial, pulse) {
-            Ok(()) => {}
-            Err(Error::InvalidInput(_)) => continue,
-            Err(e) => return Err(e),
+        if spec.id == FILTER_BYTE_PLANES_SMART {
+            if !smart_planes::try_forward_smart_planes(
+                pixels, stride, width, rows, channels, sample, trial, pulse,
+            )? {
+                continue;
+            }
+        } else {
+            match spec.forward(pixels, stride, width, rows, channels, sample, trial, pulse) {
+                Ok(()) => {}
+                Err(Error::InvalidInput(_)) => continue,
+                Err(e) => return Err(e),
+            }
         }
         // The bounded decode side admits at most `MAX_FAST_LZ_GROUP_RAW_BYTES`
         // across every codec before parsing variable-length filters.
@@ -2982,7 +3069,7 @@ fn forward_selected_filter(
             continue;
         }
         let mut cost = estimated_filter_cost(trial);
-        if matches!(spec.id, FILTER_ROWMIX | FILTER_ROWMIX_SG) {
+        if spec.id == FILTER_ROWMIX_SG {
             // Zero-order entropy is layout-blind: it does not charge packed
             // row-mix for giving up the frozen filters' long planar match
             // distances. Keep row-mix conservative; large predictor wins still
@@ -3105,18 +3192,26 @@ fn encode_group_exact(
     for spec in candidates {
         pulse.check().map_err(|_| Error::Cancelled)?;
         filtered.clear();
-        match spec.forward(
-            pixels, stride, width, rows, channels, sample, filtered, pulse,
-        ) {
-            Ok(()) => {}
-            Err(Error::InvalidInput(_)) => continue,
-            Err(e) => return Err(e),
+        if !exhaustive && spec.id == FILTER_BYTE_PLANES_SMART {
+            if !smart_planes::try_forward_smart_planes(
+                pixels, stride, width, rows, channels, sample, filtered, pulse,
+            )? {
+                continue;
+            }
+        } else {
+            match spec.forward(
+                pixels, stride, width, rows, channels, sample, filtered, pulse,
+            ) {
+                Ok(()) => {}
+                Err(Error::InvalidInput(_)) => continue,
+                Err(e) => return Err(e),
+            }
         }
         if filtered.len() > MAX_FAST_LZ_GROUP_RAW_BYTES {
             continue;
         }
         if !exhaustive
-            && spec.id != FILTER_PALETTE
+            && !matches!(spec.id, FILTER_PALETTE | FILTER_BYTE_PLANES_SMART)
             && estimated_filter_cost(filtered) > natural_cost
         {
             continue;
@@ -4043,7 +4138,10 @@ mod tests {
         )
         .unwrap();
         assert!(
-            matches!(id, FILTER_ROWMIX | FILTER_ROWMIX_SG | FILTER_PALETTE),
+            matches!(
+                id,
+                FILTER_ROWMIX_SG | FILTER_PALETTE | FILTER_BYTE_PLANES_SMART
+            ),
             "indexed witness selected legacy id {id}"
         );
         // Single-pass instant presets keep the natural legacy filter without searching Zstd candidates.
@@ -5031,7 +5129,7 @@ mod tests {
             with_all.len(),
             natural_only.len()
         );
-        for excluded in [FILTER_ROWMIX, FILTER_ROWMIX_SG, FILTER_PALETTE] {
+        for excluded in [FILTER_ROWMIX_SG, FILTER_PALETTE, FILTER_BYTE_PLANES_SMART] {
             let without = encode_group_exact(
                 &px,
                 w * 3,
