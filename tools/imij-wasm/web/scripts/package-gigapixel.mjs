@@ -66,6 +66,10 @@ const siteSource=(name,path)=>name==='imi/spec.html'?specPage:readFileSync(path,
 const sitePages=['index.html','why.html','encode.html','benchmarks.html','qybr.html','qybr-data.json','spec.html','validation.html','style.css','site-origin.js','404.html'];
 const siteText=text=>text.replaceAll('__PAGE_ORIGIN__',pageOrigin).replaceAll('__DATA_ORIGIN__',dataOrigin?dataOrigin.origin:'');
 const assets=[];
+for(const name of ['model.js','chart.js','worker.js'])assets.push([`lab/${name}`,resolve(web,'lab',name)]);
+for(const variant of ['compare','compare-avif']){
+ for(const name of ['imij.js','imij_bg.wasm'])assets.push([`dist/pkg-${variant}/${name}`,resolve(pkg,`../pkg-${variant}`,name)]);
+}
 const archiveBrowser=existsSync(resolve(web,'archive/index.html'));
 if(archiveBrowser)for(const name of ['index.html','archive.css','browser.js','catalog.js','client.js','archive-worker.js'])assets.push([`archive/${name}`,resolve(web,'archive',name)]);
 if(archiveBrowser)for(const name of ['imij.js','imij_bg.wasm'])assets.push([`dist/pkg-archive/${name}`,resolve(pkg,'../pkg-archive',name)]);
@@ -94,6 +98,8 @@ const generalThreads=includeThreadPkg(resolve(pkg,'..','pkg-threads'),'dist/pkg-
 // Hard size-explosion bounds: fail staging before deploy if any WASM binary or asset explodes.
 const MiB=1024*1024;
 const WASM_SIZE_BOUNDS={
+ 'dist/pkg-compare/imij_bg.wasm':9.25*MiB,
+ 'dist/pkg-compare-avif/imij_bg.wasm':8.25*MiB,
  'dist/explorer/pkg-simd/imij_bg.wasm':2.2*MiB,
  'dist/explorer/pkg-relaxed/imij_bg.wasm':2.2*MiB,
  'dist/explorer/pkg-threads/imij_bg.wasm':2.6*MiB,
@@ -201,8 +207,10 @@ const gallery={datasets:data.datasets.map(({id,title,width,height,credit,sourceU
 for(const name of [`${prefix}/image/gallery.json`,'image/gallery.json']){writeFileSync(resolve(output,name),JSON.stringify(gallery));files.push(name);}
 // Immutable bundles can be cached; entry HTML is revalidated on navigation.
 const isolation=(threaded||generalThreads)?'  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: credentialless\n':'';
+const labIsolation=['/imi/encode.html','/imi/encode'].map(path=>
+ `${path}\n  Cache-Control: no-cache\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: credentialless\n`).join('');
 const benchIsolation=generalThreads?`/imi/benchmarks.html\n  Cache-Control: no-cache\n${isolation}/imi/benchmarks\n  Cache-Control: no-cache\n${isolation}`:'';
-writeFileSync(resolve(output,'_headers'),`/bundles/*\n  Cache-Control: public, max-age=31536000, immutable\n${isolation}/gigapixel/*\n  Cache-Control: no-cache\n${isolation}${benchIsolation}/archive/*\n  Cache-Control: no-cache\n`);
+writeFileSync(resolve(output,'_headers'),`/bundles/*\n  Cache-Control: public, max-age=31536000, immutable\n${isolation}/gigapixel/*\n  Cache-Control: no-cache\n${isolation}${benchIsolation}${labIsolation}/archive/*\n  Cache-Control: no-cache\n`);
 writeFileSync(resolve(output,'_redirects'),'/ /gigapixel/ 302\n');
 writeFileSync(resolve(output,'SHA256SUMS'),files.map(name=>`${createHash('sha256').update(readFileSync(resolve(output,name))).digest('hex')}  ${name}\n`).join(''));
 console.log(`Packaged ${files.length} assets in ${prefix}; retain earlier bundles and legacy root modules on deployment`);
