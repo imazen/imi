@@ -195,8 +195,7 @@ infinities, subnormals) at every width.
 ±3 with noise 0.05, 523,034 negative samples, BitRound to nearest), every
 encode decoded bit-exact. Sizes are deterministic; decode speed is Zen 4 test system
 (Zen 4), 1 thread, median of 7, under the host lock; the same file measured
-twice in this run differs by up to 5%
-(`benchmarks/near_lossless_2026-10-07/bitround_floatshift_r7900x.txt`).
+twice in this run differs by up to 5% (archived Zen 4 BitRound probe log).
 
 | BitRound field | without the map | with FloatShift | smaller | decode Mpx/s without / with |
 |---|---|---|---|---|

@@ -110,7 +110,7 @@ npx playwright install firefox         # if a browser is missing locally
   existing `tools/imij-wasm` WASI encode CLI in the browser; there is no other
   browser-executable encoder), writing `benchmarks/wasm_encode_<date>.tsv`.
   Both run only with `IMIJ_WASM_BENCH=1` (`just web-bench`, which additionally
-  requires host `r7900x`/`mac` and holds `local-scratch/imij-host.lock`) — never on a
+  requires `IMIJ_WASM_BENCH_OK=1` and holds `$HOME/tmp/imij-host.lock`) — never on a
   shared build host; the encode test needs the FDCT study artifacts
   (`encode-prod.wasm`, `encode-exp.wasm`, `encode-1mp.rgb8`) in
   `$IMIJ_BENCH_FIXTURES` and fails, not skips, when they are missing.
@@ -125,7 +125,7 @@ Parity + pool on the frozen 2026-10-11 fixture generation
 (`docs/DECODE_PARITY.md`): `npx playwright test tests/parity.spec.ts
 tests/pool.spec.ts` — 114/114 tests, every fixture of all three sets
 decoded byte-for-byte to native in Chromium, Firefox and WebKit headless
-on all four packages, ~4 min on r5900xt.
+on all four packages, ~4 min on a Zen 3 workstation.
 
 ### 2026-10-10
 
@@ -133,14 +133,14 @@ Parity (with the relaxed packages): `npx playwright test tests/parity.spec.ts`
 — 93/93 tests, every fixture of both frozen sets (4,893 + 582) decoded through
 the pool and compared byte-for-byte to native, in Chromium 153, Firefox 155
 and WebKit 26 headless, on all four packages plus the auto-selection policy;
-~6 min for all three browsers on r5900xt. Zero differing bytes. The relaxed
+~6 min for all three browsers on a Zen 3 workstation. Zero differing bytes. The relaxed
 study is [docs/WASM_RELAXED_SIMD_2026-10-10.md](../../../docs/WASM_RELAXED_SIMD_2026-10-10.md).
 
 Decode time, median of 3 (1 warmup), Chromium 153 headless, mac (M4 Pro,
 12 hwc), strict and relaxed packages in one session (`just web-bench`; rows in
 `benchmarks/wasm_decode_2026-10-10.tsv`). On this ARM host the relaxed package
 is neutral (NEON already lowers the strict ops to one instruction); the x86
-engine table could not be measured this session — the r7900x timing lock was
+engine table could not be measured this session — the Zen 4 timing lock was
 held by another study for hours — and the setup plus the ready command are in
 the study doc:
 
@@ -172,7 +172,7 @@ above) against the same tree without it, same session, same host:
 Neutral: the kernel's cells move no more than the untouched control cells, in
 the browser as on wasmtime (wasment's mac report).
 
-Package sizes (r5900xt, 2026-10-10, this build): `pkg-simd` 814,475 bytes
+Package sizes (Zen 3, 2026-10-10, this build): `pkg-simd` 814,475 bytes
 after `wasm-opt -O3` (197,904 brotli), `pkg-relaxed` 820,466 (198,084),
 `pkg-threads` 931,544 (229,518), `pkg-relaxed-threads` 937,684 (230,591).
 The relaxed packages cost +0.7% raw and +0.1-0.5% brotli over their strict

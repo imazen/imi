@@ -333,7 +333,7 @@ uploads one complete staged site: `just deploy-site`, `deploy-spec` and `deploy-
 
 - Value-table decode speed (2026-10-15, updated 2026-10-16): files with
   value tables (SPEC 2.1 map 9) decode slower than the same images with
-  regular maps on f16 output on x86. r7900x, worst of three, 8 files each,
+  regular maps on f16 output on x86. Zen 4 test system, worst of three, 8 files each,
   1 / 2 / 4 / 8 threads, AVX-512 (tables in registers, gathers past a hot
   prefix): SI-HDR 0.838 / 0.896 / 0.895 / 0.922, UPIQ
   0.876 / 0.885 / 0.860 / 0.853; AVX2 (scalar block lookup): SI-HDR

@@ -51,7 +51,7 @@ groups, single-segment Zstd frame, `WindowLog(21)`):
 
 ## Method and host
 
-- **Host:** `r5900xt` (16 physical cores / 32 threads, AVX2/x86-64-v3, 60 GiB
+- **Host:** Zen 3 x86-64 workstation (16 physical cores / 32 threads, AVX2/x86-64-v3, 60 GiB
   RAM). All timings pinned to physical cores `0-15` (`taskset -c 0-15`), 24
   interleaved `zenbench` rounds per decode group with duplicate `imi-aa`
   control and `GateConfig::disabled()` (exploratory medians); 3 interleaved
@@ -173,7 +173,7 @@ target/release/examples/lossless_lz_study measure INPUT_DIR FILES_DIR 1 out.json
   zf-raw-l15 zf-pal-pack-l15 zf-pal-xor-l15 zf-up-l15 zf-sg-up-l15 zf-sg-sub-l15 zf-all3-nosub-l15 zf-all3-l15
 ```
 
-Raw per-image sizes, JSON timings, and prepared V4 files are retained on
-`r5900xt` in `~/tmp/imi-zstd-filters-20261201/`.
+Raw per-image sizes, JSON timings, and prepared V4 files were retained in
+the local scratch directory `~/tmp/imi-zstd-filters-20261201/`.
 [Prior nonphotographic TRAIN Zstd study](imazen26_train_zstd_2026-12-01.md) ·
 [Prior native LZ and Zstd study](lossless_zstd_groups_2026-12-01.md)

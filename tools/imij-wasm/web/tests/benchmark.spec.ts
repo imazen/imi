@@ -5,9 +5,9 @@
 // commit/host/command.
 //
 // This file is excluded unless IMIJ_WASM_BENCH=1, and it refuses to run unless
-// IMIJ_WASM_BENCH_OK=1 — timing happens on r7900x / mac under the shared host
-// lock (`flock --close $HOME/tmp/imij-host.lock`, see the `web-bench` recipe),
-// never on r5900xt. The stream bytes are identical across engines, so this is
+// IMIJ_WASM_BENCH_OK=1 — timing happens on a dedicated timing host under the
+// shared host lock (`flock --close $HOME/tmp/imij-host.lock`, see `web-bench`),
+// never on a shared build host. The stream bytes are identical across engines, so this is
 // chromium-only (config testIgnore).
 import { test, expect } from '@playwright/test';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -105,7 +105,7 @@ test('decode timing: 1 MP and 4 MP, lossy and lossless, 1 and N threads', async 
 // and a lab arm whose factored FDCT uses plain mul+add), runs in the browser
 // through @bjorn3/browser_wasi_shim; a 1 MP RGB8 image is encoded at q30/60/90
 // and the CLI's own in-process `encode_ms` is recorded. Artifacts come from
-// the FDCT study (built on r5900xt, shipped to $IMIJ_BENCH_FIXTURES):
+// the FDCT study (built on Linux x86-64, shipped to $IMIJ_BENCH_FIXTURES):
 // encode-prod.wasm, encode-exp.wasm, encode-1mp.rgb8.
 test('wasm encode timing: FDCT portable-FMA contract vs plain mul+add', async ({ page, browserName, browser }, testInfo) => {
   if (process.env.IMIJ_WASM_BENCH_OK !== '1') {

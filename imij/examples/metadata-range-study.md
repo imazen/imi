@@ -120,12 +120,12 @@ that directory and an installed Playwright module path. The script emits JSONL
 with the browser version, per-trial time and exact requests. The sparse tests
 run with `cargo test --release -p imij --lib planes::forward_tests -- --nocapture`.
 
-Retained run on r5900xt: `~/tmp/imi-v4-default-admission/`.
+Retained run on the Zen 3 test system: `~/tmp/imi-v4-default-admission/`.
 `browser-controls.jsonl` contains 336 cold/repeat observations.
 The browser wrapper reported 0.17 GiB peak RSS.
 
 Selective reader and live controls: `~/tmp/imi-v4-selective-browse/` on
-r5900xt. `CHECKED.json` records equal returned data and `IDENTITIES.json`
+the Zen 3 test system. `CHECKED.json` records equal returned data and `IDENTITIES.json`
 identifies the tested native binary and retained R2 client by XXH3-128.
 `browser/CONFIG.json` and `browser/results.json` preserve the deployed
 module and Chromium observations. `validated.log` records 517 passing
