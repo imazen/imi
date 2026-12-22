@@ -14,7 +14,7 @@ As a modern alternative to TIFF, IMI v1 supports lossless integer and floating-p
 
 - [`imij`](imij/README.md) — Pure safe-Rust (`no_std + alloc` capable) IMI v1 image codec with x86-64 AVX-512/AVX2, ARM64 NEON, and WASM128 SIMD.
 - [`imij-set`](imij-set/README.md) — Append-only indexed archives (`.imijset`) with paged B-tree indexes, governed splits, and range-seekable image pyramids.
-- [`imij-table`](imij-table/README.md) — Typed columnar tables (`.imitab`) stored over `imij-set`, with optional Apache Arrow conversion.
+- [`imij-table`](imij-table/README.md) — Typed columnar tables (`.imitab`) stored over `imij-set`.
 
 ## Key capabilities
 

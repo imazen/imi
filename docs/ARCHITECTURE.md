@@ -8,7 +8,7 @@ Pure safe-Rust (`#![forbid(unsafe_code)]`) workspace organized into three librar
 |---|---|---|
 | `imij` | Core IMI v1 image codec (`no_std + alloc` decode capable) | `parse/` (header, chunks, varints, records), `container.rs`, `read.rs`, `region.rs`, `frames.rs`, `planes/` (native multi-plane views & paged directories), `v4/` (tiled/grouped layout, Zstd/MinLZ/misa77 byte filters, smart byte-planes, inter-frame deltas, scoped integrity), `lossy/` (`qparams.rs`, `color.rs`, `qybr.rs`, `xyb_power.rs`, `dct.rs`, `coef.rs`, `huf.rs`, `trellis/`, `encode/`, `bounded/`), `codec/` (`zencodec` + `zenpixels` adapters) |
 | `imij-set` | Append-only indexed archives (`.imijset`) | `wire.rs` (`IMIJSET\x02`), `writer.rs`, `reader.rs`, `pyramid.rs` (`IMIJPAT\x01`), `sequence.rs` (`IMIJSEQ\x05`), `governed.rs` |
-| `imij-table` | Typed columnar tables (`.imitab`) over `imij-set` | `schema.rs`, `writer.rs`, `reader.rs`, optional `arrow` conversion |
+| `imij-table` | Typed columnar tables (`.imitab`) over `imij-set` | `schema.rs`, `writer.rs`, `reader.rs` |
 
 Supporting standalone crates under `tools/`: `imij-wasm` (WASI + browser WASM128/relaxed-SIMD/threads builds), `imij-dataset` (Rust/Python dataset reader), `imij-gigapixel` (pyramid producer), `imij-migrate` (archive/image utilities), and `codestream-atlas` (interactive bitstream inspector).
 

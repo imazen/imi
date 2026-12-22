@@ -7,11 +7,6 @@ pub use imij_table::Pulse
 pub use imij_table::SecurityProfile
 pub use imij_table::Stop
 pub use imij_table::Unstoppable
-pub mod imij_table::arrow_bridge
-pub fn imij_table::arrow_bridge::column_batch_to_record_batch(&imij_table::ColumnBatch) -> imij_table::TableResult<arrow_array::record_batch::RecordBatch>
-pub fn imij_table::arrow_bridge::record_batch_to_column_batch(&arrow_array::record_batch::RecordBatch) -> imij_table::TableResult<imij_table::ColumnBatch>
-pub fn imij_table::arrow_bridge::schema_from_arrow(&arrow_schema::schema::Schema) -> imij_table::TableResult<imij_table::TableSchema>
-pub fn imij_table::arrow_bridge::schema_to_arrow(&imij_table::TableSchema) -> imij_table::TableResult<arrow_schema::schema::Schema>
 pub mod imij_table::manifest
 #[non_exhaustive] #[repr(u8)] pub enum imij_table::manifest::ChunkEncoding
 pub imij_table::manifest::ChunkEncoding::AllNull = 0

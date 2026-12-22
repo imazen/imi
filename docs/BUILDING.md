@@ -30,7 +30,7 @@ dependencies are available before registry publication.
 | Native decoder with `no_std + alloc` | `cargo +1.89 check --locked -p imij --no-default-features` |
 | Browser-target decoder with `no_std + alloc` | `cargo +1.89 check --locked -p imij --target wasm32-unknown-unknown --no-default-features` |
 | Archive `cli` with `std` | `cargo +1.89 check --locked -p imij-set --features cli` |
-| Table with optional Arrow conversion and `std` | `cargo +1.89 check --locked -p imij-table --features arrow` |
+| Table with `std` | `cargo +1.89 check --locked -p imij-table` |
 
 Install the WebAssembly target with
 `rustup target add --toolchain 1.89 wasm32-unknown-unknown`.
@@ -49,7 +49,7 @@ cargo test --locked --workspace --all-features --all-targets
 cargo test --locked -p imij --doc
 cargo test --locked -p imij --features encode,__fuzz --test lz_corruption_hooks
 cargo test --locked -p imij-set --all-features
-cargo test --locked -p imij-table --all-features --features arrow
+cargo test --locked -p imij-table --all-features
 cargo +1.89 check --locked --workspace --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --all-features --no-deps
 cargo fmt --check

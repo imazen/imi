@@ -154,8 +154,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test archive with all features
         run: cargo test --locked --release -p imij-set --all-features
-      - name: Test table with all features and Arrow
-        run: cargo test --locked --release -p imij-table --all-features --features arrow
+      - name: Test table with all features
+        run: cargo test --locked --release -p imij-table --all-features
       - name: Build strict rustdoc for every crate
         env:
           RUSTDOCFLAGS: "-D warnings"

@@ -2,15 +2,12 @@
 //! flat typed columnar tables stored directly as standalone V4 `.imi` column
 //! chunks inside `imij-set` v2 archives.
 //!
-//! Zero Arrow/Parquet dependencies in default features; optional `--features arrow`
-//! provides `RecordBatch` ↔ [`ColumnBatch`] interop.
+//! Zero Arrow/Parquet dependencies.
 #![forbid(unsafe_code)]
 #![doc = include_str!("../README.md")]
 
 whereat::define_at_crate_info!();
 
-#[cfg(feature = "arrow")]
-pub mod arrow_bridge;
 mod batch;
 mod codec;
 mod error;

@@ -167,7 +167,7 @@ Zero (`0`) is **never** a default numeric null sentinel. Every nullable column d
 ## 6. Standardized Rust API (`imij-table`) & `imitab` CLI
 
 - **Crate:** `imij-table` (`#![forbid(unsafe_code)]`, Edition 2024, MSRV 1.89), `whereat` (`At<TableError>`), `how-far` (`&dyn Stop` / `&dyn Pulse`, `<= 20 ms` checkpoints), private fields + builders/setters + `#[non_exhaustive]`.
-- **Zero Arrow/Parquet default dependency**; optional `--features arrow` adds `RecordBatch` ↔ `ColumnBatch` interop.
+- **Zero Arrow/Parquet dependencies.**
 - **CLI (`imitab`):** `inspect`, `head`, `convert` (CSV/TSV/JSONL → `.imitab`), `export` (`.imitab` → CSV/JSONL).
 
 ---
