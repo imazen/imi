@@ -172,8 +172,8 @@ Chromium-only by design — so Firefox was not timed and WebKit never is).
 Packages were built from the pre-rebase commit `a6d6bbe4`, whose `imij` and web
 crate contents equal the rebased stack's; the rebase only restructured
 `pool.js` and added the path remapping, neither of which is in the measured
-wasm. Median [min-max] of 3 (1 warmup), ms; rows
-`benchmarks/wasm_decode_relaxed_r7900x_2026-10-10.tsv` (+ `.meta`).
+wasm. Median [min-max] of 3 (1 warmup), ms; rows from the archived Zen 4
+relaxed-SIMD decode table (2026-10-10).
 
 | stream | simd 1t | relaxed 1t | ratio | threads 1t | relaxed-threads 1t | ratio |
 |---|---|---|---|---|---|---|

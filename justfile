@@ -453,11 +453,11 @@ web-test:
     cd tools/imij-wasm/web
     npx playwright test tests/parity.spec.ts tests/pool.spec.ts
 
-# Decode timing: 1/4 MP, lossy/lossless, 1 and N threads. r7900x / mac only, under the host lock.
+# Decode timing: 1/4 MP, lossy/lossless, 1 and N threads. Dedicated timing host only, under the host lock.
 web-bench: web-build web-bench-fixtures
     #!/usr/bin/env bash
     set -euo pipefail
-    case "$(hostname)" in r7900x|mac) ;; *) echo "browser timing runs on r7900x or mac only" >&2; exit 2;; esac
+    test "${IMIJ_WASM_BENCH_OK:-0}" = 1 || { echo "set IMIJ_WASM_BENCH_OK=1 on a dedicated timing host" >&2; exit 2; }
     export IMIJ_WASM_BENCH=1 IMIJ_WASM_BENCH_OK=1
     cd tools/imij-wasm/web
     exec flock --close "$HOME/tmp/imij-host.lock" npx playwright test tests/benchmark.spec.ts
@@ -2659,8 +2659,8 @@ exact-unit-history root:
     for candidate in unit1.tsv unit1-imij_exact_lanes4.tsv unit1-imij_exact_lanes2.tsv unit1-imij_exact_lanes1.tsv opt2.tsv; do
         python3 benchmarks/exact_blocks_per_unit_2026-10-11/compare.py "{{root}}/data/base.tsv" "{{root}}/data/$candidate"
     done
-    for table in ab_unit1.r7900x.tsv ab_unit1.mac.tsv ab_unit1_l2.r7900x.tsv ab_unit1_l2.mac.tsv ab_unit1_l1.r7900x.tsv ab_unit1_l1.mac.tsv ab_opt2.r7900x.tsv ab_opt2.mac.tsv; do
-        python3 benchmarks/exact_blocks_per_unit_2026-10-11/timing.py "{{root}}/timing/$table" "$table"
+    for path in "{{root}}/timing"/ab_*.tsv; do
+        python3 benchmarks/exact_blocks_per_unit_2026-10-11/timing.py "$path" "$(basename "$path")"
     done
 
 # Explicit fixture/stage selection; every missing input is an error.
