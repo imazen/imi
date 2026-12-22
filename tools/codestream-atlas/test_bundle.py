@@ -81,7 +81,7 @@ class BundleTests(unittest.TestCase):
         output = self.base / "missing.js"
         result = self.run_bundle(spec, output)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("SPEC_V4.md", result.stderr)
+        self.assertIn("SPEC_V1.md", result.stderr)
         self.assertFalse(output.exists())
 
     def test_viewer_scripts_parse(self):

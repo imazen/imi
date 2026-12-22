@@ -53,7 +53,7 @@ fn dispatch(command: &[&str]) -> Result<(), Box<dyn StdError>> {
             let pixels = fs::read(input)?;
             let file = ImiEncoderConfig::lossless()
                 .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())?;
-            assert_eq!(imij::header(&file)?.version, 4);
+            assert_eq!(imij::header(&file)?.version, 1);
             fs::write(output, file)?;
             println!("ok");
         }

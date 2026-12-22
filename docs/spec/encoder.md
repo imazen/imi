@@ -65,8 +65,8 @@ never writes map 8.
 Value tables (map 9): for a file's own payload, the encoder considers every
 exact coded channel (not Const, no near-lossless bound) of words wider than
 8 bits whose distinct values leave gaps in its regular map's coded range, up
-to 2^14 entries (8-bit words keep their maps: palette stripes cover them,
-docs/VALUE_TABLES.md). It estimates each choice with the
+to 2^14 entries (8-bit words keep their maps: palette stripes cover them;
+see [Value tables](lossless.md#21-channel-maps)). It estimates each choice with the
 predictor search and token-entropy estimate on up to 16 windows of up to
 256x16 pixels scaled to the image, plus each table's exact bytes: all
 candidate tables, then one greedy pass toggling each channel. It keeps the

@@ -209,19 +209,19 @@ footer code{font:12px var(--mono)}
 </div>
 
 <details class="panel" id="encpanel">
-  <summary class="acc-head"><span>Optional: encode an IMI V4 file</span><span class="acc-sub">in your browser (V4 WASI engine in a worker)</span></summary>
+  <summary class="acc-head"><span>Optional: encode an IMI v1 file</span><span class="acc-sub">in your browser (IMI v1 WASI engine in a worker)</span></summary>
   <div class="controls" style="padding:8px 10px 0;gap:6px" role="group" aria-label="Encode presets">
-    <span class="stat">V4 Presets:</span>
+    <span class="stat">IMI v1 Presets:</span>
     <button type="button" data-preset="lossless-compact">Lossless Compact (rANS+Zstd)</button>
     <button type="button" data-preset="lossless-nctx">North-Context rANS</button>
     <button type="button" data-preset="fastlz-misa">Fast-LZ misa77 (Compact)</button>
     <button type="button" data-preset="fastlz-minlz">Fast-LZ MinLZ (Compact)</button>
     <button type="button" data-preset="fastlz-light">Fastest (misa77 Light)</button>
+    <button type="button" data-preset="fastlz-smart16">16-bit Smart Byte Planes</button>
     <button type="button" data-preset="lossy-xyb">Lossy XYB rANS (Q75)</button>
-    <button type="button" data-preset="lossy-adaptive">Adaptive 16×16/4×4 + ½ Chroma</button>
-    <button type="button" data-preset="lossy-fastest">Lossy Fastest (YCoCg SplitHuf)</button>
-    <button type="button" data-preset="quick-packets">Quick Packets</button>
-    <button type="button" data-preset="quick-bits">16-bit Bit-Smart Planes</button>
+    <button type="button" data-preset="lossy-qybr">Lossy QYbr rANS (Q75)</button>
+    <button type="button" data-preset="lossy-adaptive">Adaptive 16×16/4×4 Partitions</button>
+    <button type="button" data-preset="lossy-fastest">Lossy Fastest (QYbr SplitHuf)</button>
   </div>
   <form id="encform" class="encgrid">
     <fieldset><legend>Source</legend>
@@ -235,10 +235,9 @@ footer code{font:12px var(--mono)}
     <fieldset><legend>Mode</legend>
       <label><input type="radio" name="e-mode" value="lossy" checked> lossy</label>
       <label><input type="radio" name="e-mode" value="lossless"> lossless</label>
-      <label><input type="radio" name="e-mode" value="quick"> quick</label>
       <label>effort <input type="number" id="e-effort" min="0" max="10" step="0.5" value="7.5"></label>
       <label>column groups <input id="e-groups" value="auto" size="5"></label>
-      <label>group IDs <select id="e-ordinals" disabled><option value="on">always (V4)</option></select></label>
+      <label>group IDs <select id="e-ordinals" disabled><option value="on">always (v1)</option></select></label>
     </fieldset>
     <fieldset id="e-lossy"><legend>Lossy</legend>
       <label>quality <input type="number" id="e-q" min="1" max="116" step="1" value="50"></label>
@@ -247,16 +246,10 @@ footer code{font:12px var(--mono)}
       <label>decode speed <select id="e-speed"><option value="">(use entropy)</option><option>compact</option><option>balanced</option><option>fast</option><option>fastest</option></select></label>
       <label>compact streams <select id="e-compact"><option>on</option><option>off</option></select></label>
       <label>stripe block rows <input type="number" id="e-sbr" min="1" max="64" value="1"></label>
-      <label>AQ gamma <input type="number" id="e-aq" min="0" max="2" step="0.1" value="0"></label>
+      <label>small 4×4 transforms <select id="e-small"><option>off</option><option>on</option></select></label>
       <label>adaptive partitions <select id="e-part"><option>off</option><option>on</option></select></label>
-      <label>plane 1 <select id="e-l1"><option value="">dct8,full</option><option>dct4,full</option><option>dct2,full</option><option>adaptive4,full</option></select></label>
-      <label>plane 2 <select id="e-l2"><option value="">dct8,full</option><option>dct8,both</option><option>dct4,full</option><option>adaptive4,full</option><option>adaptive4,both</option><option>dct8,h</option><option>dct8,v</option></select></label>
-      <label>plane 3 <select id="e-l3"><option value="">dct8,full</option><option>dct8,both</option><option>dct4,full</option><option>adaptive4,full</option><option>adaptive4,both</option><option>dct8,h</option><option>dct8,v</option></select></label>
     </fieldset>
-    <fieldset id="e-quick" disabled><legend>Quick (exact, QOI-style packets)</legend>
-      <label>bit smarts <select id="e-qbits"><option>off</option><option>packed</option><option>packets</option></select></label>
-    </fieldset>
-    <fieldset id="e-lossless" disabled><legend>Lossless (V4 rANS / Zstd / Fast-LZ)</legend>
+    <fieldset id="e-lossless" disabled><legend>Lossless (rANS / Zstd / Fast-LZ)</legend>
       <label>decode speed <select id="e-ll-speed"><option value="">auto</option><option>compact</option><option>balanced</option><option>fast</option><option>fastest</option></select></label>
       <label>fast-LZ <select id="e-fastlz"><option value="">from speed</option><option>off</option><option>ultrafast</option><option>light</option><option>heavy</option><option>compact-fast</option><option>compact</option></select></label>
       <label>LZ backend <select id="e-lzback"><option>auto</option><option>misa77</option><option>minlz</option></select></label>
@@ -385,32 +378,30 @@ function detectTechnique() {
   const coef = noteVal('coefficients') || '';
   const coding = N.find(n => n.label === 'coding')?.value || '';
   if (/^1 = lossy|^2 = lossy/.test(coding)) {
+    const colorName = /^2 = lossy/.test(coding) ? 'QYbr' : 'XYB';
     const coder = N.find(n => n.label === 'AC coder')?.value;
-    const ent = coder === '3' ? 'SplitHuf' : coder === '0' ? 'rANS' : 'declared AC coder';
-    return `Lossy DCT + ${ent} (DC lossless rANS + AC ${ent})`;
+    const ent = coder === '1' ? 'SplitHuf' : coder === '0' ? 'rANS' : 'declared AC coder';
+    return `Lossy ${colorName} DCT + ${ent} (DC lossless rANS + AC ${ent})`;
   }
   if (/fast.?lz|minlz|misa77/i.test(labels)) {
-    if (/minlz/i.test(labels)) return 'V4 Tag 2 Fast-LZ · MinLZ v1.1 SIMD + Outer Filter';
-    return 'V4 Tag 2 Fast-LZ · misa77 + Outer Filter';
+    if (/smart/i.test(labels)) return 'Fast-LZ · Smart Byte Planes (Filter 11)';
+    if (/minlz/i.test(labels)) return 'Fast-LZ · MinLZ v1.1 SIMD + Shared Filter';
+    return 'Fast-LZ · misa77 + Shared Filter';
   }
-  if (/zstd/i.test(labels)) return 'V4 Tag 1 Zstd Filter Groups + Shared Dict';
-  if (/north.?context|nctx/i.test(labels)) return 'V4 Tag 0 North-Context 16-lane rANS';
-  if (/clustered/i.test(labels)) return 'V4 Tag 0 ClusteredRes 16-lane rANS';
-  if (/quick-pixel|packet stream|bit-smart/i.test(labels)) return /bit-smart|byte plane/i.test(labels) ? 'Quick Bit-Smart Planes + Packets' : 'Quick QOI-style Packets';
-  if (/template palette/i.test(labels)) return 'Template Palette + Context rANS';
-  if (/bilevel/i.test(labels)) return 'Bilevel Context Coding';
+  if (/zstd/i.test(labels)) return 'Zstd Filter Groups + Shared Dict';
+  if (/north.?context|nctx/i.test(labels)) return 'North-Context 16-lane rANS';
+  if (/clustered/i.test(labels)) return 'ClusteredRes 16-lane rANS';
+  if (/template palette/i.test(labels)) return 'Unified Template Palette + Context rANS';
   if (/value table/i.test(labels)) return 'Scientific Value-Table Map + 16-lane rANS';
   if (coef) {
     const ent = /entropy (\w+)/.exec(coef)?.[1] || 'rANS';
     return `Lossy DCT + ${ent} (DC lossless rANS + AC ${ent})`;
   }
-  return 'V4 Lossless 16-lane Interleaved rANS';
+  return 'Lossless 16-lane Interleaved rANS';
 }
 
 function displayValue(n) {
-  // Retained trace engines can predate the V4 presentation-enum description.
-  // Display the known header value without changing the trace or byte ranges.
-  if (n.label === 'header version' && n.value === '4 = unknown') return '4 = IMI header version 4';
+  if (n.label === 'header version' && n.value === '1 = unknown') return '1 = IMI header version 1';
   return n.value;
 }
 
@@ -604,7 +595,7 @@ function select(id) {
   for (const [term, text] of glossaryFor(id)) rows.push([`what is ${/^[aeiou]/i.test(term) ? 'an' : 'a'} ${term}?`, text]);
   $('kv').innerHTML = rows.map(([k, v]) => `<dt>${k}</dt><dd>${esc(String(v))}</dd>`).join('');
   const sp = A.spec[n.spec];
-  const section = n.spec.startsWith('V4:') ? 'V4 §' + n.spec.slice(3) + ' ' : n.spec === 'LOSSY' ? '' : '§' + n.spec + ' ';
+  const section = n.spec.startsWith('V4:') ? 'v1 §' + n.spec.slice(3) + ' ' : n.spec === 'LOSSY' ? '' : '§' + n.spec + ' ';
   $('spec').innerHTML = sp ? `<b>${section}${esc(sp.title)}</b><pre>${esc(sp.text || '')}</pre>` : '<b>no spec section</b>';
   hexdump(n);
   const el = document.querySelector(`.node[data-id="${id}"]`); if (el) el.scrollIntoView({block: 'nearest'});
@@ -719,7 +710,7 @@ function drawGrid(s, ox, oy) {
   const v4 = records().filter(r => (r.notes || []).some(n => n[0] === 'V4 effective cells'));
   $('grid-plane').hidden = !v4.length;
   if (v4.length) {
-    const plane = Number($('grid-plane').value), names = noteVal('V4 color') === 'Xyb' ? ['Y','X','B−Y'] : ['Y','Co','Cg'];
+    const plane = Number($('grid-plane').value), names = noteVal('V4 color') === 'Xyb' ? ['Y','X','B−Y'] : ['Y_cl','By','Rg'];
     const lg = $('gridlegend'); lg.hidden = false;
     if (s*8 < 4) { delete img.dataset.v4GridShapes; delete img.dataset.v4GridPlane; lg.textContent = `V4 · ${names[plane]} · zoom in to see resolved transform boundaries`; return; }
     let count = 0; const plans = new Set();
@@ -1231,19 +1222,14 @@ function encArgs() {
   if (v('e-ch')) a.push('--channels', v('e-ch'));
   if (v('e-sample')) a.push('--sample', v('e-sample'), '--expand', v('e-expand'));
   if (v('e-sbits')) a.push('--sbits', v('e-sbits'));
-  const lossy = modeOf() === 'lossy', quick = modeOf() === 'quick';
-  if (quick) {
-    a.push('--quick', '--column-groups', v('e-groups') || 'auto');
-    if (v('e-qbits') !== 'off') a.push('--quick-bits', v('e-qbits'));
-    return a;
-  }
+  const lossy = modeOf() === 'lossy';
   a.push(lossy ? '--lossy' : '--lossless', '--effort', v('e-effort'), '--column-groups', v('e-groups') || 'auto');
   if (lossy) {
-    a.push('--quality', v('e-q'), '--entropy', v('e-entropy'), '--compact-streams', v('e-compact'), '--stripe-block-rows', v('e-sbr'), '--aq-gamma', v('e-aq'));
+    a.push('--quality', v('e-q'), '--entropy', v('e-entropy'), '--compact-streams', v('e-compact'), '--stripe-block-rows', v('e-sbr'));
     if (v('e-color')) a.push('--color', v('e-color'));
     if (v('e-speed')) a.push('--decode-speed', v('e-speed'));
+    if (v('e-small') === 'on') a.push('--small-transforms', 'on');
     if (v('e-part') === 'on') a.push('--adaptive-partitions', 'on');
-    ['e-l1', 'e-l2', 'e-l3'].forEach((id, i) => { if (v(id)) a.push(`--layout-${i + 1}`, v(id)); });
   } else {
     if (v('e-ll-speed')) a.push('--decode-speed', v('e-ll-speed'));
     if (v('e-fastlz')) a.push('--fast-lz', v('e-fastlz'));
@@ -1259,14 +1245,14 @@ function encArgs() {
 function showArgs() { $('e-args').textContent = 'imij-wasm ' + encArgs().join(' '); }
 $('encform').addEventListener('change', () => {
   const m = modeOf();
-  $('e-lossy').disabled = m !== 'lossy'; $('e-lossless').disabled = m !== 'lossless'; $('e-quick').disabled = m !== 'quick'; showArgs();
+  $('e-lossy').disabled = m !== 'lossy'; $('e-lossless').disabled = m !== 'lossless'; showArgs();
 });
 $('encform').addEventListener('input', showArgs);
 document.querySelectorAll('[data-preset]').forEach(btn => {
   btn.addEventListener('click', () => {
     const p = btn.dataset.preset;
     const setMode = m => { document.querySelector(`input[name="e-mode"][value="${m}"]`).checked = true; };
-    $('e-groups').value = 'auto'; $('e-l1').value = ''; $('e-l2').value = ''; $('e-l3').value = '';
+    $('e-groups').value = 'auto'; $('e-small').value = 'off';
     $('e-speed').value = ''; $('e-part').value = 'off'; $('e-ll-speed').value = ''; $('e-fastlz').value = '';
     $('e-lzback').value = 'auto'; $('e-zstd').value = 'on'; $('e-nctx').value = 'off'; $('e-sample').value = '';
     if (p === 'lossless-compact') { setMode('lossless'); $('e-ll-speed').value = 'compact'; $('e-effort').value = '10'; $('e-pal').value = 'on'; }
@@ -1274,11 +1260,11 @@ document.querySelectorAll('[data-preset]').forEach(btn => {
     else if (p === 'fastlz-misa') { setMode('lossless'); $('e-fastlz').value = 'compact'; $('e-lzback').value = 'misa77'; $('e-effort').value = '7.5'; }
     else if (p === 'fastlz-minlz') { setMode('lossless'); $('e-fastlz').value = 'compact'; $('e-lzback').value = 'minlz'; $('e-effort').value = '7.5'; }
     else if (p === 'fastlz-light') { setMode('lossless'); $('e-fastlz').value = 'light'; $('e-lzback').value = 'misa77'; }
+    else if (p === 'fastlz-smart16') { setMode('lossless'); $('e-fastlz').value = 'compact'; $('e-lzback').value = 'misa77'; $('e-sample').value = 'u16'; $('e-expand').value = 'shift'; }
     else if (p === 'lossy-xyb') { setMode('lossy'); $('e-q').value = '75'; $('e-color').value = 'xyb'; $('e-entropy').value = 'runlevel'; $('e-effort').value = '8'; }
-    else if (p === 'lossy-adaptive') { setMode('lossy'); $('e-q').value = '65'; $('e-part').value = 'on'; $('e-l2').value = 'dct8,both'; $('e-l3').value = 'dct8,both'; }
+    else if (p === 'lossy-qybr') { setMode('lossy'); $('e-q').value = '75'; $('e-color').value = 'qybr'; $('e-entropy').value = 'runlevel'; $('e-effort').value = '8'; }
+    else if (p === 'lossy-adaptive') { setMode('lossy'); $('e-q').value = '65'; $('e-part').value = 'on'; }
     else if (p === 'lossy-fastest') { setMode('lossy'); $('e-q').value = '70'; $('e-speed').value = 'fastest'; }
-    else if (p === 'quick-packets') { setMode('quick'); $('e-qbits').value = 'off'; }
-    else if (p === 'quick-bits') { setMode('quick'); $('e-qbits').value = 'packets'; $('e-sample').value = 'u16'; $('e-expand').value = 'shift'; }
     $('encform').dispatchEvent(new Event('change'));
   });
 });
@@ -1313,8 +1299,7 @@ $('encform').addEventListener('submit', async (ev) => {
     const v = (id) => $(id).value.trim();
     const conv = [v('e-ch'), v('e-sample'), v('e-sbits') && `${v('e-sbits')}b`].filter(Boolean).join(' ');
     const how = modeOf() === 'lossy'
-      ? `lossy q${v('e-q')} ${v('e-speed') || v('e-entropy')}${v('e-part') === 'on' ? ' adaptive' : ''}${v('e-aq') !== '0' ? ` aq${v('e-aq')}` : ''}`
-      : modeOf() === 'quick' ? `quick${v('e-qbits') !== 'off' ? ' bits ' + v('e-qbits') : ''}`
+      ? `lossy q${v('e-q')} ${v('e-speed') || v('e-entropy')}${v('e-part') === 'on' ? ' adaptive' : ''}${v('e-small') === 'on' ? ' 4x4' : ''}`
       : `lossless${v('e-fastlz') ? ' ' + v('e-fastlz') + (v('e-lzback') !== 'auto' ? '/' + v('e-lzback') : '') : v('e-ll-speed') ? ' ' + v('e-ll-speed') : ' e' + v('e-effort')}`;
     trace.name = `${srcName}${conv ? ' → ' + conv : ''} · ${how}`;
     trace.groupId = srcName;
@@ -1407,21 +1392,21 @@ let activeFileIdx = 0;
 function shortTechForFile(f) {
   if (f.tech) return f.tech;
   const n = f.name.toLowerCase();
+  if (n.includes('smart')) return '16-bit Smart Byte Planes';
   if (n.includes('minlz')) return 'Fast-LZ MinLZ v1.1';
   if (n.includes('misa') && n.includes('light')) return 'Fast-LZ misa77 Light';
   if (n.includes('misa')) return 'Fast-LZ misa77 Compact';
   if (n.includes('zstd')) return 'Zstd Filter Groups';
   if (n.includes('nctx')) return 'North-Context rANS';
-  if (n.includes('splithuf') || n.includes('fastest')) return 'Lossy YCoCg SplitHuf';
+  if (n.includes('splithuf') || n.includes('fastest')) return 'Lossy QYbr SplitHuf';
+  if (n.includes('qybr')) return 'Lossy QYbr rANS';
   if (n.includes('adaptive')) return 'Adaptive 16×16/4×4 + ½ Chroma';
   if (n.includes('lossy')) return 'Lossy XYB rANS';
-  if (n.includes('quick-bits')) return '16-bit Bit-Smart Planes';
-  if (n.includes('quick')) return 'Quick QOI Packets';
   if (n.includes('64units')) return '64-Unit Parallel Tiles';
   if (n.includes('dither16') && !n.includes('nopal')) return 'Template Palette + rANS';
-  if (n.includes('bilevel')) return 'Bilevel Context rANS';
+  if (n.includes('bilevel')) return '2-Color Template Palette';
   if (n.includes('sparse16')) return 'Value-Table + rANS';
-  return 'V4 16-lane rANS';
+  return 'IMI v1 16-lane rANS';
 }
 
 function trackForFile(f) {
@@ -1505,7 +1490,7 @@ function renderPresetPills(gid) {
   head.className = 'preset-bar-head';
   head.innerHTML = `<span>Presets for <strong>${esc(g.title || gid)}</strong></span>` +
     (g.blurb ? `<small>${esc(g.blurb)}</small>` : '') +
-    `<small style="margin-left:auto"><span style="color:#22c55e">●</span> rANS/Zstd · <span style="color:#06b6d4">●</span> Fast-LZ · <span style="color:#a855f7">●</span> Quick · <span style="color:#f59e0b">●</span> Lossy</small>`;
+    `<small style="margin-left:auto"><span style="color:#22c55e">●</span> rANS/Zstd · <span style="color:#06b6d4">●</span> Fast-LZ · <span style="color:#f59e0b">●</span> Lossy</small>`;
   presetBar.appendChild(head);
   for (const idx of indices) {
     const f = A.files[idx];
@@ -1578,7 +1563,7 @@ if ($('run-3d-tournament')) {
       const isSmall = ['dither16', 'bilevel', 'sparse16', 'alpha-sprite'].includes(src.name);
       const cropArgs = isSmall ? [] : ['--crop', '320x214'];
       const candidates = [
-        { label: '1/4 Quick Packets', args: ['encode', ...cropArgs, '--quick'] },
+        { label: '1/4 Fast-LZ MinLZ Compact', args: ['encode', ...cropArgs, '--lossless', '--fast-lz', 'compact', '--fast-lz-backend', 'minlz'] },
         { label: '2/4 Fast-LZ misa77 Light', args: ['encode', ...cropArgs, '--lossless', '--fast-lz', 'light', '--fast-lz-backend', 'misa77'] },
         { label: '3/4 Fast-LZ misa77 Compact', args: ['encode', ...cropArgs, '--lossless', '--fast-lz', 'compact', '--fast-lz-backend', 'misa77'] },
         { label: '★ 4/4 Compact e10 (rANS+Zstd)', args: ['encode', ...cropArgs, '--lossless', '--decode-speed', 'compact', '--effort', '10'] },

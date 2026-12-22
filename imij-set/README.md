@@ -18,7 +18,7 @@ This reduces stored index bytes for compressible pages. Readers need support
 for archive page kind 8. In Rust, call `Writer::with_packed_index(true)`
 before inserting the first entry. The option also works with
 `IndexPlacement::AtCommit` and when appending to an existing archive. See the
-[wire review](../docs/WIRE_ABLATION_REVIEW.md#archive-branches-and-packing)
+wire review
 for measured index sizes and access checks.
 
 The CLI reads all supported hash algorithms. `list` prints full entry digests.
@@ -30,19 +30,19 @@ and scores in an ordinary nested archive. Use `Writer::insert_governed_scope`
 to package it and `Reader::open_governed_scope` with an application-supplied
 `HeldOutAccess` implementation to open it after approval and auditing.
 
-[Catalogs and transport](../docs/CATALOGS_AND_TRANSPORT.md) distinguishes the
+Catalogs and transport distinguishes the
 native archive index/pyramid/sequence structures from the viewer's external
 JSON catalog, flat tile sidecar and physical part map. A normal archive reader
 does not require those viewer sidecars.
 
-The [access model](../docs/ACCESS_MODEL.md) replays captured viewer demands
+The access model replays captured viewer demands
 through the real readers/decoder, recording ranges, cache behavior and simulated
 network costs. It compares serial and batched payload access without changing
 archive bytes. Its layout comparison also repacks identical encoded blobs into
 separate or nested pyramid archives, varies index placement and physical HTTP
 part size, and checks all decoded outputs against the original layout.
 
-The [current IQA network evaluation](../docs/ARCHIVE_CURRENT_WIRE_2026-11-17.md)
+The current IQA network evaluation
 records the repaired supported V4 partial-sequence opening, bounded adjacent
 numeric-tile reads and independent-image HTTP caching. It also records remaining
 byte costs, old uploaded sequence-binding rejection and the distinction between
@@ -76,7 +76,7 @@ assert_eq!(extracted, b"abc");
 to 1 MiB of encoded capacity and 16 ranges in addition to its opening tail.
 Merged buffers move into the cache without copying raw pages; every use still
 checks the current node binding. This does not reduce cold tree depth or bound
-process RSS. [Reader and source/transport qualification](../docs/ARCHIVE_READER_AND_BROWSER_2026-11-17.md).
+process RSS. Reader and source/transport qualification.
 
 Use a buffered file or network `Write` sink for large archives, not a `Vec`.
 `insert_stream` accepts an encoder callback without knowing the blob length.
@@ -304,9 +304,9 @@ checks five requests and a complete tiny-blob digest on the sealed synthetic
 archive. These are remaining parts of
 [issue 13](https://github.com/imazen/zqi/issues/13).
 
-[Wire layout](FORMAT.md) · [streaming image constraints](../docs/STREAMING_AND_SETS.md)
-· [shared-seed design](../docs/ARCHIVE_SEEDS.md)
-· [structured-data proposal](../docs/STRUCTURED_DATA.md)
+[Wire layout](FORMAT.md) · streaming image constraints
+· shared-seed design
+· structured-data proposal
 
 Run `just test-imij-set`. `just measure-imij-set OUTPUT COUNT` uses fresh-process
 `time -v`; output paths must be new. Measurements of this archive wrapper are

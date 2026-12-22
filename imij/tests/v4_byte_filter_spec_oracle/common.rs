@@ -3,7 +3,7 @@
 
 use crate::manifest::NegError;
 
-pub(crate) const SIGNATURE: [u8; 8] = [b'I', b'M', b'I', b'J', 0x0D, 0x0A, 0x87, 0x0A];
+pub(crate) const SIGNATURE: [u8; 8] = [0x89, b'I', b'M', b'I', 0x0D, 0x0A, 0x1A, 0x0A];
 pub(crate) const MAX_PIXELS: usize = 524_288;
 pub(crate) const MAX_GROUP_RAW: usize = (2 << 20) - 4096; // 2,093,056
 pub(crate) const MAX_ZSTD_BLOCK: usize = 131_072;

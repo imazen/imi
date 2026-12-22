@@ -213,7 +213,7 @@
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="./index.html"><span class="mark">i</span> IMI <span>FORMAT</span> <small>IMI v4 · archive v2</small></a>
+    <a class="brand" href="./index.html"><span class="mark">i</span> IMI <span>FORMAT</span> <small>IMI v1 · archive v2</small></a>
     <nav class="nav" aria-label="IMI site navigation">
       <a href="./index.html">IMI Home</a>
       <a href="./why.html">Why IMI?</a>
@@ -237,11 +237,11 @@
     <!-- =================================================================== -->
     <article class="main-view active paper-body" id="view-paper">
       <header class="paper-head">
-        <p class="kicker">Color &amp; Codec Engineering Note · IMI V4 Lossy Color</p>
+        <p class="kicker">Color &amp; Codec Engineering Note · IMI v1 Lossy Color</p>
         <h1 class="paper-title">QYbr: Near-Constant-Luminance Color Coding with a Multiply-and-Add Decoder for Fast SIMD Image Decoding</h1>
         <div class="meta-row">
           <span><strong>Author:</strong> Lilith River (Imazen)</span>
-          <span><strong>Scope:</strong> IMI V4 lossy color (<code>QYbr</code>, unconditional <code>SrgbPower</code>; evaluated baselines include <code>SqXyb</code> and retired lossy <code>YCoCg</code>)</span>
+          <span><strong>Scope:</strong> IMI v1 lossy color (<code>QYbr</code>, unconditional <code>SrgbPower</code>; evaluated baselines include retired <code>SqXyb</code> and <code>YCoCg</code>)</span>
           <span><strong>Parity:</strong> 0/18 mismatches on the 18 benchmark fixtures across AVX-512, AVX2, Apple M6 NEON, Wasm SIMD128 &amp; scalar (plus forced-tier conformance unit tests)</span>
         </div>
       </header>
@@ -250,7 +250,7 @@
         <span class="label">Summary</span>
         <p>Lossy image codecs usually choose between two kinds of color transform. Simple matrices such as Y&prime;CbCr and YCoCg are very cheap to decode, but when the encoder throws away color detail, saturated colors come back noticeably darker. Perceptual spaces such as JPEG&nbsp;XL&rsquo;s XYB avoid most of that darkening, but decoding them needs cubes, square roots or transfer-curve evaluation for every pixel. Once entropy decoding and the inverse DCT are well vectorized, that color step became 35&ndash;42% of IMI&rsquo;s decode time.</p>
         <p><code>QYbr</code> is a small, practical middle ground. It is an ordinary luma/opponent-color transform with one addition: before quantization, the encoder adds a small quadratic &ldquo;brightness credit&rdquo; to luma for saturated colors. This approximates the constant-luminance idea used in ITU-R BT.2020 CL mode and in linear-light spaces such as XYB, ICtCp and Oklab. The encoder computes the credit with a single division. That division is chosen so that the decoder can undo it exactly using only multiplies and adds: <strong>15 non-FMA binary32 operations per pixel</strong> (plus 3 plane-unscale multiplies and clamping), with no division, square root, branch or lookup table.</p>
-        <p>On the sRGB cube, <code>QYbr</code> lowers constant-luminance error from 18.3 (BT.709 Y&prime;) and 23.9 (YCoCg) to 2.2 8-bit codes RMSE. The same kernel accepts five parameters for Display&nbsp;P3, BT.2020, HLG, PQ and linear-light inputs. On HDR transfers it improves the error by 4.3&ndash;4.5&times; but does not remove it. Capping matrix&nbsp;5&rsquo;s high-frequency chroma base entries at <code>7.0</code> (promoted as zero-byte V4 preset <strong>matrix&nbsp;6</strong>, <code>QYbr</code>&rsquo;s default) eliminates matrix&nbsp;5&rsquo;s 4:2:0 chroma cliffs. On our one-shot frozen 36-image <code>imazen-26</code> TEST split (standard PCHIP Bjontegaard BD-rate vs shipped XYB matrix&nbsp;2 across SSIMULACRA2, Butteraugli max, Butteraugli 3-norm, Zensim-A and CVVDP), <strong><code>QYbr</code> (matrix&nbsp;6) ranks #1 overall</strong> at <strong>&minus;2.24%</strong> (SplitHuf e7.5) and <strong>&minus;1.53%</strong> (RunLevel e7.5), and achieves <strong>&minus;0.71%</strong> on effort-9.0 trellis (n=14), beating shipped XYB on all 15 mode&times;metric cells and saving 4.1&ndash;4.5&nbsp;pp over same-matrix BT.709 Y&prime;CbCr and YCoCg. What <code>QYbr</code> gives in return is decode speed: at a strictly matched 1.889&nbsp;bpp on a 2.79&nbsp;MP photo, single-threaded decode is <strong>+31% faster on Zen&nbsp;4 AVX-512</strong> (590 vs 449&nbsp;Mpx/s), <strong>+36% on Zen&nbsp;4 AVX2</strong>, <strong>+45% on Apple M6 NEON</strong> (535 vs 370&nbsp;Mpx/s), and <strong>+68% in V8 WebAssembly</strong> (261 vs 156&nbsp;Mpx/s). Combined with direct RGBA8 WASM decode, it accelerates the 123&nbsp;MP <em>Webb Cosmic Cliffs</em> gigapixel pyramid by <strong>+49% (+53% median) in Compact mode</strong> and <strong>+149% (2.49&times;, 392&nbsp;MP/s single-threaded) in SplitHuf mode</strong>.</p>
+        <p>On the sRGB cube, <code>QYbr</code> lowers constant-luminance error from 18.3 (BT.709 Y&prime;) and 23.9 (YCoCg) to 2.2 8-bit codes RMSE. The same kernel accepts five parameters for Display&nbsp;P3, BT.2020, HLG, PQ and linear-light inputs. On HDR transfers it improves the error by 4.3&ndash;4.5&times; but does not remove it. Capping matrix&nbsp;5&rsquo;s high-frequency chroma base entries at <code>7.0</code> (developed as V4 preset matrix&nbsp;6 and frozen as IMI&nbsp;v1 <strong>matrix&nbsp;1</strong>, <code>QYbr</code>&rsquo;s default) eliminates matrix&nbsp;5&rsquo;s 4:2:0 chroma cliffs. On our one-shot frozen 36-image <code>imazen-26</code> TEST split (standard PCHIP Bjontegaard BD-rate vs shipped XYB matrix&nbsp;2 across SSIMULACRA2, Butteraugli max, Butteraugli 3-norm, Zensim-A and CVVDP), <strong><code>QYbr</code> (matrix&nbsp;1 / dev&nbsp;m6) ranks #1 overall</strong> at <strong>&minus;2.24%</strong> (SplitHuf e7.5) and <strong>&minus;1.53%</strong> (RunLevel e7.5), and achieves <strong>&minus;0.71%</strong> on effort-9.0 trellis (n=14), beating shipped XYB on all 15 mode&times;metric cells and saving 4.1&ndash;4.5&nbsp;pp over same-matrix BT.709 Y&prime;CbCr and YCoCg. What <code>QYbr</code> gives in return is decode speed: at a strictly matched 1.889&nbsp;bpp on a 2.79&nbsp;MP photo, single-threaded decode is <strong>+31% faster on Zen&nbsp;4 AVX-512</strong> (590 vs 449&nbsp;Mpx/s), <strong>+36% on Zen&nbsp;4 AVX2</strong>, <strong>+45% on Apple M6 NEON</strong> (535 vs 370&nbsp;Mpx/s), and <strong>+68% in V8 WebAssembly</strong> (261 vs 156&nbsp;Mpx/s). Combined with direct RGBA8 WASM decode, it accelerates the 123&nbsp;MP <em>Webb Cosmic Cliffs</em> gigapixel pyramid by <strong>+49% (+53% median) in Compact mode</strong> and <strong>+149% (2.49&times;, 392&nbsp;MP/s single-threaded) in SplitHuf mode</strong>.</p>
       </section>
 
       <div class="kpi-grid" id="paperKpis">
@@ -370,7 +370,7 @@
       </div>
 
       <h2 id="wire">5. Bitstream Layout</h2>
-      <p>IMI V4 ships exactly two lossy color spaces so color spaces, bit depths (U8/U16/U32, custom 1&ndash;32-bit), CICP gamuts, and container modes compose cleanly with minimal decoder surface. Full-range RGB sRGB XYB unconditionally uses the table-free <code>SrgbPower</code> inverse (0&nbsp;B LUT). The research baseline <code>SqXyb</code> (1-<code>sqrt</code> XYB) and legacy lossy <code>YCoCg</code> were retired pre-freeze after evaluation, while lossless <code>YCoCg-R</code> remains unchanged.</p>
+      <p>Frozen IMI v1 ships exactly two lossy color spaces so color spaces, bit depths (U8/U16/U32, custom 1&ndash;32-bit), CICP gamuts, and container modes compose cleanly with minimal decoder surface. Full-range RGB sRGB XYB unconditionally uses the table-free <code>SrgbPower</code> inverse (0&nbsp;B LUT). The research baseline <code>SqXyb</code> (1-<code>sqrt</code> XYB) and legacy lossy <code>YCoCg</code> were retired pre-freeze after evaluation, while lossless <code>YCoCg-R</code> remains unchanged.</p>
       <div class="tbl-wrap">
         <table>
           <thead>

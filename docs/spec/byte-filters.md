@@ -57,6 +57,18 @@ Only filters 21–24 require a previous frame. Filter 18 uses the largest
 of the lengths for filters 3, 11, 19 and 20 at three channels and one byte
 per sample, plus one byte for the inner ID.
 
+#### Quick-reference summary of prefix-bearing filter families
+
+| Family / IDs | Prefix order & size | Packing reset & tail rule | Forbidden on row `y == 0` | Exact body size |
+|---|---|---|---|---|
+| **Shared M2** (`6, 7, 8, 10, 13, 14`) | `M2[ceil(h/4)]` (1 code/row, shared across planes) | Continuous across rows; unused high bits `0` | Codes `2, 3` (`Up`, `Grad`/`MED`) | `ceil(h/4) + P` |
+| **Plane-major M2** (`3, 4, 16`) | `M2[ceil(ch*h/4)]` (`c = 0..ch` outer, `y = 0..h` inner) | Continuous across planes & rows (`idx = c*h + y`); unused high bits `0` | Codes `2, 3` on `y == 0` of **every** plane `c` | `ceil(ch*h/4) + P` |
+| **Palette row-mix** (`19`) | `len0:u8`, `pal[C*ch]`, then if `C > 1`: `M2[ceil(h/4)]` | Continuous across rows; unused high bits `0` | Codes `1, 3` (`XOR_UP`, `UP`) | `1 + ch` (`C=1`) else `1 + C*ch + ceil(h/4) + N` |
+| **Packed palette** (`15`) | `len0:u8`, `pal[C*3]`, packed rows (`bpp ∈ {0,1,2,4,8}`) | **Resets every row** (`ceil(w*bpp/8)` B/row); row-tail high bits `0` | None | `4` (`C=1`) else `1 + 3*C + h*ceil(w*bpp/8)` |
+| **Smart byte planes** (`11`) | Per byte plane `p = 0..bpp`: `[mode][plane_hdr][data]` | Packing resets per plane; unused high bits `0` | None (`SubN` row 0 literal) | Sum of `bpp` plane sizes (`<= bpp*(N + 131)`) |
+| **Opaque wrapper** (`18`) | `inner_id:u8`, then inner `(Rgb, U8)` body | Per `inner_id` (`18` and `21..=24` forbidden) | Per `inner_id` | `1 + inner_expanded_len` |
+| **Span8** (`20, 23, 24`) | `row_flags[ceil(h/8)]`, `ops[ceil(coded_rows*ceil(w/8)/4)]` | Continuous across coded rows; unused high bits `0` in both | `20`: `row_flags[0]=1`, `COPY_UP1`; `23`: `COPY_UP1`; `24`: none | `ceil(h/8) + ceil(total_ops/4) + data_px*bpp` |
+
 #### Row prediction
 
 **M2** packs four row codes into one byte, starting with the low two bits.

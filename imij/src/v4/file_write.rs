@@ -138,7 +138,7 @@ impl<W: Write, S: Read + Write + Seek> NumericFileEncoder<W, S> {
             None,
             config.decode_speed().unwrap_or_default(),
             encoder.features(),
-            4,
+            crate::parse::header::HEADER_VERSION,
         )?;
         if let Some((piece_log2, algorithm)) = checksum {
             header = crate::container::with_extension(

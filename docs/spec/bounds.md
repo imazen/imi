@@ -12,16 +12,25 @@ The declaration has no effect on entropy or sample reconstruction.
 
 ```
 version     u8                 1
-excluded    u8 × channel_count  stored channel order
+excluded    u8 × count         packed: channel_count (stored channel order);
+                               planar: plane_count (plane order)
 ```
 
 In version 1, bit 0 excludes all NaNs, bit 1 excludes both infinities, and
-bit 2 excludes both signs of subnormal. Bits 3–7 are reserved and zero.
-A zero mask makes no claim for that channel. All-zero declarations are
-omitted. The record is valid only for F16, F32, and F64. A recognized
-version with the wrong length, a reserved bit, an all-zero list, or a
-non-floating storage type is corrupt. Readers skip unknown versions without
-using any guarantee. An empty record is corrupt.
+bit 2 excludes both signs of subnormal. Bits 3–7 are reserved and must be zero
+(`Corrupt`). A zero mask makes no claim for that channel/plane.
+- **Packed images:** valid only for `F16`, `F32`, and `F64`; `excluded` length
+  must equal `channel_count`; an all-zero list is `Corrupt` (omit the record
+  instead).
+- **Planar images (`HEADER_PLANAR`):** `excluded` length must equal
+  `plane_count`; every mask byte is validated (`mask & !7 == 0`, any integer
+  plane MUST have `mask == 0`, and an all-zero list is `Corrupt` — omit the
+  record instead). Strict planar verifiers retain and check every declared
+  plane's mask (including plane index `>= 4`).
+
+A recognized version with wrong length, reserved bit, or nonzero mask on a
+non-floating sample type is `Corrupt`. Readers skip unknown versions without
+using any guarantee. An empty record is `Corrupt`.
 
 Verification classifies the original exponent and fraction bits at the
 stored width. It occurs before widening, calibration, or conversion.

@@ -189,7 +189,7 @@ impl<R: ReadAt> RegionReader<R> {
             .and_then(|v| v.checked_add(n))
             .ok_or(Error::Corrupt("bad header length"))?;
         let version = win.buf.get(8 + r.pos).copied();
-        if version == Some(4) {
+        if version == Some(crate::parse::header::HEADER_VERSION) {
             if header_end > WINDOW {
                 return Err(Error::TooLarge);
             }

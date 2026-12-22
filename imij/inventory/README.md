@@ -24,7 +24,7 @@ depth-zero rows for file length. The shared
 `zencodec::inventory::Inventory::validate` checks all declared container bodies.
 
 This is a structural audit. It does not expand every metadata value or
-reconstruct pixels. Use [strict validation](../../docs/VALIDATION.md) to check pixels. Sequences and
+reconstruct pixels. Use strict validation to check pixels. Sequences and
 plane sets are outside the still-image scope. Files use positional reads.
 Both inputs have a 256 MiB limit. Stdin is buffered.
 Other limits include 64 KiB headers, 16 MiB of encoded metadata, 4,096 chunks

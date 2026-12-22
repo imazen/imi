@@ -141,8 +141,8 @@ fn curated_encoded_seeds_retain_decode_coverage() {
     {
         assert_eq!(
             data.get(9),
-            Some(&4),
-            "{name}: curated seeds must use V4 wire version 4"
+            Some(&1),
+            "{name}: curated seeds must use frozen v1 wire version 1"
         );
         let (info, _) = imij::decode(&data).unwrap_or_else(|e| panic!("{name}: {e:?}"));
         let mut decoder =

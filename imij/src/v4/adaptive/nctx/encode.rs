@@ -223,6 +223,7 @@ pub(crate) fn encode_group_with_const_slot(
     } else {
         n
     };
+    let is_f16 = sample == SampleType::F16;
     if bps == 1 {
         let base = encode::<u8, 256>(
             src,
@@ -230,6 +231,7 @@ pub(crate) fn encode_group_with_const_slot(
             (width, rows),
             n,
             coded_slots,
+            false,
             None,
             allow_const_slot,
             pulse,
@@ -244,6 +246,7 @@ pub(crate) fn encode_group_with_const_slot(
             (width, rows),
             n,
             coded_slots,
+            false,
             Some(&weights),
             allow_const_slot,
             pulse,
@@ -260,6 +263,7 @@ pub(crate) fn encode_group_with_const_slot(
             (width, rows),
             n,
             coded_slots,
+            is_f16,
             None,
             allow_const_slot,
             pulse,
@@ -277,10 +281,11 @@ pub(crate) fn encode_group_no_const_slot(
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
     let n = channels.count();
+    let is_f16 = sample == SampleType::F16;
     if sample.bytes() == 1 {
-        encode::<u8, 256>(src, stride, (width, rows), n, n, None, false, pulse)
+        encode::<u8, 256>(src, stride, (width, rows), n, n, false, None, false, pulse)
     } else {
-        encode::<u16, 64>(src, stride, (width, rows), n, n, None, false, pulse)
+        encode::<u16, 64>(src, stride, (width, rows), n, n, is_f16, None, false, pulse)
     }
 }
 
@@ -291,6 +296,7 @@ fn encode<T: Sample, const ALPHABET: usize>(
     (width, rows): (usize, usize),
     n: usize,
     coded_slots: usize,
+    is_f16: bool,
     adapt: Option<&AdaptWeights>,
     allow_const_slot: bool,
     pulse: &dyn Pulse,
@@ -310,7 +316,14 @@ fn encode<T: Sample, const ALPHABET: usize>(
         for (lane, &slots) in widths.iter().enumerate() {
             for x in 0..slots as usize {
                 let px = &src[(lane * steps + x) * bpp..];
-                let sample = |ch: usize| T::read(&px[ch * bps..]);
+                let sample = |ch: usize| {
+                    let raw = T::read(&px[ch * bps..]);
+                    if is_f16 {
+                        T::from_u16(crate::mapping::f16_order(raw.to_u16()))
+                    } else {
+                        raw
+                    }
+                };
                 if n == 1 {
                     planes[0][offset + x][lane] = sample(0);
                 } else {

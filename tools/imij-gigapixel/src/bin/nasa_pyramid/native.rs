@@ -152,7 +152,7 @@ fn tiles(level: &Level, mut visit: impl FnMut(u32, &[u8]) -> Result<()>) -> Resu
             return Err("invalid Explorer tile key".into());
         }
         let payload = archive.read_entry_bounded(&entry, 16 << 20)?;
-        if imij::header(&payload)?.version != 4 {
+        if imij::header(&payload)?.version != 1 {
             return Err("native migration requires V4 tile archives".into());
         }
         visit(i, &payload)?;

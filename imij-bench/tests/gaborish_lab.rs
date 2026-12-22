@@ -187,7 +187,7 @@ fn native_geometry_cap_precedes_nested_parse_for_both_modes() {
     varint(&mut head, 8);
     head.extend_from_slice(&[3, 0, 0, 1, 13, 0, 1, 1, 1, 1]);
     for enabled in [0, 1] {
-        let mut wrapper = b"ZQGB\x01\x00\x00\x00IMIJ\r\n\x87\n".to_vec();
+        let mut wrapper = b"ZQGB\x01\x00\x00\x00\x89IMI\r\n\x1a\n".to_vec();
         wrapper[5] = enabled;
         varint(&mut wrapper, head.len() as u64);
         wrapper.extend_from_slice(&head);

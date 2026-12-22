@@ -53,13 +53,13 @@ impl SetupContext {
 
     fn from_parts(fields: &[u8], setup: &[u8]) -> Self {
         let mut hash = Hasher::new(HashAlgorithm::Xxh3_128);
-        hash.update(b"IMI/v4/setup\0");
+        hash.update(b"IMI/v1/setup\0");
         hash.update(fields);
         hash.update(setup);
         #[cfg(feature = "blake3")]
         let strong_blake3 = {
             let mut hash = blake3::Hasher::new();
-            hash.update(b"IMI/v4/setup-blake3\0");
+            hash.update(b"IMI/v1/setup-blake3\0");
             hash.update(fields);
             hash.update(setup);
             *hash.finalize().as_bytes()
@@ -68,7 +68,7 @@ impl SetupContext {
         let strong_sha2 = {
             use sha2::Digest as _;
             let mut hash = sha2::Sha256::new();
-            hash.update(b"IMI/v4/setup-sha2\0");
+            hash.update(b"IMI/v1/setup-sha2\0");
             hash.update(fields);
             hash.update(setup);
             let out: [u8; 32] = hash.finalize().into();
@@ -145,7 +145,7 @@ impl SetupContext {
 
     pub(crate) fn encoded_xxh3_128_hash(self) -> Hasher {
         let mut hash = Hasher::new(HashAlgorithm::Xxh3_128);
-        hash.update(b"IMI/v4/encoded-check\0");
+        hash.update(b"IMI/v1/encoded-check\0");
         hash.update(&self.0);
         hash
     }
@@ -485,14 +485,14 @@ mod tests {
         let bytes = frame(ObjectIntegrity::Objects);
         let end = bytes.len() - WIDTH;
         let ctx = SetupContext::from_declaration(b"setup");
-        let mut expected = b"IMI/v4/encoded-check\0".to_vec();
+        let mut expected = b"IMI/v1/encoded-check\0".to_vec();
         expected.extend_from_slice(ctx.as_bytes());
         expected.extend_from_slice(&bytes[..end]);
         assert_eq!(
             &bytes[end..],
             xxhash_rust::xxh3::xxh3_128(&expected).to_be_bytes()
         );
-        let mut setup = b"IMI/v4/setup\0".to_vec();
+        let mut setup = b"IMI/v1/setup\0".to_vec();
         setup.extend_from_slice(b"setup");
         assert_eq!(
             ctx.as_bytes(),

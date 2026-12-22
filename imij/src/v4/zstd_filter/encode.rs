@@ -152,7 +152,7 @@ pub(crate) fn attach_dictionary(
             .iter()
             .map(|(id, candidate)| {
                 check_cancel(pulse)?;
-                let pkt = candidate.emit_with(&mut compressor)?;
+                let pkt = candidate.emit_with_pulse(&mut compressor, pulse)?;
                 Ok((*id, pkt))
             })
             .collect::<Result<Vec<_>, Error>>()

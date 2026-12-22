@@ -58,7 +58,7 @@ fn v4_data_setup_layout(file: &[u8]) -> (usize, usize, usize, usize, u64) {
             shift += 7;
         }
     }
-    assert_eq!(&file[..8], b"IMIJ\r\n\x87\n");
+    assert_eq!(&file[..8], b"\x89IMI\r\n\x1a\n");
     let mut pos = 8;
     let hlen = varint(file, &mut pos) as usize;
     pos += hlen;
@@ -203,7 +203,7 @@ fn check_source(
     )
     .unwrap();
     let hdr = imij::header(&file).unwrap();
-    assert_eq!(hdr.version, 4);
+    assert_eq!(hdr.version, 1);
     let actual = imij::decode(&file).unwrap();
     assert_eq!(&actual.0, info);
     // Verify V4 quantizer bit 5 is clear for XYB and default-param QYbr (it is

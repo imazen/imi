@@ -893,7 +893,7 @@ mod tests {
             end_offset += object.encoded_len;
         };
         let fields = &end.body[..end.body.len() - 16];
-        let mut oracle = b"IMI/v4/tile-check\0".to_vec();
+        let mut oracle = b"IMI/v1/tile-check\0".to_vec();
         oracle.extend_from_slice(context().as_bytes());
         oracle.extend_from_slice(&bytes[tile.offset as usize..end_offset]);
         oracle.extend_from_slice(fields);

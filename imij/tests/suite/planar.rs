@@ -510,7 +510,7 @@ fn planar_inter_static_alpha_skip_luma_only_empty_odd_crop_and_mixed_modes() {
     {
         let sig_pos = frams[0]
             .windows(8)
-            .position(|w| w == b"IMIJ\r\n\x87\n")
+            .position(|w| w == b"\x89IMI\r\n\x1a\n")
             .unwrap();
         let (_, nchunks) = common::parts(&frams[0][sig_pos..]);
         let ndata = &nchunks.iter().find(|(t, _)| t == b"DATA").unwrap().1;
@@ -836,7 +836,7 @@ fn craft_raw_planar_file(
     append_uidx: bool,
 ) -> Vec<u8> {
     let mut h = Vec::new();
-    h.push(4); // V4
+    h.push(1); // frozen v1
     put_varint(&mut h, present);
     if present & (1 << 2) != 0 {
         put_varint(&mut h, features);
@@ -866,7 +866,7 @@ fn craft_raw_planar_file(
     h.extend_from_slice(planar_rec);
 
     let mut out = Vec::new();
-    out.extend_from_slice(&[b'I', b'M', b'I', b'J', 0x0D, 0x0A, 0x87, 0x0A]);
+    out.extend_from_slice(&[0x89, b'I', b'M', b'I', 0x0D, 0x0A, 0x1A, 0x0A]);
     put_varint(&mut out, h.len() as u64);
     out.extend_from_slice(&h);
     out.extend_from_slice(b"DATA");
@@ -1246,7 +1246,7 @@ fn planar_exhaustive_negative_header_data_and_inter_tests() {
         // Locate nested IMIJ signature inside fRAM payload.
         let sig_pos = fram
             .windows(8)
-            .position(|w| w == b"IMIJ\r\n\x87\n")
+            .position(|w| w == b"\x89IMI\r\n\x1a\n")
             .unwrap();
         let (nh, mut nchunks) = common::parts(&fram[sig_pos..]);
         nchunks.iter_mut().find(|(t, _)| t == b"DATA").unwrap().1 = new_data.to_vec();

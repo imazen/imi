@@ -1,8 +1,8 @@
-# IMIJ fuzz dictionary, format version 4 (SPEC_V4.md and SPEC.md; chunk tags
+# IMIJ fuzz dictionary, format version 1 (SPEC_V1.md and SPEC.md; chunk tags
 # from imij/src/parse/chunks.rs, record ids from imij/src/registry.rs, features
 # from SPEC 0.1).
 # Signature (SPEC 1).
-"IMIJ\x0d\x0a\x87\x0a"
+"\x89IMI\x0d\x0a\x1a\x0a"
 # Container chunks (SPEC 1.1, SPEC_V4 1).
 "DATA"
 "iCCP"
@@ -29,8 +29,8 @@
 # aNIM v1 version and flags (0 = pages, 1 = animation).
 "\x01"
 "\x00"
-# Header version byte (SPEC_V4 1): 4.
-"\x04"
+# Header version byte (SPEC_V1 1): 1.
+"\x01"
 # Header presence bits (SPEC 1.0): features, coding, sample, channels,
 # orientation, decode_speed, cicp, sig_bits, alpha_mode; then bit 8 and the
 # full 9-bit mask.
@@ -86,9 +86,9 @@
 # Frame presence bits (SPEC 1.3): uses previous, empty, record list.
 "\x04"
 "\x06"
-# Lossy entropy byte (SPEC_V4 2.2): 0 run-level, 3 split-Huffman.
+# Lossy entropy byte (SPEC_V1 2.2): 0 run-level, 1 split-Huffman.
 "\x00"
-"\x03"
+"\x01"
 # Lossless payload verbs (SPEC 2, 2.5, 2.6, 2.14): version, near-lossless,
 # palette/template stripe layout flags.
 "\x01"

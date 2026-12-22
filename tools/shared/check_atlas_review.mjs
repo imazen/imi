@@ -49,7 +49,7 @@ for (const engine of engines.split(',')) {
     assert.ok(selected >= 0);
     await page.locator(`.thumb-card[data-index="${selected}"]`).click();
     assert.match(await page.locator('#tech-badge').textContent(), /Lossy DCT/);
-    assert.match(await page.locator('#tree').textContent(), /4 = IMI header version 4/);
+    assert.match(await page.locator('#tree').textContent(), /1 = IMI header version 1/);
     await page.locator('#grid-plane').selectOption('1');
     await page.waitForFunction(() => document.querySelector('[data-v4-grid-plane="1"]'));
     const report = await page.evaluate(async () => {
@@ -96,7 +96,7 @@ for (const engine of engines.split(',')) {
     await page.locator('#encpanel').evaluate(e => e.open = true);
     await page.locator('#e-file').setInputFiles({name: 'v4-review.png', mimeType: 'image/png', buffer: Buffer.from(fixture.png)});
     const encoded = [];
-    for (const preset of ['lossless-e10', 'quick-packets', 'quick-bits', 'lossy-xyb', 'lossy-fast', 'lossy-adaptive']) {
+    for (const preset of ['lossless-compact', 'fastlz-misa', 'fastlz-smart16', 'lossy-xyb', 'lossy-qybr', 'lossy-adaptive']) {
       const before = await page.evaluate(() => window.ATLAS.files.length);
       await page.locator(`[data-preset="${preset}"]`).click();
       await page.locator('#e-go').click();
@@ -106,7 +106,7 @@ for (const engine of engines.split(',')) {
         if (!f.name || f.decode !== 'ok' || f.checks.problems.length || f.checks.unattributed.length) throw Error('form encode/trace');
         const file = Uint8Array.from(atob(f.file.base64), c => c.charCodeAt(0));
         let at = 8; while (file[at++] & 128) {}
-        if (file[at] !== 4) throw Error('form did not emit V4');
+        if (file[at] !== 1) throw Error('form did not emit frozen v1');
         const pixels = Uint8Array.from(atob(f.rgba), c => c.charCodeAt(0));
         if (!preset.startsWith('lossy') && (pixels.length !== expected.length || !pixels.every((x, i) => x === expected[i]))) throw Error('source pixels');
         return {preset, bytes: file.length, version: file[at]};

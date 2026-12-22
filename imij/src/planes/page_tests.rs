@@ -298,7 +298,13 @@ fn root_selects_exactly_one_authority_and_bounds_page_geometry_before_payload_re
     for n in [0, 1, 15, 17, 8192] {
         assert!(record_pages::RecordPages::check_page_records(n).is_err())
     }
-    let raw = wire::encode_with_pages(&r.dir, PlaneSetLimits::default(), 4, root).unwrap();
+    let raw = wire::encode_with_pages(
+        &r.dir,
+        PlaneSetLimits::default(),
+        crate::parse::header::HEADER_VERSION,
+        root,
+    )
+    .unwrap();
     let mut records = Vec::new();
     crate::parse::records::head_records(&raw, |id, payload| {
         records.push((id, payload.to_vec()));
@@ -317,7 +323,7 @@ fn root_selects_exactly_one_authority_and_bounds_page_geometry_before_payload_re
             PlaneSetLimits::default(),
             root.pages.last().unwrap().offset
                 + wire::chunk_len(root.pages.last().unwrap().len).unwrap(),
-            4
+            crate::parse::header::HEADER_VERSION
         ),
         Err(Error::Unsupported("unknown plane directory record"))
     ));

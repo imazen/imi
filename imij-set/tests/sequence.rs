@@ -662,7 +662,7 @@ fn retired_sequence_index_versions_and_suffix_widths_fail_closed() {
 #[test]
 fn v4_primary_open_does_not_visit_unselected_sequence_headers() {
     let image = image_with_fillers_raw(100);
-    assert_eq!(imij::header(&image).unwrap().version, 4);
+    assert_eq!(imij::header(&image).unwrap().version, 1);
     let (bytes, _) = archive(&image);
     let reads = Rc::new(RefCell::new(Vec::new()));
     let mut reader = Reader::open(Counted {

@@ -374,7 +374,7 @@ pub(crate) fn finish_sequence(
 
     stop.check().map_err(|_| Error::Cancelled)?;
     let source = header::read_versioned(&mut crate::ByteReader::new(&first), u64::MAX)?;
-    if source.header.version != 4 {
+    if source.header.version != crate::parse::header::HEADER_VERSION {
         return Err(Error::Unsupported("only V4 sequences are supported"));
     }
     let mut needed = extra_features;

@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" role="img" aria-labelledby="title desc">
+  <title id="title">IMI v1 Integrity Scopes and Domain-Separated Preimages</title>
+  <desc>Comparison of outer cSUM and pSUM chunks with DATA scoped checks bound to SetupContext using IMI/v1/* domain strings.</desc>
+  <defs>
+    <style>
+      .bg { fill: #0f172a; }
+      .panel { fill: #111827; stroke: #334155; stroke-width: 1.5; rx: 10; }
+      .title { font: 700 16px ui-sans-serif, system-ui, sans-serif; fill: #f1f5f9; }
+      .sub { font: 500 12px ui-sans-serif, system-ui, sans-serif; fill: #94a3b8; }
+      .lbl { font: 700 12px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #f8fafc; }
+      .sz { font: 500 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #cbd5e1; }
+      .outer { fill: #1e1b4b; stroke: #818cf8; stroke-width: 1.5; }
+      .ctx { fill: #2b1a09; stroke: #f59e0b; stroke-width: 1.5; }
+      .sc { fill: #09291a; stroke: #34d399; stroke-width: 1.5; }
+      .sc2 { fill: #0c2238; stroke: #38bdf8; stroke-width: 1.5; }
+      .arr { stroke: #f59e0b; stroke-width: 1.8; fill: none; marker-end: url(#arrow); }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/>
+    </marker>
+  </defs>
+  <rect class="bg" width="960" height="360" rx="12"/>
+  <text x="24" y="34" class="title">Integrity Scopes &amp; Domain-Separated Digests (HashAlgorithm IDs 0..6)</text>
+  <text x="24" y="53" class="sub">Unified hash registry: 0=XXH3-64 · 1=XXH3-128 (default) · 2=BLAKE3-256 · 3=SHA-256 · 4=SHA-512 · 5=BLAKE3-512 · 6=BLAKE3-1024</text>
+
+  <!-- Outer container checks -->
+  <rect class="panel" x="20" y="68" width="920" height="104" rx="10"/>
+  <text x="34" y="88" class="sub">OUTER CONTAINER CHUNKS (whole-file / whole-raster verification)</text>
+
+  <rect class="outer" x="34" y="98" width="436" height="60" rx="6"/>
+  <text x="252" y="118" text-anchor="middle" class="lbl">cSUM · Piecewise File Checksum</text>
+  <text x="252" y="135" text-anchor="middle" class="sz">Header rec 2 announces [log2, algo]; covers file bytes minus cSUM chunk</text>
+  <text x="252" y="150" text-anchor="middle" class="sz">Pieces of 2^log2 bytes; verifies streaming or random-access spans</text>
+
+  <rect class="outer" x="486" y="98" width="440" height="60" rx="6"/>
+  <text x="706" y="118" text-anchor="middle" class="lbl">pSUM · Decoded Raster Checksum</text>
+  <text x="706" y="135" text-anchor="middle" class="sz">Hashes canonical tightly-packed little-endian reconstructed pixels</text>
+  <text x="706" y="150" text-anchor="middle" class="sz">Proves bit-exact decode parity across SIMD tiers and platforms</text>
+
+  <!-- Scoped DATA checks -->
+  <rect class="panel" x="20" y="186" width="920" height="158" rx="10"/>
+  <text x="34" y="206" class="sub">SCOPED DATA CHECKS (bound to immutable SetupContext — domain-separated with "IMI/v1/*\0")</text>
+
+  <rect class="ctx" x="34" y="218" width="236" height="112" rx="6"/>
+  <text x="152" y="240" text-anchor="middle" class="lbl">SetupContext</text>
+  <text x="152" y="259" text-anchor="middle" class="sz">XXH3: "IMI/v1/setup\0"</text>
+  <text x="152" y="276" text-anchor="middle" class="sz">BLAKE3: "IMI/v1/setup-blake3\0"</text>
+  <text x="152" y="293" text-anchor="middle" class="sz">SHA2: "IMI/v1/setup-sha2\0"</text>
+  <text x="152" y="313" text-anchor="middle" class="sz">+ image decl + immutable setup</text>
+
+  <path class="arr" d="M 274 246 L 310 246"/>
+  <path class="arr" d="M 274 302 L 310 302"/>
+
+  <rect class="sc" x="316" y="218" width="298" height="52" rx="6"/>
+  <text x="465" y="238" text-anchor="middle" class="lbl">Scope 2 · Encoded Object Trailer</text>
+  <text x="465" y="256" text-anchor="middle" class="sz">"IMI/v1/encoded-check\0" || ctx || frame</text>
+
+  <rect class="sc" x="626" y="218" width="300" height="52" rx="6"/>
+  <text x="776" y="238" text-anchor="middle" class="lbl">Scope 3 · Encoded Tile (in TILE_END)</text>
+  <text x="776" y="256" text-anchor="middle" class="sz">"IMI/v1/tile-check\0" || ctx || tile || fields</text>
+
+  <rect class="sc2" x="316" y="278" width="298" height="52" rx="6"/>
+  <text x="465" y="298" text-anchor="middle" class="lbl">Scope 0 · Group Reconstructed Pixels</text>
+  <text x="465" y="316" text-anchor="middle" class="sz">"IMI/v1/pixel-group\0" || identity || pixels</text>
+
+  <rect class="sc2" x="626" y="278" width="300" height="52" rx="6"/>
+  <text x="776" y="298" text-anchor="middle" class="lbl">Scope 1 · Tile Reconstructed Pixels</text>
+  <text x="776" y="316" text-anchor="middle" class="sz">"IMI/v1/pixel-tile\0" || identity || pixels</text>
+</svg>

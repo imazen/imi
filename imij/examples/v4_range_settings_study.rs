@@ -52,7 +52,7 @@ fn check(native: &[u8], sparse: &[u8], range: &[u8]) {
     let mut crop = vec![0xab; stride * rect.height() as usize];
     let mut out = vec![0; pixels.len()];
     for file in [sparse, range] {
-        assert_eq!(imij::header(file).unwrap().version, 4);
+        assert_eq!(imij::header(file).unwrap().version, 1);
         for workers in [1, 2, 4, 8] {
             imij::decode_into_threads(file, &mut out, row, workers).unwrap();
             assert_eq!(out, pixels);

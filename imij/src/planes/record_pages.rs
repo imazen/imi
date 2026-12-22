@@ -405,7 +405,7 @@ pub(super) fn page_digest(
         put_varint(&mut context, n)
     }
     let mut hash = Hasher::new(HashAlgorithm::Xxh3_128);
-    hash.update(b"IMI/v4/plane-record-page\0");
+    hash.update(b"IMI/v1/plane-record-page\0");
     hash.update(&context);
     hash.update(packed);
     Ok(hash.finish().as_bytes().try_into().unwrap())

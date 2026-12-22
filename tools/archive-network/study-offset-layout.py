@@ -135,7 +135,7 @@ def measure(entries, leaf_size, pack, legacy=False):
             leaves.append(chunk_len(len(leaf)))
             data_start, data_end = offsets[first], offsets[first + count]
             span = data_end - data_start
-            digest = xxhash.xxh3_128(b"IMI/v4/plane-record-page\x00")
+            digest = xxhash.xxh3_128(b"IMI/v1/plane-record-page\x00")
             digest.update(integers(first, count, data_start, span) + leaf)
             root_bytes.extend(integers(span, len(leaf)))
             root_bytes.extend(digest.intdigest().to_bytes(16, "little"))

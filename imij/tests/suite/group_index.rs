@@ -64,10 +64,10 @@ fn indexed_groups_match_basic_records_and_every_pixel_route() {
                     basic.write_group(&raw[start..], info.row_bytes()).unwrap();
                 }
                 let current = basic.finish().unwrap();
-                assert_eq!(imij::header(&current).unwrap().version, 4);
+                assert_eq!(imij::header(&current).unwrap().version, 1);
                 assert_eq!(imij::decode(&current).unwrap(), (info.clone(), raw.clone()));
                 let (file, scratch) = indexed.finish().unwrap();
-                assert_eq!(imij::header(&file).unwrap().version, 4);
+                assert_eq!(imij::header(&file).unwrap().version, 1);
                 assert!(scratch.get_ref().starts_with(b"existing scratch"));
                 assert_eq!(scratch.position() as usize, scratch.get_ref().len());
                 assert!(file.ends_with(b"uIDX"));

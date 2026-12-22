@@ -2250,7 +2250,7 @@ build-atlas outdir photos:
 site-build manifest photos:
     #!/usr/bin/env bash
     set -euo pipefail
-    jq -e '[.datasets[].representations[][]] | length > 0 and all(.kind == "native" and .wireVersion == 4)' {{quote(manifest)}} >/dev/null || { echo "site-build requires a standalone V4 IMI pyramid for every representation" >&2; exit 2; }
+    jq -e '[.datasets[].representations[][]] | length > 0 and all(.kind == "native" and .wireVersion == 1)' {{quote(manifest)}} >/dev/null || { echo "site-build requires a standalone frozen v1 IMI pyramid for every representation" >&2; exit 2; }
     site={{quote(imi_site)}}; new="$site.new"; rm -rf "$new"
     just web-build
     just web-build-explorer

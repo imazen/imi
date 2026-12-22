@@ -6696,7 +6696,7 @@ impl<'a> StreamDecoder<'a> {
         verify: bool,
         admission: &impl crate::parse::limits::Admission,
     ) -> Result<Self, Error> {
-        if crate::parse::header::header_version(data)? == 4 {
+        if crate::parse::header::header_version(data)? == crate::parse::header::HEADER_VERSION {
             let hp = crate::parse::header::read_header_sized(&mut ByteReader::new(data))?;
             admission.header(&hp.header.info, hp.len)?;
             let mut resume = admission.v4_resume();
@@ -6869,7 +6869,7 @@ pub(crate) fn decode_into_threads_observed(
     threads: usize,
     pulse: &dyn Pulse,
 ) -> Result<ImageInfo, Error> {
-    if crate::parse::header::header_version(data)? == 4 {
+    if crate::parse::header::header_version(data)? == crate::parse::header::HEADER_VERSION {
         return crate::v4::decode::threaded(
             data,
             out,

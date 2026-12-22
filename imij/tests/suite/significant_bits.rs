@@ -198,7 +198,7 @@ fn declaration_never_silently_discards_storage_bits() {
     assert_eq!(
         &file[9..15],
         &[
-            4,
+            1,
             0x8a,
             0x01,
             SampleType::U16 as u8,
@@ -249,10 +249,10 @@ fn forged_float_precision_and_unknown_custom_transfer_are_rejected() {
         // Complete header: version 2, present = sample | channels | bits,
         // the sample type, Gray, its bit count, 1x1, default lossless. No
         // payload is needed to prove header validation precedes allocation.
-        let mut file = b"IMIJ\r\n\x87\n".to_vec();
+        let mut file = b"\x89IMI\r\n\x1a\n".to_vec();
         file.extend_from_slice(&[
             8,
-            4,
+            1,
             0x8a,
             0x01,
             sample as u8,

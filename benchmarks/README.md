@@ -1,13 +1,11 @@
 # Benchmarks
 
-Historical per-study raw benchmark tables and experimental study logs were trimmed when
-creating the public `imazen/imi` repository. Summary results and methodology live under
-[docs/EXPERIMENTS.md](../docs/EXPERIMENTS.md), [docs/METRIC_DECISIONS.md](../docs/METRIC_DECISIONS.md),
-and [docs/BENCH_MATRIX.md](../docs/BENCH_MATRIX.md).
+Summary perceptual and codec decisions live in [docs/METRIC_DECISIONS.md](../docs/METRIC_DECISIONS.md).
+Small committed CSV snapshots in this directory (`baseline.csv`, `med_decode.csv`, `row_predictors.csv`) track local decode/predictor baselines.
 
 ## Running benchmarks locally
 
-- Decode/encode microbenchmarks and callgrind instruction counts:
+- Decode/encode microbenchmarks:
   ```sh
   cargo bench -p imij
   ```

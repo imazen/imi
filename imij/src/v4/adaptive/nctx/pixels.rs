@@ -40,7 +40,6 @@ pub(super) trait Sample: bytemuck::Pod + Default + Eq {
     const THRESHOLDS: [u16; 3];
 
     fn from_u16(v: u16) -> Self;
-    #[cfg(feature = "encode")]
     fn to_u16(self) -> u16;
     fn add(self, other: Self) -> Self;
     #[cfg(feature = "encode")]
@@ -63,7 +62,6 @@ impl Sample for u8 {
     fn from_u16(v: u16) -> Self {
         v as Self
     }
-    #[cfg(feature = "encode")]
     #[inline(always)]
     fn to_u16(self) -> u16 {
         u16::from(self)
@@ -110,7 +108,6 @@ impl Sample for u16 {
     fn from_u16(v: u16) -> Self {
         v
     }
-    #[cfg(feature = "encode")]
     #[inline(always)]
     fn to_u16(self) -> u16 {
         self

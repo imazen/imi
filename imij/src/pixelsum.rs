@@ -196,7 +196,7 @@ pub(crate) fn image_count(anim: Option<&[u8]>) -> Result<u64, Error> {
 
 fn descriptor(info: &ImageInfo, ordinal: u64) -> [u8; 34] {
     let mut bytes = [0; 34];
-    bytes[..16].copy_from_slice(b"IMIJ/pSUM/v1\0\0\0\0");
+    bytes[..16].copy_from_slice(b"IMI/v1/pSUM\0\0\0\0\0");
     bytes[16..20].copy_from_slice(&info.width.to_le_bytes());
     bytes[20..24].copy_from_slice(&info.height.to_le_bytes());
     bytes[24] = info.channels as u8;
@@ -412,7 +412,7 @@ pub fn add_pixel_checksum(file: Vec<u8>) -> Result<Vec<u8>, Error> {
     add_pixel_checksum_with(file, HashAlgorithm::DEFAULT)
 }
 
-/// Canonical planar raster digest (`IMIJ/pSUM/pl/v1\0`, §3.6.4).
+/// Canonical planar raster digest (`IMI/v1/pSUM/pl\0\0`, §3.6.4).
 pub fn digest_planar(
     algo: HashAlgorithm,
     info: &crate::PlanarInfo,
@@ -434,7 +434,7 @@ pub(crate) fn digest_planar_checked(
         return Err(Error::InvalidInput("planar pSUM plane count mismatch"));
     }
     let mut hash = Hasher::new(algo);
-    hash.update(b"IMIJ/pSUM/pl/v1\0");
+    hash.update(b"IMI/v1/pSUM/pl\0\0");
     hash.update(&info.width().to_le_bytes());
     hash.update(&info.height().to_le_bytes());
     hash.update(&info.crop_origin().0.to_le_bytes());
@@ -480,12 +480,12 @@ pub(crate) fn digest_planar_checked(
     Ok(hash.finish())
 }
 
-/// Adds a canonical planar `pSUM` chunk (`IMIJ/pSUM/pl/v1\0`) under the default algorithm.
+/// Adds a canonical planar `pSUM` chunk (`IMI/v1/pSUM/pl\0\0`) under the default algorithm.
 pub fn add_planar_pixel_checksum(file: Vec<u8>) -> Result<Vec<u8>, Error> {
     add_planar_pixel_checksum_with(file, HashAlgorithm::DEFAULT)
 }
 
-/// Adds a canonical planar `pSUM` chunk (`IMIJ/pSUM/pl/v1\0`) under `algo` to a complete
+/// Adds a canonical planar `pSUM` chunk (`IMI/v1/pSUM/pl\0\0`) under `algo` to a complete
 /// planar still image, planar animation, or unified planar sequence.
 pub fn add_planar_pixel_checksum_with(
     mut file: Vec<u8>,
@@ -770,59 +770,59 @@ mod tests {
             .map(|p| u8::from_str_radix(core::str::from_utf8(p).unwrap(), 16).unwrap())
             .collect()
     }
-    // Independent fixed vectors: xxHash C 0.8.3, XXH3_64bits, seed 0,
-    // default secret; generated 2026-10-11 from the SPEC 1.4.1 descriptor.
+    // Independent fixed vectors: Go zeebo/xxh3, XXH3_64bits, seed 0,
+    // default secret; generated for frozen v1 domain "IMI/v1/pSUM\0\0\0\0\0".
     // Algorithm reference: https://github.com/Cyan4973/xxHash
     const VECTORS: &[(&str, &str, u64)] = &[
         (
             "gray-u8-zero",
-            "494d494a2f7053554d2f76310000000001000000010000000100000000000000000000",
-            0x5278d81d924584da,
+            "494d492f76312f7053554d000000000001000000010000000100000000000000000000",
+            0x2c79ee8442e9bdd4,
         ),
         (
             "gray-u8-full",
-            "494d494a2f7053554d2f763100000000010000000100000001000000000000000000ff",
-            0xed54542d097ec142,
+            "494d492f76312f7053554d0000000000010000000100000001000000000000000000ff",
+            0x4f62a7a37cb78d1c,
         ),
         (
             "ga-u16-bits",
-            "494d494a2f7053554d2f763100000000020000000100000002010000000000000000ffff00000080ffff",
-            0x0ce75f99e5621295,
+            "494d492f76312f7053554d0000000000020000000100000002010000000000000000ffff00000080ffff",
+            0x1ac31aa4cc56966b,
         ),
         (
             "rgba-f16-specials",
-            "494d494a2f7053554d2f7631000000000100000002000000040200000000000000000080007c017e003c010000fcff7f0000",
-            0x7924c1623f04d7f2,
+            "494d492f76312f7053554d00000000000100000002000000040200000000000000000080007c017e003c010000fcff7f0000",
+            0xbc117ad5db31df4d,
         ),
         (
             "gray-f32-specials",
-            "494d494a2f7053554d2f763100000000020000000100000001050000000000000000000000803412c07f",
-            0x843f4b69c6a77359,
+            "494d492f76312f7053554d0000000000020000000100000001050000000000000000000000803412c07f",
+            0x43e1487e65f4d5f2,
         ),
         (
             "gray-f64-specials",
-            "494d494a2f7053554d2f7631000000000100000002000000010a0000000000000000341200000000f87f000000000000f0ff",
-            0xe16d183fc52a4ddb,
+            "494d492f76312f7053554d00000000000100000002000000010a0000000000000000341200000000f87f000000000000f0ff",
+            0x786989f392524df7,
         ),
         (
             "gray-i32-min",
-            "494d494a2f7053554d2f76310000000001000000010000000104000000000000000000000080",
-            0x77fa7232cd00793a,
+            "494d492f76312f7053554d000000000001000000010000000104000000000000000000000080",
+            0x05e07aad4453d8e7,
         ),
         (
             "gray-u8-ordinal1",
-            "494d494a2f7053554d2f76310000000001000000010000000100010000000000000000",
-            0x83f7814f74758b4d,
+            "494d492f76312f7053554d000000000001000000010000000100010000000000000000",
+            0x525b5417b263d0b4,
         ),
         (
             "gray-u8-geometry2x1",
-            "494d494a2f7053554d2f7631000000000200000001000000010000000000000000000102",
-            0x22d4ded48b3c49ed,
+            "494d492f76312f7053554d00000000000200000001000000010000000000000000000102",
+            0x411f020c9ba35ae5,
         ),
         (
             "gray-u8-geometry1x2",
-            "494d494a2f7053554d2f7631000000000100000002000000010000000000000000000102",
-            0x8959a5424e389f34,
+            "494d492f76312f7053554d00000000000100000002000000010000000000000000000102",
+            0x77326b20c1b82090,
         ),
     ];
     #[test]

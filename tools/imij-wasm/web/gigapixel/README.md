@@ -1,6 +1,6 @@
 # Earth and deep-space explorer
 
-The current [catalog/index/transport inventory](../../../../docs/CATALOGS_AND_TRANSPORT.md)
+The current catalog/index/transport inventory
 distinguishes the native formats from the viewer's JSON catalogs, flat tile
 sidecar, opening cache and physical parts. Its source audit also records the
 remaining legacy per-tile hashing cost; the dated measurements below do not
@@ -12,7 +12,7 @@ layout are in [Site deployment](../../../../docs/SITE_DEPLOY.md).
 
 Pan through NASA's **43,200 × 43,200** Blue Marble western hemisphere,
 Webb's **14,575 × 8,441** Cosmic Cliffs, or ESO's **108,199 × 81,503**
-VISTA Milky Way (**8.82 gigapixels**). None is upscaled. The gallery also holds Wikimedia Commons panoramas, a wafer micrograph and a handscroll scan, each with its credit and license in the catalog and footer ([batch 1](../../../../benchmarks/gallery_scenes_batch1_2026-10-17.md)). These are published
+VISTA Milky Way (**8.82 gigapixels**). None is upscaled. The gallery also holds Wikimedia Commons panoramas, a wafer micrograph and a handscroll scan, each with its credit and license in the catalog and footer (batch 1). These are published
 RGB renderings, not raw scientific detector data. The VISTA original's
 embedded LStar RGB ICC is converted to sRGB; its lossless mode preserves the
 converted RGB8 samples. Source URLs, hashes and credits remain in the catalog.
@@ -79,8 +79,8 @@ ready and currently decoding batches, protects input from HTTP-cache eviction,
 and bounds queued descriptors to 128. Telemetry reports the byte reservation,
 ready batches, storage backpressure and download completion separately.
 Native indexed images and oversized groups still use serial admission.
-[Engine contracts and format review](../../../../docs/BROWSER_ENGINE_AND_FORMAT_FREEZE.md).
-[Chromium held-decode validation](../../../../benchmarks/browser_independent_downloads_2026-10-19.md).
+Engine contracts and format review.
+Chromium held-decode validation.
 - **Re-decode on pan:** bypass decoded/display reuse while keeping compressed
   bytes. It is useful for observing decoder work separately from downloads.
 - **Pulse downloading / Flash pending decode:** independent optional canvas
@@ -136,7 +136,7 @@ region decode reads (`RangeImage.regionRanges`, backed by
 `RegionReader::region_ranges`) without reading payload; each region is then one
 worker job, and a read outside its plan is an error rather than another round.
 There is no separate bitstream parser. Opening still walks the checked headers
-through the digest-bound opening cache. [Planning A/B](../../../../benchmarks/region_plan_2026-10-17.md).
+through the digest-bound opening cache. Planning A/B.
 Transport coalesces touching or
 nearby spans (up to 4 KiB gaps, at most 16 MiB per coalesced span), and limits
 concurrent range fetches to eight. The browser negotiates HTTP/2 or HTTP/3.
@@ -206,7 +206,7 @@ streams source rows through zenresize and encodes fixed-size ordinary tiles;
 the `levels-raw` / `levels-mosaic` commands prepare the full supplied pyramid
 through an overview no larger than 512 pixels per dimension. Its `bootstrap` subcommand records the native indexed reader's opening reads.
 Use fresh output directories. See the command recipes and
-[measured report](../../../../benchmarks/earth_webb_pyramid_2026-10-15.md).
+measured report.
 
 `web-gigapixel-package` creates a fingerprinted JS/WASM module graph and a
 stable `/gigapixel/` entry point. Publish it alongside Codestream Atlas on
@@ -218,14 +218,14 @@ published demo.
 For local testing with the same isolation policy as Pages, run the byte server
 with `IMIJ_DEMO_ISOLATED=0`; the default local server still sends COOP/COEP.
 
-The [fullscreen and VISTA validation report](../../../../benchmarks/eso_gigapixel_2026-10-15.md)
+The fullscreen and VISTA validation report
 records source color handling, native preparation, original-raster ROI checks
 and browser coverage. Offline `psb_srgb` accepts only the bounded merged raw
 RGB8 PSB subset; this is a demo importer, not general PSB format support.
 
 The source size is shown in gigapixels. Auto resolution uses device pixels per CSS pixel; pan coordinates stay in CSS pixels and zoom uses device pixels per image pixel. The transparent bottom-left overlay emphasizes the last nonempty WASM decode in MP/s; cached-only redraws retain that labeled observation. Smaller text shows downloaded bytes, recent network speed, cumulative decoded pixels and scoped memory/cache totals. Two slim bottom bars show actual HTTP and decode how-far fractions, extending beyond the shaded text backing. Index and display phases stay out of the overlay; there is no outer loading border or canvas-throughput metric. HTTP-only time, full-update timing, display density and the time-share pie remain in Technical details. The same compact overlay remains in fullscreen.
 
-Measured VISTA cold/warm timing and the matched incremental-decoder decision are in [the browser density and streaming report](../../../../benchmarks/viewer_border_streaming_2026-10-15.md).
+Measured VISTA cold/warm timing and the matched incremental-decoder decision are in the browser density and streaming report.
 
 When changing zoom levels, compatible cached tiles stay visible and the canvas
 resamples them immediately. Requested-level tiles paint over those previews as
@@ -268,7 +268,7 @@ fallback; a cached transfer is distinguished from a fresh download.
 content-addressed objects and a catalog. `just web-codec-benchmark-check` checks
 the real two-table browser paths. Preparation verifies source-exact lossless
 reconstruction before publication. See the
-[preparation and browser evidence](../../../../benchmarks/viewer_max_effort_2026-10-16.md).
+preparation and browser evidence.
 
 ## Request cancellation
 
@@ -282,7 +282,7 @@ may finish, but obsolete results do not replace the current view.
 
 ## Request tracking
 
-[The requirement inventory](../../../../docs/EXPLORER_REQUIREMENTS.md) separates
+The requirement inventory separates
 published behavior from pending benchmark, imagery and profiling work.
 
 ### Original-resolution overviews
@@ -299,7 +299,7 @@ not a bound on total browser memory.
 Image/index opening and worker initialization run concurrently. Technical
 details report their separate, overlapping durations; do not add them.
 `window.demoStartup` also exposes coordinator-ready and first-tile timings.
-The [overview checks](../../../../benchmarks/explorer_original_overview_2026-10-17.md)
+The overview checks
 compare flattened-cache and ordinary-tile rendered pixels.
 
 ### Gallery and startup diagnostics
@@ -317,7 +317,7 @@ a generated metadata-only catalog. Image payloads remain ordinary HTTPS range re
 Catalog download and coordinator WASM initialization run concurrently.
 `window.demoStartup` separates them; `window.demoState.viewSetup.source`
 separates the selected representation's HEAD, index download plus SHA-256,
-and index parsing. The tile sidecar is currently fetched whole and validated at open, then kept as bytes; entries are materialized per planned tile ([measurement](../../../../benchmarks/gallery_tile_index_2026-10-17.md)): 28 framing
+and index parsing. The tile sidecar is currently fetched whole and validated at open, then kept as bytes; entries are materialized per planned tile (measurement): 28 framing
 bytes plus 44 bytes per 512 × 256 tile, including a 32-byte decoded-pixel hash.
 This is a demo sidecar layout, not a requirement of the IMI codestream.
 Use these measurements to distinguish frontend startup from format/index
@@ -343,7 +343,7 @@ The current-source gate uses actual HTTP 206 responses: one complete portrait
 tile GET feeds two independent worker jobs, clipped output matches native
 pixels, and a cancelled response publishes no prefix or stale cache data. It
 also covers both lossy coders, four SIMD/thread variants and native sample and
-collection fixtures. See [the V4 coverage record](../../../../docs/V4_IMPLEMENTATION.md).
+collection fixtures. See the V4 coverage record.
 
 
 ### Native V4 pyramid representations
@@ -384,4 +384,4 @@ independent regions to its existing worker pool. Native output is currently
 limited to edge-aligned original/reduced views without a supported enclosing
 cSUM. Idle overview and surrounding-region prefetch are available on the
 existing catalog/sidecar routes. See [how to prepare native assets](../../../imij-gigapixel/README.md#native-pyramid-output)
-and the [local single/split browser evidence](../../../../docs/V4_IMPLEMENTATION.md#native-pyramid-producer-and-explorer--2026-11-18).
+and the local single/split browser evidence.

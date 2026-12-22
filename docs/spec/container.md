@@ -4,21 +4,27 @@
 
 Start with the signature, then read the [header](#10-header) to learn
 the dimensions and sample type. Use the [chunk list](#11-chunks) to find
-image data, metadata and checksums. The only supported header version is
-**4**. Reject other versions as `Unsupported`.
+image data, metadata and checksums. The sole frozen header version is
+**1** (under signature `\x89IMI\r\n\x1a\n`). Reject other signatures as
+`NotImij` (including pre-freeze `IMIJ\r\n\x87\n` dev files) and other version
+bytes as `Unsupported`.
 
 ## 1. Container
 
+![IMI v1 file container and header bitfield layout](../diagrams/file-and-header.svg)
+
 ```
-signature    8 bytes   49 4D 49 4A 0D 0A 87 0A  ("IMIJ\r\n\x87\n")
+signature    8 bytes   89 49 4D 49 0D 0A 1A 0A  ("\x89IMI\r\n\x1a\n")
 header_len   varint    n
 header       n bytes   section 1.0
 chunks       ...       until the end of the file
 ```
 
-The signature names the format and catches common transport damage: CR LF
-detects text-mode line-ending conversion, the high-bit byte 0x87 detects
-7-bit transports, and the final LF detects LF to CR LF conversion.
+The signature names the format and catches common transport damage: the high-bit
+byte `0x89` detects 7-bit transports, `IMI` identifies the frozen v1 format
+(cleanly distinct from pre-freeze `IMIJ` development files), CR LF detects
+text-mode line-ending conversion, `0x1A` stops legacy DOS text display, and the
+final LF detects LF-to-CR-LF conversion.
 
 ### 1.0 Header
 
@@ -27,7 +33,7 @@ Every field except width and height has a default; the `present` mask says
 which fields are written, and the defaults never change.
 
 ```
-version       u8      4 (sole wire format; every other version is Unsupported)
+version       u8      1 (sole frozen wire version; every other version is Unsupported)
 present       varint  bit i set: the field marked "bit i" is written;
                       clear: it takes its default (table below); a set bit
                       not defined here is Unsupported
@@ -43,7 +49,7 @@ sample        u8      bit 1   0 u8, 1 u16, 2 f16 (IEEE binary16 bit patterns);
                               wide_samples) (open, 0.3)
 channels      u8      bit 3   1 Gray, 2 GrayAlpha, 3 RGB, 4 RGBA;
                               5 CMYK, 6 Oklab, 7 OklabAlpha, 8 Scalar,
-                              9 Perceptual, 10 PerceptualAlpha (version 4)
+                              9 Perceptual, 10 PerceptualAlpha
 orientation   u8      bit 4   EXIF orientation 1 ..= 8 (1 = as stored);
                               decoders return pixels as stored
 decode_speed  u8      bit 5   decode-complexity tier the encoder chose:
@@ -89,13 +95,15 @@ alpha. It uses the unspecified CICP tuple from the table. The numeric
 encoder uses the stored component directly, including both words of wide
 samples. Channel layout 1 (Gray) continues to describe visual luminance.
 
-Alpha modes 2 and 3 require `alpha_interpretation` and a GrayAlpha/RGBA/OklabAlpha
-stored final slot. Mode 2 declares that slot fully opaque; mode 3 says it is
-undefined padding rather than opacity. These are distinct source declarations,
-not instructions to rewrite samples. All stored slots participate in lossless
-coding, significant-bit declarations and bitmap checksums. Readers preserve the
-declaration and bytes; encoders do not ablate padding or synthesize opaque values.
-Straight/premultiplied retain values 0/1 and their existing encoded bytes.
+Alpha modes 2 and 3 require `alpha_interpretation` (feature bit 11) and a
+packed layout with a stored final alpha/padding slot: `GrayAlpha` (2),
+`RGBA` (4), `OklabAlpha` (7), or `PerceptualAlpha` (10). Mode 2 declares that
+slot fully opaque; mode 3 says it is undefined padding rather than opacity.
+These are distinct source declarations, not instructions to rewrite samples.
+All stored slots participate in lossless coding, significant-bit declarations
+and bitmap checksums. Readers preserve the declaration and bytes; encoders do
+not ablate padding or synthesize opaque values. Straight/premultiplied retain
+values 0/1 and their existing encoded bytes.
 
 
 The bits are ordered by how often the reference encoder writes the field, so
@@ -118,16 +126,25 @@ set bit at an id it does not implement is `Unsupported` (0.1), at whatever
 byte it sits.
 
 **Two ways to write the same header.** The *full* form sets every bit
-(`present` = 0x1FF, varint bytes FF 03) and writes every field, the feature
-mask included (0 when there are none): it reads without the defaults table.
+(`present` = 0x1FF, varint bytes `FF 03`) and writes every field, the feature
+mask included (`0` when there are none): it reads without the defaults table.
 The *masked* form sets only the bits of fields that differ from their
 defaults; encoders write it, and the header of an 8-bit sRGB RGB lossless
-image is four bytes: `02 00 width height`. Decoders accept any mask,
+image is four bytes: `01 00 width height`. Decoders accept any mask,
 including fields written with their default value, and both forms decode to
-the same image description. Examples (masked): lossy QYbr RGBA 64 x 32 is
-`04 09 02 04 40 20` (present = coding | channels; then coding 2, channels 4,
-width, height); a lossy file with seed tables and exact blocks declares
-`features` = 3 in one byte (`04 05 03 01 ...` for XYB RGB).
+the same image description.
+
+**Worked header examples (bytes immediately after the 8-byte signature):**
+- Minimal 1×1 RGB u8 lossless: `04  01 00 01 01` (`header_len=4`, `ver=1`,
+  `present=0`, `width=1`, `height=1`).
+- Same 1×1 image declaring feature bit `20` (`parametric_cicp`) in the feature
+  mask: `07  01 04 80 80 40 01 01` (`header_len=7`, `ver=1`, `present=0x04`
+  bit 2, 3-byte feature bitstring `80 80 40`, `width=1`, `height=1`).
+- Lossy QYbr RGBA 64×32: `06  01 09 02 04 40 20` (`present = coding|channels`,
+  `coding=2`, `channels=4`, `width=64`, `height=32`; `lossy` bit 9 is implied).
+- Lossy XYB RGB with `seed_bank_1` (bit 0) and `exact_blocks` (bit 1):
+  `01 05 03 01 ...` (`present = coding|features`, feature mask `03` comes first,
+  then `coding=1`).
 
 **Internal representation.** Lossless coding stores the samples exactly:
 integer prediction with a per-stripe reversible residual decorrelation
@@ -145,52 +162,20 @@ unsigned integer samples (u8, u16, or u32); float `QYbr` is corrupt on the wire.
 absence preserves the existing defaults. Other extensions use the
 [record list](primitives.md#record-lists-and-identifiers).
 
-| ID | Meaning |
-|---|---|
-| 2 | [Checksum announcement](integrity.md#14-file-checksum-csum) |
-| 4 | DATA locator, below |
-| 6 | [Floating-point guarantees](bounds.md) |
-| 8 | [Metadata resource hint](../../SPEC_V4.md#metadata-resource-hint) |
-| 31 | [Parametric color](../../SPEC_V4.md#parametric-cicp) |
-| 33 | [Planar image layout](planes.md#planar-images) |
+| ID | Class | Meaning |
+|---|---|---|
+| 2 | ignorable | [Checksum announcement](integrity.md#14-file-checksum-csum) |
+| 6 | ignorable | [Floating-point guarantees](bounds.md#14-reconstructed-floating-point-guarantees) |
+| 8 | ignorable | [Metadata resource hint](../../SPEC_V1.md#metadata-resource-hint) |
+| 31 | critical | [Parametric color](../../SPEC_V1.md#parametric-cicp) (feature 20) |
+| 33 | critical | [Planar image layout](planes.md#planar-images) (feature 21) |
 
-IDs 1 and 3 are unassigned. Reject them as `Unsupported`.
-Writers keep the records in
-increasing id order when they add one to a finished file. Changing a default
-requires a new header version, which older readers reject.
-
-V4 additionally defines ignorable header record 6 for
-[reconstructed floating-point guarantees](bounds.md#14-reconstructed-floating-point-guarantees).
-
-**DATA locator** (record 4, even: ignorable). Written by writers that know
-every byte up to the end of DATA's head before they write the header
-(writers buffer up to the start of DATA; metadata such as ICC, Exif and XMP
-stays before DATA, where a streaming decoder needs it):
-
-```
-prefix       varint    bytes from the DATA chunk's tag to the end of its
-                       head (2, 2.8: through the head's record list and,
-                       lossy, its nested heads), where the first unit
-                       record starts
-count        varint    chunks between the header and DATA
-lengths      count x varint: each chunk's whole length (tag, length varint,
-                       payload), in file order
-```
-
-The chunks start right after the header; DATA starts after the last one.
-A reader that uses the locator first checks it against the file: every
-listed chunk's header (fetched in one batch with the DATA prefix) must have
-a valid tag that is not DATA or an unknown critical tag, a length field
-that makes the chunk exactly its listed length, and the chunk after them
-must be DATA with a head that ends exactly at `prefix`. When anything
-disagrees (a stale locator after an editor changed the chunks, or any other
-mismatch), the reader ignores the locator and walks the chunks. Writers rewrite the locator whenever
-they change the chunks before DATA. A `cSUM` chunk before DATA (1.4) is
-listed like any other; the checksum covers the locator, so a writer settles
-the locator (with the chunk's length, which follows from the covered length)
-before it computes the digests. Nested files (frames and pages after the
-first, previews, plane tiles, the gain map image) carry none: their reader
-already holds their bytes.
+IDs 1 and 3 are unassigned (`Unsupported`). Writers keep records in strictly
+increasing ID order. Unknown even IDs (including historical ID 4) are skipped as
+ignorable when well-framed; writers do NOT emit record 4. Indexed random access
+uses the directory placement prefix after setup ([SPEC_V1.md §6](../../SPEC_V1.md#6-one-index-schema-including-model-definitions)).
+Changing a default requires a new header version, which v1 readers reject as
+`Unsupported`.
 
 ### 1.1 Chunks
 
@@ -206,7 +191,7 @@ Tag letter case carries the chunk's handling, as in [PNG](../REFERENCES.md#stand
 |---|---|---|
 | 1st | critical: a decoder that does not know the tag fails (`Unsupported`) | ancillary: skipped when unknown |
 | 2nd | public (defined here) | private |
-| 3rd | (reserved, upper case) | |
+| 3rd | reserved: writers emit uppercase | readers check ASCII letters and 1st-letter criticality only (e.g. bounded unknown `abcd` is skipped as ancillary) |
 | 4th | unsafe to copy into an edited file whose pixels changed | safe to copy |
 
 An **open** chunk (length 0) runs until its payload ends by its own rules.
@@ -247,40 +232,47 @@ error with fewer rows delivered than a row-by-row nested decode would
 | `mDCv` | 24 bytes: SMPTE ST 2086 mastering display, as PNG `mDCV` |
 | `dWHI` | 4 bytes: finite, strictly positive IEEE 754 binary32, big-endian; diffuse white luminance in cd/m² |
 | `cLLI` | 8 bytes: MaxCLL, MaxFALL (two u32 big-endian values in 0.0001 cd/m² units, as PNG third-edition `cLLI`; zero means unknown) |
-| `pRVW` | preview layer: a complete nested IMI file (e.g. a 50% downscale), repeatable; placed before `DATA` so it can be read from a file prefix |
+| `pRVW` | preview layer: a complete nested IMI file (e.g. a 50% downscale), repeatable; writers place before `DATA` so prefix reads see it |
 | `gMAP` | ISO 21496-1 gain map (1.2) |
-| `aNIM` | animation / pages control (1.3), before `DATA` |
-| `fRAM` | a further frame or page (1.3), after `DATA`, repeatable |
-| `cSUM` | optional file checksum in pieces (1.4); anywhere after the header |
-| `pSUM` | optional decoded bitmap digest table (1.4.1); before `DATA`, at most once |
+| `aNIM` | animation / pages control (1.3); MUST appear before `DATA`, at most once |
+| `fRAM` | a further frame or page (1.3), repeatable; writers place after `DATA` |
+| `cSUM` | optional file checksum in pieces (1.4); anywhere after the header, at most once |
+| `pSUM` | optional decoded bitmap digest table (1.4.1); MUST appear bounded before `DATA`, at most once |
 | `cALB` | calibration, units and missing data of each channel (1.5) |
 | `aXES` | axes, per-level transforms, affine and pixel convention (1.5) |
-| `sDEF` | advisory sequence metadata defaults (1.5) |
+| `sDEF` | advisory sequence metadata defaults (1.5); MUST appear bounded before `DATA`, at most once |
 | `cORD` | integer coordinates on the image's non-raster axes (1.5) |
-| `kVAL` | typed item key/value attributes ([structured metadata](../STRUCTURED_DATA.md)) |
+| `kVAL` | typed item key/value attributes ([structured metadata](metadata.md)) |
 | `sMDT` | structured metadata: schema id + text, JSON or CBOR (1.5), repeatable |
 | `cATG` | categories: value to color, name and description per channel (1.5) |
-| `pREC` | V4 native plane record with a local ordinal ([V4 §1.3](planes.md#13-paged-native-records-and-forward-publication)) |
-| `pIPG` | V4 page of native plane record lengths ([V4 §1.3](planes.md#13-paged-native-records-and-forward-publication)) |
-| `pIDX` | plane, level and attachment directory, with V4 image views and page references |
-| `sLOC` | fixed end locator for the plane directory |
-| `uIDX` | trailing unit index (2.7): after `DATA` (before it: `Corrupt`), the file's last chunk |
+| `pREC` | native plane record with a local ordinal ([Paged native records](planes.md#13-paged-native-records-and-forward-publication)) |
+| `pIPG` | page of native plane record lengths ([Paged native records](planes.md#13-paged-native-records-and-forward-publication)) |
+| `pIDX` | plane, level and attachment directory, with image views and page references |
+| `sLOC` | fixed 37-byte end locator for the plane directory |
+| `uIDX` | trailing unit index (`SPEC_V1.md` §6): MUST appear bounded after `DATA` as the file's final chunk |
 
-The table lists public chunk spellings across the supported versions. Version
-and container rules determine which chunks may appear together. Archive magic,
-inner numeric record kinds and V4 scoped check suites have separate registries.
+The table lists public chunk spellings. Version and container rules determine
+which chunks may appear together. Archive magic, inner numeric record kinds and
+scoped check suites have separate registries.
 
-`iCCP`, `eXIf`, `xMPp`, `mDCv`, `cLLI`, `dWHI`, `gMAP`, `aNIM`, `cSUM`, `uIDX` and `DATA` occur at most once. A reader that disables checksum verification still rejects
-a repeated `cSUM` chunk. V4 rejects historical four-byte `cLLI` payloads.
+**Singleton & placement rules.** `iCCP`, `eXIf`, `xMPp`, `mDCv`, `cLLI`, `dWHI`,
+`gMAP`, `aNIM`, `sDEF`, `cSUM`, `pSUM`, `uIDX`, and `DATA` occur at most once
+(note that `mCMP` counts against the singleton identity of its wrapped `iCCP`,
+`eXIf`, or `xMPp` tag). A reader that disables checksum verification still
+rejects a repeated `cSUM` chunk. At the chunk layer, `aNIM`, `sDEF`, and `pSUM`
+MUST precede `DATA` (`Corrupt` after `DATA`), and `uIDX` MUST follow `DATA` as
+the final chunk (`Corrupt` before `DATA` or when followed by another chunk).
+Writers place early metadata (`iCCP`, `gMAP`, `pRVW`) before `DATA` and `fRAM`
+chunks after `DATA`; at the shared chunk layer, a bounded `fRAM` before `DATA`
+or a bounded `pRVW` after `DATA` is accepted by whole-file readers, while
+prefix-only readers (`previews`, `header`, primary-only readers) stop at `DATA`
+and therefore only see `pRVW` chunks placed before `DATA`.
 Any other ancillary tag carries application data (libraries return it as is).
-Writers place metadata a streaming decoder needs early (`iCCP`, `gMAP`,
-`pRVW`) before `DATA`; anything may follow `DATA`, and a trailing unit index
-comes last.
 
 `cLLI` payloads are always 8 bytes (two u32 big-endian values in 0.0001 cd/m²
 units); other lengths are `Corrupt`. No pixel values depend on this record;
-renderers may use it for tone mapping. See [PNG import and HDR
-metadata](../PNG_IMPORT.md) for the source-format mapping.
+renderers may use it for tone mapping. See PNG import and HDR
+metadata for the source-format mapping.
 
 `dWHI` is an explicit absolute-luminance anchor: the luminance represented
 by relative-linear white (1.0), independent of peak content or display
@@ -389,18 +381,21 @@ or an image without the IMI signature may be skipped.
 
 ## Explicit source precision (2026-10-04)
 
-The `sig_bits` header field (section 1.0, present bit 7) declares each
-source component's significant integer bits, one byte per channel, each in
-`1..=storage_bits`; floating components must declare all storage bits. Zero
-or oversized widths are corrupt. Full-storage encodes omit the field in the
-masked form.
+In packed images, the `sig_bits` header field (section 1.0, present bit 7)
+declares each source component's significant integer bits, one byte per channel,
+each in `1..=storage_bits`; floating components must declare all storage bits,
+and zero or oversized widths are `Corrupt`. Full-storage encodes omit the field
+in the masked form. (In planar images with `HEADER_PLANAR` record 33, `F_BITS`
+is clear in the outer header and each plane's `sig_bits` byte instead uses `0`
+for full depth—required for all floats—or `1..=storage_bits - 1` for custom
+integer precision; see [Planar images](planes.md#planar-images).)
 
 Lossy unsigned samples use the declared right-aligned code range, independently
 per source component. They are normalized before color conversion and rounded
 directly back to the declared grid. Lossless coding still preserves all stored
 bits. Source declarations do not reduce color-transform or coefficient widths.
-See [Channel precision](../CHANNEL_PRECISION.md) for numerical contracts and
-[Plane precision](../PLANE_PRECISION.md) for indexed-tile binding.
+See [Channel precision](numeric.md) for numerical contracts and
+[Plane precision](planes.md) for indexed-tile binding.
 
 ## Signed 8/16-bit and 64-bit samples (2026-10-08)
 
@@ -408,6 +403,50 @@ Features `signed_samples` (i8, i16; Lossless 0.2) and `wide_samples` (u64,
 i64, f64; Extended 0.2): sample types 6-10 in 1.0, order maps and coded
 words in 2.1, slots in 2.2, output in section 4. Complex samples are a
 plane-pair convention (roles 12 and 13 in the plane directory,
-[Planes and ROI](../PLANES_AND_ROI.md#complex-planes)), not a sample type.
+[Planes and ROI](planes.md)), not a sample type.
 The design, the profile choice and measurements are in
-[Sample types](../SAMPLE_TYPES.md).
+[Sample types](numeric.md).
+
+## Complete end-to-end byte walkthrough
+
+### Minimal 1×1 Gray U8 Zstd file (129 bytes, pixel `0x42`)
+
+```text
+Offset  Bytes                                             Meaning
+0x00    89 49 4d 49 0d 0a 1a 0a                           Frozen v1 signature
+0x08    08                                                header_len = 8
+0x09    01                                                version = 1
+0x0a    0c                                                present = 0x0C (bit 2 features + bit 3 channels)
+0x0b    80 80 08                                          features = 1 << 17 (zstd_groups)
+0x0e    01                                                channels = 1 (Gray; default coding=0, sample=U8)
+0x0f    01 01                                             width = 1, height = 1
+0x11    44 41 54 41                                       chunk tag = "DATA"
+0x15    6c                                                chunk_len_plus_1 = 108 => DATA payload = 107 bytes
+0x16    0c                                                setup_len = 12 bytes (0x17..0x22)
+0x17    01 40 00                                          tile_cols=1, tile_rows=64, tile_order=0
+0x1a    0c 01 01 00 04 01 01 10                           numeric head: present=0x0C (H_NO_RANS|H_ZSTD_GROUPS),
+                                                          lanes=1, stripe_rows=1, group_cols=0,
+                                                          scoped_checks: scopes=4 (encoded objects), count=1, suite=1 (XXH3-128), width=16, param_len=0
+0x23    02 16 15 ...                                      directory placement = 2 (Front), len=22, 1-tile front uIDX (kind 21)
+0x3b    41 11 00 [16-byte XXH3-128]                       TILE_BEGIN (kind 65, len=17): tile_id=0 + scope-2 digest
+0x4e    3b 1c 00 02                                       UNIT_STRIPE (kind 59, len=28): unit_id=0, selector=0x02 (filter 0 Raw, method 2 Zstd)
+0x52    28 b5 2f fd 20 01 0b 00 00 42                     Zstd single-segment frame (content_size=1, raw block => 0x42)
+0x5c    [16-byte XXH3-128]                                UNIT_STRIPE scope-2 encoded-object digest
+0x6c    43 13 00 31 01 [16-byte XXH3-128]                 TILE_END (kind 67, len=19): tile_id=0, bytes_before_end=49, child_count=1 + digest
+```
+
+Note the two length conventions: the outer `DATA` chunk encodes `len + 1` (`0x6c = 108`
+for a 107-byte bounded payload; `0x00` means an **open** `DATA` chunk extending until a
+sentinel or tail `uIDX`), whereas `setup_len` (`0x0c = 12`) and framed object lengths
+(`kind`, `len`, `body` inside `DATA`) are exact byte lengths without `+ 1`.
+
+### Open `DATA` with tail `uIDX`
+
+When streaming forward without knowing total `DATA` length upfront, write:
+1. `DATA` chunk header with `len_plus_1 = 0x00` (open `DATA`),
+2. `setup_len`, `immutable_setup`, and `directory_placement = 1` (Tail),
+3. All framed objects (`TILE_BEGIN`, units, `TILE_END`, ...) consecutively,
+4. Explicit end-of-DATA marker object `kind = 0, len = 0` (`00 00`),
+5. A bounded `uIDX` chunk (`"uIDX"`, `len_plus_1`, directory entries whose relative
+   offsets are measured from the first byte after `directory_placement`, i.e., byte 0 of
+   the first framed object!).

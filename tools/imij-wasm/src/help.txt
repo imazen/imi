@@ -47,11 +47,9 @@ Lossy (--lossy): --quality F --effort F --color xyb|qybr
   --entropy runlevel|splithuf
   --decode-speed compact|balanced|fast|fastest  (overrides --entropy)
   --compact-streams on|off --stripe-block-rows N
-  --column-groups auto|none|N --aq-gamma F --aq-r0 F
-  --layout-1..3 TRANSFORM[,SAMPLING]  transform dct8|dct4|dct2|adaptive4,
-  sampling full|h|v|both; planes in Y/X/B-Y or Y/Co/Cg order
+  --column-groups auto|none|N --small-transforms on|off
   --round F --zero-bias on|off --adaptive-partitions on|off
-  --ac-scale 0.25|0.5|1|2|4 --exact-blocks auto|off|F --local-ans-contexts on|off
+  --ac-scale 0.25|0.5|1|2|4 --exact-blocks auto|off|F
   --max-ac-tables N --channel-mul F,F,F --matrix N
   (lab encoder flags lf-pred/rdoq are deliberately absent: their output
   is not decodable, which would defeat encode->trace flows)
@@ -60,5 +58,5 @@ encode prints a one-line JSON summary to stderr.
 
 Use imij-wasm validate --help for strict validation and its resource limits.
 Validation requires positional input files and fully decodes every known image.
-V3 rejects the retired native-JPEG experiment; upgrading it is not supported.
+Frozen v1 rejects retired pre-freeze wire formats.
 Use --help or -h to print this text. Invalid commands exit with status 2.

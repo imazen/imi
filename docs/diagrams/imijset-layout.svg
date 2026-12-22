@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 350" role="img" aria-labelledby="title desc">
+  <title id="title">IMIJ-Set v2 Archive Layout, B-Tree Index, and Pyramid/Sequence Extensions</title>
+  <desc>Append-only IMIJ-set v2 file layout with kind-6 branches, kind-8 MinLZ-packed leaf pages, 136-byte IMIJSET\x02 tail commit footer, and pyramid/sequence blobs.</desc>
+  <defs>
+    <style>
+      .bg { fill: #0f172a; }
+      .panel { fill: #111827; stroke: #334155; stroke-width: 1.5; rx: 10; }
+      .title { font: 700 16px ui-sans-serif, system-ui, sans-serif; fill: #f1f5f9; }
+      .sub { font: 500 12px ui-sans-serif, system-ui, sans-serif; fill: #94a3b8; }
+      .lbl { font: 700 12px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #f8fafc; }
+      .sz { font: 500 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #cbd5e1; }
+      .blob { fill: #09291a; stroke: #34d399; stroke-width: 1.5; }
+      .idx { fill: #231136; stroke: #a78bfa; stroke-width: 1.5; }
+      .ftr { fill: #311036; stroke: #e879f9; stroke-width: 1.5; }
+      .ext { fill: #0c2238; stroke: #38bdf8; stroke-width: 1.5; }
+      .arr { stroke: #e879f9; stroke-width: 1.8; fill: none; marker-end: url(#arrow); }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#e879f9"/>
+    </marker>
+  </defs>
+  <rect class="bg" width="960" height="350" rx="12"/>
+  <text x="24" y="34" class="title">IMIJ-Set v2 (.imijset): Append-Only Keyed Archive &amp; Pyramid/Sequence Extensions</text>
+  <text x="24" y="53" class="sub">Start at EOF − 136 bytes · footer verifies itself + root page digest · keys map directly to .imi blobs or catalogs</text>
+
+  <!-- Main archive file -->
+  <rect class="panel" x="20" y="68" width="920" height="130" rx="10"/>
+  <text x="34" y="88" class="sub">APPEND-ONLY ARCHIVE STREAM (segments chain via prev_end; earlier generations remain intact)</text>
+
+  <rect class="blob" x="34" y="100" width="232" height="84" rx="6"/>
+  <text x="150" y="122" text-anchor="middle" class="lbl">Blob Payloads</text>
+  <text x="150" y="140" text-anchor="middle" class="sz">Key 0: optional catalog</text>
+  <text x="150" y="156" text-anchor="middle" class="sz">Keys 1..N: .imi files /</text>
+  <text x="150" y="172" text-anchor="middle" class="sz">sidecars / attachments</text>
+
+  <rect class="idx" x="276" y="100" width="218" height="84" rx="6"/>
+  <text x="385" y="122" text-anchor="middle" class="lbl">Leaf Pages (kind 0/2/7/8)</text>
+  <text x="385" y="140" text-anchor="middle" class="sz">Columnar: keys, offsets,</text>
+  <text x="385" y="156" text-anchor="middle" class="sz">lengths, prefixes, digests,</text>
+  <text x="385" y="172" text-anchor="middle" class="sz">summaries (kind 8 = MinLZ)</text>
+
+  <rect class="idx" x="504" y="100" width="210" height="84" rx="6"/>
+  <text x="609" y="122" text-anchor="middle" class="lbl">Branch Pages (kind 6/8)</text>
+  <text x="609" y="140" text-anchor="middle" class="sz">Max key, offset, length,</text>
+  <text x="609" y="156" text-anchor="middle" class="sz">child digest + W/H, CICP,</text>
+  <text x="609" y="172" text-anchor="middle" class="sz">filename range pruning</text>
+
+  <rect class="ftr" x="724" y="100" width="202" height="84" rx="6"/>
+  <text x="825" y="120" text-anchor="middle" class="lbl">Tail Footer (136 B)</text>
+  <text x="825" y="138" text-anchor="middle" class="sz">magic: "IMIJSET\x02"</text>
+  <text x="825" y="154" text-anchor="middle" class="sz">root_off/len + root_digest</text>
+  <text x="825" y="170" text-anchor="middle" class="sz">entries, gen, algo, ftr_digest</text>
+
+  <!-- Extensions -->
+  <rect class="panel" x="20" y="212" width="920" height="122" rx="10"/>
+  <text x="34" y="232" class="sub">ARCHIVE EXTENSIONS (stored as ordinary keyed blobs — zero outer format changes)</text>
+
+  <rect class="ext" x="34" y="244" width="436" height="76" rx="6"/>
+  <text x="252" y="264" text-anchor="middle" class="lbl">Key 0 · Flat Pyramid Catalog ("IMIJPAT\x01")</text>
+  <text x="252" y="282" text-anchor="middle" class="sz">Level descriptors: divisor, dims, tile_w/h, Row or Morton order</text>
+  <text x="252" y="299" text-anchor="middle" class="sz">Tile key = base_key + morton_2d(tx, ty) → contiguous leaf range reads</text>
+
+  <rect class="ext" x="486" y="244" width="440" height="76" rx="6"/>
+  <text x="706" y="264" text-anchor="middle" class="lbl">Sidecar · Sequence Seek Index ("IMIJSEQ\x05")</text>
+  <text x="706" y="282" text-anchor="middle" class="sz">96-byte header + fixed-stride records (fRAM off/len, prior ordinal)</text>
+  <text x="706" y="299" text-anchor="middle" class="sz">O(1) seek into multi-frame .imi with ordinal-bound record digests</text>
+</svg>

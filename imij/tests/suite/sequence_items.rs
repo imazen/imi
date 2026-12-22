@@ -19,8 +19,8 @@ fn indexed_frame_prefix_requires_a_supported_outer_version() {
     // A bounded fRAM: five control bytes and one byte of nested data,
     // whose bytes are fetched separately from this prefix.
     let prefix = b"fRAM\x07\x00\x00\x00\x01\x00";
-    imij::check_indexed_frame_prefix(prefix, 4, 1, 1, None).unwrap();
-    for version in [0, 1, 2, 3, 5, 255] {
+    imij::check_indexed_frame_prefix(prefix, 1, 1, 1, None).unwrap();
+    for version in [0, 2, 3, 4, 5, 255] {
         assert_eq!(
             imij::check_indexed_frame_prefix(prefix, version, 1, 1, None),
             Err(Error::Unsupported("unknown header version")),

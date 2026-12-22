@@ -38,7 +38,7 @@ impl CodingProfile {
     }
 
     pub(crate) fn check_header(self, header: &Header) -> Result<(), Error> {
-        if header.version != 4 {
+        if header.version != crate::parse::header::HEADER_VERSION {
             return Err(Error::Unsupported("V4 coding profile requires version 4"));
         }
         self.check_image(&header.info, header.coding)

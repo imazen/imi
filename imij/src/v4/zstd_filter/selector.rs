@@ -9,16 +9,26 @@ pub(crate) struct Candidate {
 }
 
 impl Candidate {
-    pub(super) fn emit_with(&self, comp: &mut dict::GroupCompressor) -> Result<Vec<u8>, Error> {
+    pub(super) fn emit_with_pulse(
+        &self,
+        comp: &mut dict::GroupCompressor,
+        pulse: &dyn Pulse,
+    ) -> Result<Vec<u8>, Error> {
         let mut out = Vec::with_capacity(1 + self.body.len() / 2 + 64);
         out.push(super::super::group_header(super::super::ZSTD, self.filter));
-        comp.compress(&mut out, &self.body)?;
+        comp.compress_with_pulse(&mut out, &self.body, pulse)?;
         Ok(out)
     }
 
+    #[cfg(test)]
     pub(super) fn emit(&self, level: i32) -> Result<Vec<u8>, Error> {
         let mut comp = dict::GroupCompressor::new(level);
-        self.emit_with(&mut comp)
+        self.emit_with_pulse(&mut comp, &how_far::NoPulse)
+    }
+
+    pub(super) fn emit_pulse(&self, level: i32, pulse: &dyn Pulse) -> Result<Vec<u8>, Error> {
+        let mut comp = dict::GroupCompressor::new(level);
+        self.emit_with_pulse(&mut comp, pulse)
     }
 }
 
@@ -204,7 +214,7 @@ pub(crate) fn select_group_candidate_rect_with_mode(
     let mut consider = |candidate: Candidate| -> Result<(), Error> {
         check_cancel(pulse)?;
         if candidate.body.len() <= MAX_ZSTD_GROUP_RAW_BYTES {
-            let len = screen.compressed_len(&candidate.body)?;
+            let len = screen.compressed_len_with_pulse(&candidate.body, pulse)?;
             if best.as_ref().is_none_or(|&(_, best_len)| len < best_len) {
                 best = Some((candidate, len));
             }
@@ -298,7 +308,7 @@ pub(crate) fn select_group_candidate_rect_with_mode(
     )?;
     let (winner, _) = best.ok_or(Error::TooLarge)?;
     check_cancel(pulse)?;
-    let packet = winner.emit(level)?;
+    let packet = winner.emit_pulse(level, pulse)?;
     check_cancel(pulse)?;
     Ok((winner, packet))
 }

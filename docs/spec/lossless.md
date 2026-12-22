@@ -4,48 +4,56 @@
 
 ## 2. DATA chunk
 
-The payload's grammar follows from the header's `coding`: a lossless head
-(below) or a lossy head (2.8), then the unit records (2.7), which fill the
-rest of the payload.
+A `DATA` payload always uses the framed layout in [SPEC_V1.md](../../SPEC_V1.md#2-payload-setup):
+`setup_len`, immutable setup (`numeric_setup` or `lossy_setup` + optional
+`scoped_checks`), directory placement prefix (`0 none` / `1 tail` / `2 front`),
+and then framed spatial tiles (`TILE_BEGIN` 65, framed unit objects 51/53/55/57/59,
+model definitions 63, ignorable even objects, `TILE_END` 67). Tile traversal order
+can visit multiple rows inside one tile column before advancing to the next tile
+column (`SPEC_V1.md` §5.1).
+
+The subgrammar below defines the **`numeric_head`** embedded inside standalone
+[numeric setup](numeric.md#21-numeric-setup) (and, with `lanes`, `stripe_rows`,
+and `group_cols` omitted and `present` restricted to bits `0..=1`, inside nested
+lossy numeric model definitions of record `63`):
 
 ```
 present      varint    bit 0: palette stripes may occur (2.5);
                        bit 1: a head record list follows the models;
-                       bit 2: H_NO_RANS (requires bit 3 or 6, 12.1);
-                       bit 3: H_ZSTD_GROUPS (12.1);
-                       bit 4: H_ZSTD_DICT (12.1);
-                       bit 5: H_ADAPTIVE_MODELS (numeric.md);
-                       bit 6: H_FAST_LZ (12.1);
+                       bit 2: H_NO_RANS (standalone only; requires bit 3 or 6,
+                              lanes = 1; omits maps, models_len and models);
+                       bit 3: H_ZSTD_GROUPS (standalone only, filters.md);
+                       bit 4: H_ZSTD_DICT (standalone only, zstd.md);
+                       bit 5: H_ADAPTIVE_MODELS (standalone only, numeric.md);
+                       bit 6: H_FAST_LZ (standalone only, filters.md);
                        other bits: Unsupported
-lanes        u8        L, 1..=16
-stripe_rows  varint    H > 0
-group_cols   varint    G: 0 = no column groups, else 1..width-1 (2.3)
-channel maps per coded channel (2.1): mode u8, bits u8, value (u16 for 8-
-             and 16-bit samples, u32 for 32- and 64-bit samples), then
-             for map mode 9 its value table (varints)
-models_len   varint    bytes of the models bit stream
-models       bit stream: one model per slot (section 3), then, when
-             present bit 0 is set, the palette index model (depth 8, no
-             cross context); writers pad the last byte with zero bits,
-             decoders ignore what follows the last model (3.3)
+lanes        u8        L, 1..=16 (standalone only; omitted in record 63)
+stripe_rows  varint    H > 0 (standalone only; omitted in record 63)
+group_cols   varint    G: 0 = no column groups, else 1..width-1 (standalone only)
+channel maps [unless H_NO_RANS] per coded channel (2.1): mode u8, bits u8,
+             value (u16 for 8- and 16-bit samples, u32 for 32- and 64-bit
+             samples), then for map mode 9 its value table (varints)
+models_len   varint    [unless H_NO_RANS, or H_ADAPTIVE_MODELS with bit 0 clear]
+                       bytes of the models bit stream
+models       [when models_len present] bit stream: one model per slot
+             (section 3; omitted when H_ADAPTIVE_MODELS is set), then, when
+             present bit 0 is set, the palette index model (depth 8, no cross
+             context); writers pad the last byte with zero bits, decoders
+             ignore what follows the last model (3.3)
 records_len  varint    (present bit 1) bytes of the head record list
-records      the head record list (section 1):
-               id 10   (ignorable) the unit table hint (2.7)
-               id 12   (ignorable) the unit table reservation (2.7)
+records      (present bit 1) the head record list (section 1):
                id 19  (critical) near-lossless bounds (2.6; feature
-                      near_lossless)
-               id 35  (critical) the template tables (2.14; feature
-                      template_palettes)
-               other even ids: skipped; other odd ids: Unsupported
-units        ceil(height / H) x NG unit records (2.7), stripe-major, then
-             column group: each the stripe (2.4) of that group
+                      near_lossless; forbidden under H_NO_RANS or nested)
+               id 35  (critical) template palette tables (2.14; feature
+                      template_palettes; forbidden under H_NO_RANS or nested)
+               legacy ids 10 and 12: Corrupt; legacy id 37 / other odd ids:
+               Unsupported; other even ids: skipped
 ```
 
-A writer can emit each unit record as it finishes it (a streaming writer
-that does not hold the whole payload): every record carries its length. A
-decoder that holds the payload finds any unit from the unit table hint, when
-the head has one, from the trailing unit index the head points to, or by
-walking the records.
+In standalone numeric setup, `adaptive_table` (bit 5) and `zstd_shared_field`
+(bit 4) immediately follow `records` (in that order), followed by optional
+`scoped_checks`. The framed kind-59 stripe objects then follow the directory
+placement prefix in spatial-tile order (`SPEC_V1.md` §§5.1–6).
 
 ### 2.1 Channel maps
 
@@ -81,8 +89,9 @@ For 32-bit coded words, Replicate and Scale are allowed with `bits <= 16`
 lo word of a 64-bit channel; F16InF32 only for f32 samples, `bits = 16`;
 UnormF32 only for f32 samples, `bits` 1..=16; Offset only for 32- and 64-bit
 samples; FloatShift only for f16 and f32 samples, `bits` 1..=`D - 1`.
-`value` is read for every map and used only by Const and Offset (writers
-write 0 for the others).
+`value` is read for every map and used by **Const** (order-domain constant),
+**Offset** (base offset), and **Table** (`value = entry_count - 1`, followed by
+the delta-coded table `T` below); writers write `0` for all other modes.
 
 **Const values are order-domain values.** The expansions above produce the
 order-mapped sample `o` (below), and Const's `value` is such an `o`: a
@@ -95,6 +104,14 @@ its real precision whether it is MSB-aligned (Shift), bit-replicated
 (Replicate), range-scaled (Scale) or LSB-aligned (Lsb with bits < 16), and
 how 0/max alpha codes as a 1-bit channel. The encoder picks the smallest
 `bits` whose mapping reproduces every sample exactly.
+
+**Const vs depth-0 `Lsb` slots:** `MapMode::Const` (mode `4`, valid only for
+alpha or 64-bit lo words) omits the channel from the slot list completely (so
+an RGBA image with `Const` alpha has **3** coded slots and **3** models, never
+4). By contrast, an ordinary `MapMode::Lsb` (mode `0`) with `bits = 0` IS a
+present coded slot in the slot list and carries a model whose hybrid-integer
+value alphabet has `2^0 = 1` value symbol (symbol `0`) followed by its run
+tokens (`k = 0, m = 0`).
 
 Samples are first mapped to order-preserving unsigned integers (each an
 involution); maps apply to the result `o`:
@@ -110,10 +127,25 @@ involution); maps apply to the result `o`:
   word is coded as is (`o = l`). Float maps 5 and 6 do not apply to either
   word.
 
+> **Baseline vs wide byte-filter float order maps (do not confuse!):**
+> Baseline rANS (`lossless.md`) flips only the low `D - 1` bits of negatives
+> (an involution that keeps the sign bit); wide byte filters 12–13
+> ([byte-filters.md](byte-filters.md#wide-words)) flip all bits of negatives
+> and flip the sign bit of non-negatives (`!v` vs `v ^ MSB`, monotone total
+> order). Compare on IEEE binary32:
+>
+> | Value | Raw `u32` | Baseline rANS `o` | Wide filter 12/13 `ord` |
+> |---|---|---|---|
+> | `-NaN` | `0xFFFF_FFFF` | `0x8000_0000` | `0x0000_0000` |
+> | `-1.0` | `0xBF80_0000` | `0xC07F_FFFF` | `0x407F_FFFF` |
+> | `-0.0` | `0x8000_0000` | `0xFFFF_FFFF` | `0x7FFF_FFFF` |
+> | `+0.0` | `0x0000_0000` | `0x0000_0000` | `0x8000_0000` |
+> | `+1.0` | `0x3F80_0000` | `0x3F80_0000` | `0xBF80_0000` |
+
 The lo word is not order-mapped so that zero low bits stay zero whatever the
 sign: f64 samples widened from f32 code a 3-bit lo word under a Shift map
 for negative samples too. Prediction treats the two words as independent
-32-bit channels ([Sample types](../SAMPLE_TYPES.md) discusses and
+32-bit channels ([Sample types](numeric.md) discusses and
 measures the cost).
 
 **FloatShift** (map 8) codes floats whose low `D - n` raw bits are zero in
@@ -169,17 +201,19 @@ The coded channels form slots in this order:
 * RGB, RGBA: `[G, R, B]` then alpha unless its map is Const.
 * CMYK: `[C, M, Y, K]`, all four ordinary color slots.
 * Oklab, OklabAlpha: `[L, a, b]` then alpha unless its map is Const.
+* Perceptual, PerceptualAlpha: `[C0, C1, C2]` (native component order) then alpha unless its map is Const.
 * Scalar: one numeric component with no color transform or alpha.
 * 64-bit samples: the slots of the hi words in the order above, then those
   of the lo words in the same order, each unless its map is Const (at most
   eight slots). The color slots are the hi words: RGB decorrelation (2.4)
   uses their first three slots; cross context (3.1) uses each model's color
-  slots and never the lo words.
+  slots (`1 <= s < color_slots`) and never alpha, lo words, or palette indices.
 
 Slot `s` has depth `n_s = bits` of its channel. Color decorrelation (2.4) is
-allowed only for RGB/RGBA when the three color slots have equal depth. CMYK
-and Oklab use decorrelation mode 0; the cross context may still reference the
-first color slot from any later color slot (including CMYK K).
+allowed only for RGB/RGBA when the three color slots have equal depth. CMYK,
+Oklab, and Perceptual use decorrelation mode 0; the cross context may still
+reference slot 0 from any later color slot (`1 <= s < color_slots`, including
+CMYK K and Perceptual components 1–2).
 
 ### 2.3 Stripes and lanes
 
@@ -205,25 +239,38 @@ Neighbors and contexts are lane-local: the left neighbor of lane column 0 is
 not the previous lane's last column.
 
 Nested lossless images inside a lossy file (DC, alpha) use the column
-groups the lossy payload prescribes (docs/LOSSY.md): none without lossy
-groups, else G / 8 (DC image) and G (alpha image).
+groups the [lossy setup](settings.md#22-lossy-setup) prescribes: none without
+lossy column groups, else `G / 8` (DC image) and `G` (alpha image).
 
 ### 2.4 Stripe layout
 
+```text
+ordinary baseline stripe:
+  decor        u8        0..=3 (0 unless RGB/RGBA equal-depth color slots),
+                         4 (adaptive color stripe, 2.4.1; feature 15)
+  weights      [decor=4] LSB-first per-lane weight bitstream (2.4.1)
+  predictors   ceil(rows / 2) bytes, 4 bits per row (low nibble first; unused
+               high nibble on odd rows is ignored by baseline, zero in writers):
+               0..=6 (or 0..=9 in eligible inter frames, section 4);
+               row 0 must be 0 (W), or 7 in eligible inter frames
+  stream_lens  num_slots x varint   ALL slot lengths precede ALL streams;
+                                    each length counts bytes including states
+  streams      num_slots streams    each stream = active x LE32 initial states
+                                    (>= 65536), then remaining bytes as LE16
+                                    words (even remainder; odd is Corrupt)
 ```
-decor        u8        0..=3 (must be 0 unless decorrelation is allowed),
-                       4: an adaptive color stripe (2.4.1; feature
-                       adaptive_color),
-                       0x80: a palette stripe (2.5), or
-                       0x81 / 0x83 / 0x84: a template palette stripe (2.14)
-weights      (decor=4) LSB-first per-lane weight bitstream (2.4.1)
-predictors   ceil(rows/2) bytes, 4 bits per row (low nibble first), 0..=6
-             (0..=9 in inter frames of samples of at most 32 bits, section
-             4; 0..=6 only when decor = 4); row 0 must be 0 (W), or 7 in
-             those inter frames
-stream lens  varint per slot
-streams      one per slot (section 3)
-```
+
+For palette stripes (`decor = 0x80`, §2.5), one `stream_len` varint precedes
+the single palette-index stream. For template palette stripes (`decor ∈ {0x81,
+0x83, 0x84}`, [special.md](special.md)), there is NO `stream_len` varint: the
+entire remainder of the unit body after the entries/typical-row bitmap is the
+single rANS stream (empty when every row is typical).
+
+**Baseline vs adaptive terminal checks.** In baseline rANS (and nested DC/alpha
+stripes), reading past a stream's available words or ending with a nonzero
+remaining zero-run count is `Corrupt`; trailing unread words at the end of a
+valid stream are ignored. (Adaptive rANS models in [numeric.md](numeric.md)
+enforce the stricter exact-word and final-state `== 65536` check.)
 
 ### 2.4.1 Adaptive color stripes (feature `adaptive_color`)
 
@@ -368,7 +415,7 @@ after the prediction.
 
 ### 2.7 Unit records (V4 `DATA` framing)
 
-Use the `DATA` framing in [SPEC_V4 §§4–6](../../SPEC_V4.md#4-one-model-definition-and-one-model-id-at-use).
+Use the `DATA` framing in [SPEC_V1 §§4–6](../../SPEC_V1.md#4-one-model-definition-and-one-model-id-at-use).
 The framed object kind IDs in `DATA` remain assigned from the canonical registry
 above: `51` (`UNIT_DC`), `53` (`UNIT_ALPHA`), `55` (`UNIT_AC`), `57`
 (`UNIT_EXACT`), `59` (`UNIT_STRIPE`), `63` (`MODEL_DEFINITION`), `65`
@@ -450,12 +497,13 @@ rounds and saturates. Under every other map a float's NaN payloads,
 infinities and signed zeros are bit patterns like any other: their
 order-mapped bits reduce. `RW` is the reference left of the pixel and `RN`
 the one above, with the edge rules of `W` and `N` (lane-local; at a lane's first
-column `RW = RN`; on stripe row 0 `RN = R`). Only predictor 7 is allowed on
-stripe row 0. A decoder writing in place into the canvas reads a row's
-reference before overwriting the row (and keeps it for the next row's 8 or
-9). Outside inter frames 7..=9 are invalid. They are also invalid in every
-image of 64-bit samples (Extended 0.2), inter frames included: `R` is a coded
-value of a sample of at most 32 bits, and a stripe of a 64-bit image whose
-row predictors include 7, 8 or 9 is corrupt. 32-bit frames may use them as
-specified (the reference encoder writes them only for samples of at most 16
-bits).
+column `RW = RN`; on stripe row 0 `RN = R`). On stripe row 0, predictor `0` (`W`)
+is always allowed, and predictor `7` (`Ref`) is also allowed on eligible inter
+stripes; all other predictors on row 0 are `Corrupt`. A decoder writing in place
+into the canvas reads a row's reference before overwriting the row (and keeps it
+for the next row's 8 or 9). Predictors `7..=9` are forbidden (`Corrupt`) outside
+inter frames, and are ALSO forbidden on palette stripes (`0x80`), template
+palette stripes, adaptive color stripes (`decor = 4`), near-lossless bounded
+stripes (record 19), and 64-bit sample images (`u64`/`i64`/`f64`). 32-bit
+frames may use them as specified (the reference encoder writes them only for
+samples of at most 16 bits).

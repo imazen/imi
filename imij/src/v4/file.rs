@@ -648,7 +648,7 @@ pub fn encode_numeric_checked(
         None,
         config.decode_speed().unwrap_or_default(),
         features,
-        4,
+        crate::parse::header::HEADER_VERSION,
     )?;
     file.try_reserve(
         payload

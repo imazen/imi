@@ -6,16 +6,18 @@
 
 use crate::{ByteReader, Channels, Cicp, Error, ImageInfo, SampleType};
 
-/// `IMI` CR LF 0x87 LF: CR LF catches line-ending conversion, the high-bit
-/// byte catches 7-bit transports, and the final LF catches LF to CR LF.
-pub(crate) const SIGNATURE: [u8; 8] = [b'I', b'M', b'I', b'J', 0x0D, 0x0A, 0x87, 0x0A];
+/// `\x89IMI\r\n\x1a\n`: high-bit `\x89` detects 7-bit transports, `IMI` names
+/// the frozen v1 format (distinguished from pre-freeze `IMIJ` dev files), CR LF
+/// catches line-ending conversion, `0x1A` stops legacy DOS text display, and
+/// the final LF catches LF-to-CR-LF conversion.
+pub(crate) const SIGNATURE: [u8; 8] = [0x89, b'I', b'M', b'I', 0x0D, 0x0A, 0x1A, 0x0A];
 
-/// The header version this library reads and writes (V4).
-pub(crate) const HEADER_VERSION: u8 = 4;
+/// The frozen IMI wire header version (`1`).
+pub(crate) const HEADER_VERSION: u8 = 1;
 
 pub(crate) fn check_header_version(version: u8) -> Result<(), Error> {
     match version {
-        4 => Ok(()),
+        HEADER_VERSION => Ok(()),
         _ => Err(Error::Unsupported("unknown header version")),
     }
 }
@@ -30,7 +32,7 @@ pub(crate) fn header_version(prefix: &[u8]) -> Result<u8, Error> {
     r.varint()?;
     let version = r.u8()?;
     check_header_version(version)?;
-    Ok(4)
+    Ok(version)
 }
 // `present` bits (SPEC 1.0), ordered by how often the reference encoder
 // writes the field: a set bit means the field is written; a clear bit means
@@ -452,6 +454,9 @@ pub struct Header {
     /// A header read exposes the declaration. Use
     /// [`Self::verify_float_guarantees`] to verify reconstructed samples.
     pub float_guarantees: [crate::FloatGuarantees; 4],
+    /// Complete per-plane float guarantees for `HEADER_PLANAR` images (empty for packed or absent).
+    #[allow(dead_code)]
+    pub(crate) planar_float_guarantees: alloc::vec::Vec<crate::FloatGuarantees>,
     /// Optional metadata resource hint (`HEADER_RESOURCE_HINT = 8`).
     pub resource_hint: Option<crate::ResourceHint>,
     /// Native V4 planar layout (`HEADER_PLANAR = 33`), when `Feature::Planar` is active.
@@ -579,7 +584,7 @@ fn read_header_prefix_for<'a, const V4: bool>(
         (0, false)
     };
     Ok(HeaderPrefix {
-        version: 4,
+        version: HEADER_VERSION,
         present,
         low,
         high,
@@ -657,9 +662,6 @@ fn read_header_sized_for<const V4: bool>(
     } else {
         Channels::Rgb
     };
-    if channels == Channels::Scalar && version < 3 {
-        return Err(Error::Corrupt("bad channels"));
-    }
     if channels.is_native_model() {
         if !declared.contains(Feature::PixelModels) {
             return Err(Error::Corrupt("pixel model needs its feature"));
@@ -758,17 +760,17 @@ fn read_header_sized_for<const V4: bool>(
             });
             continue;
         }
-        if version == 4 && id == crate::registry::HEADER_FLOAT_GUARANTEES {
+        if version == HEADER_VERSION && id == crate::registry::HEADER_FLOAT_GUARANTEES {
             let record = tf!("float sample guarantees", h, h.bytes_len(len)?);
             float_guarantees_raw = Some(record);
             continue;
         }
-        if version == 4 && id == crate::registry::HEADER_RESOURCE_HINT {
+        if version == HEADER_VERSION && id == crate::registry::HEADER_RESOURCE_HINT {
             let record = tf!("metadata resource hint", h, h.bytes_len(len)?);
             resource_hint = Some(crate::resource_hint::ResourceHint::parse(record)?);
             continue;
         }
-        if version == 4 && id == crate::registry::HEADER_PARAMETRIC_CICP {
+        if version == HEADER_VERSION && id == crate::registry::HEADER_PARAMETRIC_CICP {
             if !declared.contains(Feature::ParametricCicp) {
                 return Err(Error::Corrupt("parametric CICP needs its feature"));
             }
@@ -776,7 +778,7 @@ fn read_header_sized_for<const V4: bool>(
             parametric_cicp = Some(crate::ParametricCicp::parse(record)?);
             continue;
         }
-        if version == 4 && id == crate::registry::HEADER_PLANAR {
+        if version == HEADER_VERSION && id == crate::registry::HEADER_PLANAR {
             if !declared.contains(Feature::Planar) {
                 return Err(Error::Corrupt("planar header needs its feature"));
             }
@@ -798,57 +800,58 @@ fn read_header_sized_for<const V4: bool>(
     };
     let mask = declared;
     let declared = mask.union(implied_features(coding, sample));
-    let (planar, float_guarantees, effective_cicp) = if let Some(record) = planar_raw {
-        if has(F_SAMPLE) || has(F_CHANNELS) || has(F_BITS) {
-            return Err(Error::Corrupt(
-                "planar header forbids F_SAMPLE, F_CHANNELS, and F_BITS",
-            ));
-        }
-        let p = crate::PlanarInfo::parse_header_record(
-            record,
-            width as u32,
-            height as u32,
-            coding,
-            lossy_color,
-            has(F_ALPHA),
-            alpha_mode_enum,
-            has(F_CICP),
-            cicp,
-            parametric_cicp,
-            declared,
-        )?;
-        let fg = if let Some(raw) = float_guarantees_raw {
-            crate::float_guarantees::parse_planar(raw, p.planes())?
+    let (planar, float_guarantees, planar_float_guarantees, effective_cicp) =
+        if let Some(record) = planar_raw {
+            if has(F_SAMPLE) || has(F_CHANNELS) || has(F_BITS) {
+                return Err(Error::Corrupt(
+                    "planar header forbids F_SAMPLE, F_CHANNELS, and F_BITS",
+                ));
+            }
+            let p = crate::PlanarInfo::parse_header_record(
+                record,
+                width as u32,
+                height as u32,
+                coding,
+                lossy_color,
+                has(F_ALPHA),
+                alpha_mode_enum,
+                has(F_CICP),
+                cicp,
+                parametric_cicp,
+                declared,
+            )?;
+            let (fg, pfg) = if let Some(raw) = float_guarantees_raw {
+                crate::float_guarantees::parse_planar(raw, p.planes())?
+            } else {
+                (crate::float_guarantees::EMPTY, alloc::vec::Vec::new())
+            };
+            let eff_cicp = p.cicp();
+            (Some(p), fg, pfg, eff_cicp)
         } else {
-            crate::float_guarantees::EMPTY
+            if alpha_mode >= 2 && !channels.has_alpha() {
+                return Err(Error::Corrupt(
+                    "alpha interpretation needs a stored alpha slot",
+                ));
+            }
+            if let Some(ref pc) = parametric_cicp {
+                pc.validate_for_packed(cicp, channels, coding)?;
+            } else if matches!(channels, Channels::Perceptual | Channels::PerceptualAlpha) {
+                return Err(Error::Corrupt(
+                    "Perceptual channels require HEADER_PARAMETRIC_CICP",
+                ));
+            }
+            if let Some(need) = sample.required_feature()
+                && !mask.contains(need)
+            {
+                return Err(Error::Corrupt("sample type needs its feature"));
+            }
+            let fg = if let Some(raw) = float_guarantees_raw {
+                crate::float_guarantees::parse(raw, sample, channels.count())?
+            } else {
+                crate::float_guarantees::EMPTY
+            };
+            (None, fg, alloc::vec::Vec::new(), cicp)
         };
-        let eff_cicp = p.cicp();
-        (Some(p), fg, eff_cicp)
-    } else {
-        if alpha_mode >= 2 && !channels.has_alpha() {
-            return Err(Error::Corrupt(
-                "alpha interpretation needs a stored alpha slot",
-            ));
-        }
-        if let Some(ref pc) = parametric_cicp {
-            pc.validate_for_packed(cicp, channels, coding)?;
-        } else if matches!(channels, Channels::Perceptual | Channels::PerceptualAlpha) {
-            return Err(Error::Corrupt(
-                "Perceptual channels require HEADER_PARAMETRIC_CICP",
-            ));
-        }
-        if let Some(need) = sample.required_feature()
-            && !mask.contains(need)
-        {
-            return Err(Error::Corrupt("sample type needs its feature"));
-        }
-        let fg = if let Some(raw) = float_guarantees_raw {
-            crate::float_guarantees::parse(raw, sample, channels.count())?
-        } else {
-            crate::float_guarantees::EMPTY
-        };
-        (None, fg, cicp)
-    };
     let mut info = ImageInfo::new(width as u32, height as u32, channels, sample);
     info.cicp = effective_cicp;
     info.alpha_mode = alpha_mode_enum;
@@ -898,6 +901,7 @@ fn read_header_sized_for<const V4: bool>(
         header: Header {
             version,
             float_guarantees,
+            planar_float_guarantees,
             resource_hint,
             planar,
             features: declared,
@@ -940,7 +944,7 @@ mod tests {
     use crate::put_varint;
     use crate::{Channels, EncodeConfig, LossyConfig, Metadata};
 
-    const TEST_VERSION: u8 = 4;
+    const TEST_VERSION: u8 = HEADER_VERSION;
 
     #[test]
     fn feature_ids_and_sets() {

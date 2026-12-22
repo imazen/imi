@@ -260,7 +260,7 @@ fn signature_detects_text_mode_damage() {
         Err(Error::NotImij)
     ));
     let mut b = f.clone();
-    b[6] &= 0x7F;
+    b[0] &= 0x7F;
     assert!(matches!(
         decode(&b).map_err(|err| err.decompose().0),
         Err(Error::NotImij)

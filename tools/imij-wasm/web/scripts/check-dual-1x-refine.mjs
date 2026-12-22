@@ -37,7 +37,7 @@ function makeReps(baseUrl) {
     webmap[lvl.key] = {
       kind: 'native',
       multipart: false,
-      wireVersion: 4,
+      wireVersion: 1,
       contentId: wmMeta.contentId,
       encodedBytes: wmMeta.encodedBytes,
       url: `${baseUrl}/data/webmap.imi`,
@@ -57,7 +57,7 @@ function makeReps(baseUrl) {
     lossless[lvl.key] = {
       kind: 'native',
       multipart: false,
-      wireVersion: 4,
+      wireVersion: 1,
       contentId: llMeta.contentId,
       encodedBytes: llMeta.encodedBytes,
       url: `${baseUrl}/data/lossless.imi`,

@@ -122,7 +122,7 @@ pub(super) fn build_v4_prefix(
         None,
         DecodeSpeed::default(),
         features,
-        4,
+        crate::parse::header::HEADER_VERSION,
     )?;
     if let Some((piece_log2, algo)) = checksum {
         prefix = crate::container::with_extension(

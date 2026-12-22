@@ -51,7 +51,7 @@ outside this adapter.
 Adam7, transparency, 8/16-bit APNG composition/timing/posters, job limits and
 independent IMI-oracle reconstruction. The separate tool follows zenpng's
 license and adds no PNG dependency to IMI's normal graph.
-See [PNG import policy](../../docs/PNG_IMPORT.md) and
+See PNG import policy and
 [PNG third edition](https://www.w3.org/TR/png-3/).
 
 ## PNG/APNG export

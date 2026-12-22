@@ -357,7 +357,7 @@ fn categorized_error_on_codec_config() {
         .encode(slice)
         .unwrap();
     let header = imij::header(encoded.data()).unwrap();
-    assert_eq!(header.version, 4);
+    assert_eq!(header.version, 1);
     let decoded = DecodeConfig::default()
         .job()
         .decoder(std::borrow::Cow::Borrowed(encoded.data()), &[desc])

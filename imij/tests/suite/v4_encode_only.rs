@@ -52,7 +52,7 @@ fn all_native_numeric_types_encode_and_migrate_without_extended_decoder() {
         for config in [ImiEncoderConfig::lossless(), ImiEncoderConfig::lossless()] {
             let image = ImageRef::packed(&pixels, &info);
             let output = config.encode_samples(image, &Metadata::default()).unwrap();
-            assert_eq!(imij::header(&output).unwrap().version, 4);
+            assert_eq!(imij::header(&output).unwrap().version, 1);
             assert_eq!(imij::header(&output).unwrap().info, info);
             if cfg!(feature = "extended")
                 || matches!(sample, SampleType::U8 | SampleType::U16 | SampleType::F16)

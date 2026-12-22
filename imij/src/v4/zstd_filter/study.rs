@@ -99,7 +99,8 @@ pub fn filter_matrix(
             l.encode_block_tight(&mut min, raw, Level::FastestSimd, || Ok(()))
                 .unwrap();
             let mut zstd = vec![crate::v4::group_header(ZSTD, id)];
-            z.compress(&mut zstd, raw).unwrap();
+            z.compress_with_pulse(&mut zstd, raw, &how_far::NoPulse)
+                .unwrap();
             [pkt, min, zstd].map(|bytes| {
                 if skip == 0 {
                     let mut dst = reference.map_or_else(|| vec![0; pixels.len()], <[u8]>::to_vec);

@@ -400,7 +400,7 @@ fn adaptive_color_corrupt_wire_inputs_are_rejected() {
             );
         }
     }
-    assert_eq!(header(&small_v4).unwrap().version, 4);
+    assert_eq!(header(&small_v4).unwrap().version, 1);
     assert!(
         header(&small_v4)
             .unwrap()

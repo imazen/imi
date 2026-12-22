@@ -727,7 +727,7 @@ impl PlanarFrameEncoder {
 }
 
 /// Planar unified sequence encoder (`aNIM` kind 4, `Feature::SequenceItems`) with
-/// `FRAME_REFERENCE` and canonical planar `pSUM` (`IMIJ/pSUM/pl/v1\0`) (§3.6.4).
+/// `FRAME_REFERENCE` and canonical planar `pSUM` (`IMI/v1/pSUM/pl\0\0`) (§3.6.4).
 #[cfg(feature = "encode")]
 pub struct PlanarSequenceEncoder {
     kind: crate::SequenceKind,

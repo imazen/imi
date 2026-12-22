@@ -621,7 +621,7 @@ pub fn set_value_table_cap(entries: usize) {
 pub fn channel_maps(
     data: &[u8],
 ) -> Result<alloc::vec::Vec<(alloc::string::String, u8)>, crate::Error> {
-    if crate::parse::header::header_version(data)? == 4 {
+    if crate::parse::header::header_version(data)? == crate::parse::header::HEADER_VERSION {
         let session = crate::decode_resources::DecodeSession::new(
             crate::decode_resources::DecodePolicy::default()
                 .with_output_limits(crate::Limits::NONE),
@@ -648,7 +648,7 @@ pub fn channel_maps(
 
 /// LAB: palette stripes and all stripes of a lossless file.
 pub fn palette_stripes(data: &[u8]) -> Result<(usize, usize), crate::Error> {
-    if crate::parse::header::header_version(data)? == 4 {
+    if crate::parse::header::header_version(data)? == crate::parse::header::HEADER_VERSION {
         let session = crate::decode_resources::DecodeSession::new(
             crate::decode_resources::DecodePolicy::default()
                 .with_output_limits(crate::Limits::NONE),

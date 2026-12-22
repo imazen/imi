@@ -13,7 +13,20 @@ from pathlib import Path
 
 def parse_specs(spec_md):
     sections = {}
-    for prefix, path in [('', spec_md), ('V4:', os.path.join(os.path.dirname(spec_md), 'SPEC_V4.md'))]:
+    root_dir = os.path.dirname(spec_md)
+    spec_dir = os.path.join(root_dir, 'docs', 'spec')
+    v4_path = os.path.join(root_dir, 'SPEC_V1.md')
+    v4_chapters = {
+        'planes.md', 'bounds.md', 'numeric.md', 'filters.md',
+        'zstd.md', 'byte-filters.md', 'settings.md', 'scopes.md',
+    }
+    sources = [('', spec_md)]
+    if os.path.isdir(spec_dir):
+        for p in sorted(glob.glob(os.path.join(spec_dir, '*.md'))):
+            prefix = 'V4:' if os.path.basename(p) in v4_chapters else ''
+            sources.append((prefix, p))
+    sources.append(('V4:', v4_path))
+    for prefix, path in sources:
         cur, buf = None, []
         with open(path, encoding='utf-8') as spec_input:
             for line in spec_input:
@@ -34,8 +47,8 @@ def parse_specs(spec_md):
             if cur:
                 sections[cur]['text'] = ''.join(buf).strip()
     sections['LOSSY'] = {
-        'title': 'Lossy unit records (docs/LOSSY.md)',
-        'text': 'SPEC 2.8 specifies the lossy payload head; the lossy unit record (DC, alpha and AC records) and its semantics are specified in docs/LOSSY.md. This view is generated from the decoder that reads them.',
+        'title': 'Lossy settings, quantization, and transforms (docs/spec/settings.md, transforms.md)',
+        'text': 'Lossy DATA setup, adaptive settings, quantization matrices 0–1, IDCT, and XYB/QYbr color inverses are specified in SPEC_V1.md, docs/spec/settings.md, and docs/spec/transforms.md.',
     }
     return sections
 

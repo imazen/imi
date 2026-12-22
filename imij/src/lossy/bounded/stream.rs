@@ -909,7 +909,7 @@ pub(super) async fn encode_v4_stream_io<X: StreamIo>(
         Some(p.color),
         cfg.decode_speed(),
         features,
-        4,
+        crate::parse::header::HEADER_VERSION,
     )?;
     if cfg.checksum {
         header = crate::container::with_extension(

@@ -40,17 +40,17 @@
       "sizeLabel": "4K",
       "width": 3840,
       "height": 2160,
-      "bytes": 728934,
-      "sha256": "3ca1db111f867a13616394bdb3eb5bdbd37fed3fb41b36d6a19aae31a3eb4c5b",
+      "bytes": 728931,
+      "sha256": "e570340a1bbe6e90e0dcccae22013b82d930387c55e08c162dfd158a7a9244ed",
       "mime": "application/octet-stream",
-      "setting": "IMI V4 Fastest \u00b7 QYbr \u00b7 effort 10 \u00b7 q65.5",
+      "setting": "IMI v1 Fastest \u00b7 QYbr \u00b7 effort 10 \u00b7 q65.5",
       "decodedRgbSha256": "837535e867e36977a2017e7ab98fc4b8bff33836b8a53d295a383342398cf496",
       "sourceRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
       "lossless": false,
       "ssim2": 71.22695522666214,
       "targetSsim2": 71.164640589,
       "qualityTolerance": 0.5,
-      "url": "/benchmarks/3ca1db111f867a13616394bdb3eb5bdbd37fed3fb41b36d6a19aae31a3eb4c5b/imi-lossy-qybr.imi"
+      "url": "/benchmarks/e570340a1bbe6e90e0dcccae22013b82d930387c55e08c162dfd158a7a9244ed/imi-lossy-qybr-v1.imi"
     },
     {
       "id": "4k-jpeg",
@@ -135,17 +135,17 @@
       "sizeLabel": "8K",
       "width": 7680,
       "height": 4320,
-      "bytes": 2383813,
-      "sha256": "63cc085d35e50294cef6671d8320fe5fc30bc2058ee9de44fd32f5afe9f3f40c",
+      "bytes": 2383810,
+      "sha256": "7fbec2eccfe36e3897534f690e4eb1d2b9ea7f035c38236b6fc990fd17090ed5",
       "mime": "application/octet-stream",
-      "setting": "IMI V4 Fastest \u00b7 QYbr \u00b7 effort 10 \u00b7 q64.0",
+      "setting": "IMI v1 Fastest \u00b7 QYbr \u00b7 effort 10 \u00b7 q64.0",
       "decodedRgbSha256": "6861d8b8b00c836bf1fb5385545d7c07d1f0ee0b1307cee6166c95685b13d25b",
       "sourceRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
       "lossless": false,
       "ssim2": 72.78433020634093,
       "targetSsim2": 72.689045603529,
       "qualityTolerance": 0.5,
-      "url": "/benchmarks/63cc085d35e50294cef6671d8320fe5fc30bc2058ee9de44fd32f5afe9f3f40c/imi-lossy-qybr.imi"
+      "url": "/benchmarks/7fbec2eccfe36e3897534f690e4eb1d2b9ea7f035c38236b6fc990fd17090ed5/imi-lossy-qybr-v1.imi"
     },
     {
       "id": "8k-jpeg",
@@ -211,14 +211,14 @@
       "sizeLabel": "4K",
       "width": 3840,
       "height": 2160,
-      "bytes": 7843840,
-      "sha256": "755624ce67c4706e35bce46bc09b4f828893f694ecf91774f1b639c20e076ec1",
+      "bytes": 7844098,
+      "sha256": "d1aa85b73be1bfa6c1f57dee6fc743a175b789e2d174959c49abe78dae9f722f",
       "mime": "application/octet-stream",
-      "setting": "IMI V4 Compact (e10) \u00b7 rANS ClusteredRes + Zstd groups",
+      "setting": "IMI v1 Compact (e10) \u00b7 rANS ClusteredRes + Zstd groups",
       "decodedRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
       "sourceRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
       "lossless": true,
-      "url": "/benchmarks/755624ce67c4706e35bce46bc09b4f828893f694ecf91774f1b639c20e076ec1/earth-4k-imi-compact-e10.imi"
+      "url": "/benchmarks/d1aa85b73be1bfa6c1f57dee6fc743a175b789e2d174959c49abe78dae9f722f/earth-4k-imi-compact-e10.imi"
     },
     {
       "id": "earth-4k-imi-balanced",
@@ -227,14 +227,14 @@
       "sizeLabel": "4K",
       "width": 3840,
       "height": 2160,
-      "bytes": 7947491,
-      "sha256": "5a6878e0f601c49c9e0c8d732ebda0858643072353076dd1cedacb69732d5956",
+      "bytes": 7947766,
+      "sha256": "0534b7753bec89eb45740e48558681a989397fbdc8355fc5370f095b870f67cd",
       "mime": "application/octet-stream",
-      "setting": "IMI V4 Balanced (e7.5) \u00b7 default lossless",
+      "setting": "IMI v1 Balanced (e7.5) \u00b7 default lossless",
       "decodedRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
       "sourceRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
       "lossless": true,
-      "url": "/benchmarks/5a6878e0f601c49c9e0c8d732ebda0858643072353076dd1cedacb69732d5956/earth-4k-imi-balanced-e7.5.imi"
+      "url": "/benchmarks/0534b7753bec89eb45740e48558681a989397fbdc8355fc5370f095b870f67cd/earth-4k-imi-balanced-e7.5.imi"
     },
     {
       "id": "earth-4k-imi-fast-misa",
@@ -243,14 +243,14 @@
       "sizeLabel": "4K",
       "width": 3840,
       "height": 2160,
-      "bytes": 9140800,
-      "sha256": "fd9394a24d07b5f4f75613bcdfbfc786104542635cb44c6c3d33f55c6fdbeafb",
+      "bytes": 9140944,
+      "sha256": "65d62672cbc565295151e0f423207cadacbea41f55b17919e009e4c03de067e1",
       "mime": "application/octet-stream",
-      "setting": "IMI V4 DecodeSpeed::Fast \u00b7 misa77 0.1.3 Compact + outer SIMD filter",
+      "setting": "IMI v1 DecodeSpeed::Fast \u00b7 misa77 0.1.3 Compact + outer SIMD filter",
       "decodedRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
       "sourceRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
       "lossless": true,
-      "url": "/benchmarks/fd9394a24d07b5f4f75613bcdfbfc786104542635cb44c6c3d33f55c6fdbeafb/earth-4k-imi-fast-misa.imi"
+      "url": "/benchmarks/65d62672cbc565295151e0f423207cadacbea41f55b17919e009e4c03de067e1/earth-4k-imi-fast-misa.imi"
     },
     {
       "id": "earth-4k-imi-fast-minlz",
@@ -259,14 +259,14 @@
       "sizeLabel": "4K",
       "width": 3840,
       "height": 2160,
-      "bytes": 9940550,
-      "sha256": "63807d1f7e7a6c5c9d376b28704f1cac4b54db04c159c8083f722819eac844d7",
+      "bytes": 9940710,
+      "sha256": "ea2cdbbbd40bfcb404fb86aa06ec8a42d8956fdbe8800e2d8cad3da91d62758d",
       "mime": "application/octet-stream",
-      "setting": "IMI V4 FastLzPreset::Compact \u00b7 vendored pure-safe MinLZ v1.1 SIMD",
+      "setting": "IMI v1 FastLzPreset::Compact \u00b7 vendored pure-safe MinLZ v1.1 SIMD",
       "decodedRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
       "sourceRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
       "lossless": true,
-      "url": "/benchmarks/63807d1f7e7a6c5c9d376b28704f1cac4b54db04c159c8083f722819eac844d7/earth-4k-imi-fast-minlz.imi"
+      "url": "/benchmarks/ea2cdbbbd40bfcb404fb86aa06ec8a42d8956fdbe8800e2d8cad3da91d62758d/earth-4k-imi-fast-minlz.imi"
     },
     {
       "id": "earth-4k-imi-fastest",
@@ -275,14 +275,14 @@
       "sizeLabel": "4K",
       "width": 3840,
       "height": 2160,
-      "bytes": 12073141,
-      "sha256": "1d9abdcf1da94952343c9fd39a682314defb3d229326893911e3c79a57b87368",
+      "bytes": 12073333,
+      "sha256": "af3098745dd8ff1e97fb0ca91ce124404489212c1f40543c1cf8a3533bd51b25",
       "mime": "application/octet-stream",
-      "setting": "IMI V4 DecodeSpeed::Fastest \u00b7 zero-alloc misa77 LZ77",
+      "setting": "IMI v1 DecodeSpeed::Fastest \u00b7 zero-alloc misa77 LZ77",
       "decodedRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
       "sourceRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
       "lossless": true,
-      "url": "/benchmarks/1d9abdcf1da94952343c9fd39a682314defb3d229326893911e3c79a57b87368/earth-4k-imi-fastest-misa.imi"
+      "url": "/benchmarks/af3098745dd8ff1e97fb0ca91ce124404489212c1f40543c1cf8a3533bd51b25/earth-4k-imi-fastest-misa.imi"
     },
     {
       "id": "earth-4k-jxl-lossless",
@@ -355,14 +355,14 @@
       "sizeLabel": "8K",
       "width": 7680,
       "height": 4320,
-      "bytes": 27358964,
-      "sha256": "a06ad86567f7f32260de45e623274ca258ef1b1ace2ef9731c471d06e152a26d",
+      "bytes": 27359414,
+      "sha256": "9db32ced36907e94e458ed44b7a577eda226ff7c6f2139413b1e9917d416386a",
       "mime": "application/octet-stream",
-      "setting": "IMI V4 Compact (e10) \u00b7 rANS ClusteredRes + Zstd groups",
+      "setting": "IMI v1 Compact (e10) \u00b7 rANS ClusteredRes + Zstd groups",
       "decodedRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
       "sourceRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
       "lossless": true,
-      "url": "/benchmarks/a06ad86567f7f32260de45e623274ca258ef1b1ace2ef9731c471d06e152a26d/earth-8k-imi-compact-e10.imi"
+      "url": "/benchmarks/9db32ced36907e94e458ed44b7a577eda226ff7c6f2139413b1e9917d416386a/earth-8k-imi-compact-e10.imi"
     },
     {
       "id": "earth-8k-imi-balanced",
@@ -371,14 +371,14 @@
       "sizeLabel": "8K",
       "width": 7680,
       "height": 4320,
-      "bytes": 27558951,
-      "sha256": "d7d4376c34ae5d007d29051995844f26681d148bed624c67ec332a4662ee2829",
+      "bytes": 27888307,
+      "sha256": "57d0ef3d54dc8d9ba33d02caf3f7e443fb3eccc6f57521f5cf21f4f08dbc0336",
       "mime": "application/octet-stream",
-      "setting": "IMI V4 Balanced (e7.5) \u00b7 default lossless",
+      "setting": "IMI v1 Balanced (e7.5) \u00b7 default lossless",
       "decodedRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
       "sourceRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
       "lossless": true,
-      "url": "/benchmarks/d7d4376c34ae5d007d29051995844f26681d148bed624c67ec332a4662ee2829/earth-8k-imi-balanced-e7.5.imi"
+      "url": "/benchmarks/57d0ef3d54dc8d9ba33d02caf3f7e443fb3eccc6f57521f5cf21f4f08dbc0336/earth-8k-imi-balanced-e7.5.imi"
     },
     {
       "id": "earth-8k-imi-fast-misa",
@@ -387,14 +387,14 @@
       "sizeLabel": "8K",
       "width": 7680,
       "height": 4320,
-      "bytes": 31586159,
-      "sha256": "44f4165055c4bea5aaf7632ead91ebaeb4fd15119ab95a3133d40149124a733d",
+      "bytes": 31586608,
+      "sha256": "9dab454c37945733d3b7d96ba6f76b8d22a9d88ff3b4479c491d0027cca5708c",
       "mime": "application/octet-stream",
-      "setting": "IMI V4 DecodeSpeed::Fast \u00b7 misa77 0.1.3 Compact + outer SIMD filter",
+      "setting": "IMI v1 DecodeSpeed::Fast \u00b7 misa77 0.1.3 Compact + outer SIMD filter",
       "decodedRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
       "sourceRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
       "lossless": true,
-      "url": "/benchmarks/44f4165055c4bea5aaf7632ead91ebaeb4fd15119ab95a3133d40149124a733d/earth-8k-imi-fast-misa.imi"
+      "url": "/benchmarks/9dab454c37945733d3b7d96ba6f76b8d22a9d88ff3b4479c491d0027cca5708c/earth-8k-imi-fast-misa.imi"
     },
     {
       "id": "earth-8k-imi-fast-minlz",
@@ -403,14 +403,14 @@
       "sizeLabel": "8K",
       "width": 7680,
       "height": 4320,
-      "bytes": 35976292,
-      "sha256": "27b9bc2d9736d0c0f17d848f82a1226d5d953e461db85b7d871665945112f23a",
+      "bytes": 35976805,
+      "sha256": "3ca7a9aacb318edbf6a04ba064c11ef23470bf130ed2282210121b85ecb7aa6d",
       "mime": "application/octet-stream",
-      "setting": "IMI V4 FastLzPreset::Compact \u00b7 vendored pure-safe MinLZ v1.1 SIMD",
+      "setting": "IMI v1 FastLzPreset::Compact \u00b7 vendored pure-safe MinLZ v1.1 SIMD",
       "decodedRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
       "sourceRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
       "lossless": true,
-      "url": "/benchmarks/27b9bc2d9736d0c0f17d848f82a1226d5d953e461db85b7d871665945112f23a/earth-8k-imi-fast-minlz.imi"
+      "url": "/benchmarks/3ca7a9aacb318edbf6a04ba064c11ef23470bf130ed2282210121b85ecb7aa6d/earth-8k-imi-fast-minlz.imi"
     },
     {
       "id": "earth-8k-imi-fastest",
@@ -419,14 +419,14 @@
       "sizeLabel": "8K",
       "width": 7680,
       "height": 4320,
-      "bytes": 40607408,
-      "sha256": "05332b703d39b52752ce72528d0f8aa420e34513cd3e5361652a0aeae3465634",
+      "bytes": 40607985,
+      "sha256": "ba77d7cbbdef0cff2eec19d62b8779f3254eb97ff4494386e32e826056237922",
       "mime": "application/octet-stream",
-      "setting": "IMI V4 DecodeSpeed::Fastest \u00b7 zero-alloc misa77 LZ77",
+      "setting": "IMI v1 DecodeSpeed::Fastest \u00b7 zero-alloc misa77 LZ77",
       "decodedRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
       "sourceRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
       "lossless": true,
-      "url": "/benchmarks/05332b703d39b52752ce72528d0f8aa420e34513cd3e5361652a0aeae3465634/earth-8k-imi-fastest-misa.imi"
+      "url": "/benchmarks/ba77d7cbbdef0cff2eec19d62b8779f3254eb97ff4494386e32e826056237922/earth-8k-imi-fastest-misa.imi"
     },
     {
       "id": "earth-8k-jxl-lossless",

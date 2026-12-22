@@ -1,9 +1,9 @@
 #!/bin/bash
-# Builds the V4 grouped Codestream Atlas fixtures (data.js + lazy traces/*.json)
-# covering all V4 wire options: rANS/ClusteredRes/Nctx, Zstd filter groups,
-# Fast-LZ (misa77 & MinLZ), Quick (+ 16-bit bit-smarts), Lossy (XYB RunLevel,
-# Adaptive 16x16/4x4 + 4:2:0, YCoCg Fastest SplitHuf), template palettes,
-# bilevel contexts, sparse 16-bit value tables, and 64-unit parallel tiles.
+# Builds the frozen v1 grouped Codestream Atlas fixtures (data.js + lazy traces/*.json)
+# covering all active IMI v1 wire options: rANS/ClusteredRes/Nctx, Zstd filter groups,
+# Fast-LZ (misa77 & MinLZ + Filter 11 Smart Byte Planes), Lossy (XYB RunLevel,
+# QYbr RunLevel, Adaptive 16x16/4x4, QYbr Fastest SplitHuf), unified
+# template palettes, sparse 16-bit value tables, and 64-unit parallel tiles.
 #
 #   make_fixtures.sh ENGINE TRACE SRC_DIR OUTDIR
 set -euo pipefail
@@ -27,9 +27,9 @@ if [ -f "$srcdir/axolotl-friend.png" ]; then
   encode_and_trace axolotl-friend fastlz-misa      "$S" --lossless --fast-lz compact --fast-lz-backend misa77 --effort 7.5
   encode_and_trace axolotl-friend fastlz-minlz     "$S" --lossless --fast-lz compact --fast-lz-backend minlz --effort 7.5
   encode_and_trace axolotl-friend fastlz-light     "$S" --lossless --fast-lz light --fast-lz-backend misa77
-  encode_and_trace axolotl-friend quick            "$S" --quick
   encode_and_trace axolotl-friend lossy-xyb        "$S" --lossy --quality 60 --color xyb --entropy runlevel
-  encode_and_trace axolotl-friend lossy-adaptive   "$S" --lossy --quality 60 --adaptive-partitions on --layout-2 dct8,both --layout-3 dct8,both
+  encode_and_trace axolotl-friend lossy-qybr       "$S" --lossy --quality 60 --color qybr --entropy runlevel
+  encode_and_trace axolotl-friend lossy-adaptive   "$S" --lossy --quality 60 --adaptive-partitions on
   encode_and_trace axolotl-friend lossy-fastest    "$S" --lossy --quality 60 --decode-speed fastest
 fi
 
@@ -43,9 +43,9 @@ if [ -f "$srcdir/vibrant-photo.png" ]; then
   encode_and_trace vibrant-photo fastlz-misa       "$S" --lossless --fast-lz compact --fast-lz-backend misa77 --effort 7.5
   encode_and_trace vibrant-photo fastlz-minlz      "$S" --lossless --fast-lz compact --fast-lz-backend minlz --effort 7.5
   encode_and_trace vibrant-photo fastlz-light      "$S" --lossless --fast-lz light --fast-lz-backend misa77
-  encode_and_trace vibrant-photo quick             "$S" --quick
   encode_and_trace vibrant-photo lossy-xyb         "$S" --lossy --quality 55 --color xyb --entropy runlevel
-  encode_and_trace vibrant-photo lossy-adaptive    "$S" --lossy --quality 55 --adaptive-partitions on --layout-2 dct8,both --layout-3 dct8,both
+  encode_and_trace vibrant-photo lossy-qybr        "$S" --lossy --quality 55 --color qybr --entropy runlevel
+  encode_and_trace vibrant-photo lossy-adaptive    "$S" --lossy --quality 55 --adaptive-partitions on
   encode_and_trace vibrant-photo lossy-fastest     "$S" --lossy --quality 55 --decode-speed fastest
 fi
 
@@ -56,11 +56,11 @@ if [ -f "$srcdir/boba-tea.png" ]; then
   encode_and_trace boba-tea fastlz-misa      "$S" --lossless --fast-lz compact --fast-lz-backend misa77 --effort 7.5
   encode_and_trace boba-tea fastlz-minlz     "$S" --lossless --fast-lz compact --fast-lz-backend minlz --effort 7.5
   encode_and_trace boba-tea fastlz-light     "$S" --lossless --fast-lz light --fast-lz-backend misa77
-  encode_and_trace boba-tea quick            "$S" --quick
+  encode_and_trace boba-tea lossy-qybr       "$S" --lossy --quality 60 --color qybr --entropy runlevel
   encode_and_trace boba-tea lossy-adaptive   "$S" --lossy --quality 60 --adaptive-partitions on
 fi
 
-# 4. Desktop UI (sharp UI screenshot — Zstd/Span8/Quick shine!)
+# 4. Desktop UI (sharp UI screenshot — Zstd/Span8/Fast-LZ shine!)
 if [ -f "$srcdir/ui-desktop.png" ]; then
   S="$srcdir/ui-desktop.png"
   encode_and_trace ui-desktop lossless-compact "$S" --lossless --decode-speed compact --effort 10
@@ -68,7 +68,6 @@ if [ -f "$srcdir/ui-desktop.png" ]; then
   encode_and_trace ui-desktop fastlz-misa      "$S" --lossless --fast-lz compact --fast-lz-backend misa77 --effort 7.5
   encode_and_trace ui-desktop fastlz-minlz     "$S" --lossless --fast-lz compact --fast-lz-backend minlz --effort 7.5
   encode_and_trace ui-desktop fastlz-light     "$S" --lossless --fast-lz light --fast-lz-backend misa77
-  encode_and_trace ui-desktop quick            "$S" --quick
   encode_and_trace ui-desktop lossy-xyb        "$S" --lossy --quality 70 --color xyb --entropy runlevel
 fi
 
@@ -79,7 +78,6 @@ if [ -f "$srcdir/sci-plot.png" ]; then
   encode_and_trace sci-plot lossless-zstd    "$S" --lossless --allow-rans-v2 off --allow-zstd-groups on --effort 10
   encode_and_trace sci-plot fastlz-misa      "$S" --lossless --fast-lz compact --fast-lz-backend misa77 --effort 7.5
   encode_and_trace sci-plot fastlz-light     "$S" --lossless --fast-lz light --fast-lz-backend misa77
-  encode_and_trace sci-plot quick            "$S" --quick
   encode_and_trace sci-plot lossy-xyb        "$S" --lossy --quality 70 --color xyb --entropy runlevel
 fi
 
@@ -89,25 +87,23 @@ if [ -f "$srcdir/dither16.png" ]; then
   encode_and_trace dither16 lossless-compact "$S" --lossless --decode-speed compact --effort 10
   encode_and_trace dither16 lossless-nopal   "$S" --lossless --palette off --effort 7.5
   encode_and_trace dither16 fastlz-misa      "$S" --lossless --fast-lz compact --fast-lz-backend misa77
-  encode_and_trace dither16 quick            "$S" --quick
 fi
 
-# 7. Two-Tone Comic Ink (Bilevel Context rANS)
+# 7. Two-Tone Comic Ink (Unified 2-Color Template Palette)
 if [ -f "$srcdir/bilevel.png" ]; then
   S="$srcdir/bilevel.png"
   encode_and_trace bilevel lossless-compact "$S" --lossless --decode-speed compact --effort 10
   encode_and_trace bilevel lossless-nopal   "$S" --lossless --palette off --effort 7.5
   encode_and_trace bilevel fastlz-misa      "$S" --lossless --fast-lz compact --fast-lz-backend misa77
-  encode_and_trace bilevel quick            "$S" --quick
 fi
 
-# 8. Sparse 16-Bit Detector (Value-Table Map 9 + 16-bit Quick Bit-Smarts)
+# 8. Sparse 16-Bit Detector (Value-Table Map 9 + Filter 11 Smart Byte Planes)
 if [ -f "$srcdir/sparse16.png" ]; then
   S="$srcdir/sparse16.png"
   encode_and_trace sparse16 lossless-compact     "$S" --lossless --decode-speed compact --effort 10
   encode_and_trace sparse16 lossless-novt        "$S" --lossless --value-tables off --effort 7.5
   encode_and_trace sparse16 fastlz-misa          "$S" --lossless --fast-lz compact --fast-lz-backend misa77
-  encode_and_trace sparse16 quick-bits-u16-shift "$S" --quick --quick-bits packets --sample u16 --expand shift
+  encode_and_trace sparse16 smart-planes-u16     "$S" --lossless --fast-lz compact --fast-lz-backend misa77 --sample u16 --expand shift
 fi
 
 # 9. Alpha Sprite (RGBA8 transparency + Lossy nested lossless alpha)
@@ -127,4 +123,4 @@ if [ -f "$srcdir/parallel-64.png" ]; then
   encode_and_trace parallel-64 lossy-64units    "$S" --lossy --quality 60 --stripe-block-rows 4 --column-groups 128
 fi
 
-echo "Generated $(ls "$out/raw"/*.json | wc -l) V4 Atlas traces in $out/raw"
+echo "Generated $(ls "$out/raw"/*.json | wc -l) frozen v1 Atlas traces in $out/raw"

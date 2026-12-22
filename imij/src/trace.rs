@@ -425,8 +425,7 @@ pub(crate) mod describe {
 
     pub(crate) fn header_version(v: u8) -> String {
         match v {
-            2 => "2 = IMI header version 2".into(),
-            3 => "3 = IMI header version 3".into(),
+            1 => "1 = IMI header version 1".into(),
             _ => format!("{v} = unknown"),
         }
     }
@@ -830,8 +829,8 @@ const GLOSSARY: &[(&str, &str)] = &[
         "decorrelation",
         "Per-stripe reversible integer transform between the G, R and B residuals (SPEC 2.4, \
          modes 0..=3, 0 = none). Allowed only when the three color slots have equal depth. \
-         Values 0x80..=0x84 mark other stripe layouts instead: palette (0x80, SPEC 2.5), \
-         bilevel (0x81, 0x82, SPEC 2.10) and template palette (0x83, 0x84, SPEC 2.14).",
+         Values 0x80 and 0x83..=0x84 mark palette (0x80) and template palette (0x83..=0x84) \
+         stripe layouts instead.",
     ),
     (
         "block",
@@ -854,14 +853,8 @@ const GLOSSARY: &[(&str, &str)] = &[
     (
         "plane",
         "One of the three f32 planes of the lossy internal color space that the DCT works \
-         on: XYB codes Y, X and B-Y; QYbr codes Y_cl, By and Rg. In a bit-smart quick unit \
-         (SPEC 2.13.1), a byte plane instead holds one byte position of every sample.",
-    ),
-    (
-        "AQ",
-        "Adaptive quantization: an optional fourth DC-image channel holding each block's \
-         quantizer step multiplier a/64, so busy blocks can take coarser steps than smooth \
-         ones.",
+         on: XYB codes Y, X and B-Y; QYbr codes Y_cl, By and Rg. In Filter 11 smart byte \
+         planes, a byte plane instead holds one byte position of every sample.",
     ),
     (
         "record",
@@ -916,33 +909,34 @@ pub(crate) fn document(data: &[u8]) -> alloc::string::String {
     use core::fmt::Write;
 
     start();
-    let result = if crate::parse::header::header_version(data) == Ok(4) {
-        window(data, 0);
-        enter("file", "V4:1", String::from("IMI V4 file"), 0);
-        let result = (|| {
-            let mut session = crate::decode_resources::DecodeSession::new(
-                crate::decode_resources::DecodePolicy::default()
-                    .with_output_limits(crate::Limits::NONE),
-            );
-            let mut rows = session.row_state(data)?;
-            let info = rows.info().clone();
-            // Atlas owns this output row. Its diagnostic budget is separate
-            // from the format's canvas limits and from caller pixel storage.
-            if info.row_bytes() > 64 << 20 {
-                return Err(crate::Error::TooLarge);
-            }
-            let mut row = Vec::new();
-            row.try_reserve_exact(info.row_bytes())
-                .map_err(|_| crate::Error::TooLarge)?;
-            row.resize(info.row_bytes(), 0);
-            while rows.next(&mut row, &|| Ok(()))? {}
-            Ok((info, crate::Metadata::default()))
-        })();
-        exit(data.len() as u64);
-        result
-    } else {
-        Err(crate::Error::Unsupported("version"))
-    };
+    let result =
+        if crate::parse::header::header_version(data) == Ok(crate::parse::header::HEADER_VERSION) {
+            window(data, 0);
+            enter("file", "V4:1", String::from("IMI v1 file"), 0);
+            let result = (|| {
+                let mut session = crate::decode_resources::DecodeSession::new(
+                    crate::decode_resources::DecodePolicy::default()
+                        .with_output_limits(crate::Limits::NONE),
+                );
+                let mut rows = session.row_state(data)?;
+                let info = rows.info().clone();
+                // Atlas owns this output row. Its diagnostic budget is separate
+                // from the format's canvas limits and from caller pixel storage.
+                if info.row_bytes() > 64 << 20 {
+                    return Err(crate::Error::TooLarge);
+                }
+                let mut row = Vec::new();
+                row.try_reserve_exact(info.row_bytes())
+                    .map_err(|_| crate::Error::TooLarge)?;
+                row.resize(info.row_bytes(), 0);
+                while rows.next(&mut row, &|| Ok(()))? {}
+                Ok((info, crate::Metadata::default()))
+            })();
+            exit(data.len() as u64);
+            result
+        } else {
+            Err(crate::Error::Unsupported("version"))
+        };
     let events = finish();
     let len = data.len() as u64;
 
@@ -1228,7 +1222,7 @@ pub(crate) fn document(data: &[u8]) -> alloc::string::String {
     o.push_str("{\"schema\":\"zen-codestream-trace/0\",\"codec\":\"imi\",");
     let _ = write!(
         o,
-        "\"spec\":{{\"base\":\"SPEC.md\",\"V4\":\"SPEC_V4.md\",\"LOSSY\":\"docs/LOSSY.md\"}},"
+        "\"spec\":{{\"base\":\"SPEC.md\",\"V4\":\"SPEC_V1.md\",\"LOSSY\":\"docs/spec/transforms.md\"}},"
     );
     o.push_str("\"glossary\":{");
     for (i, (term, text)) in GLOSSARY.iter().enumerate() {

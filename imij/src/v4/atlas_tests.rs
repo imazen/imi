@@ -9,7 +9,7 @@ fn checked(file: &[u8]) -> serde_json::Value {
     assert_eq!(trace["checks"]["problems"], serde_json::json!([]));
     assert_eq!(trace["checks"]["unattributed"], serde_json::json!([]));
     assert_eq!(trace["file"]["bytes"], file.len());
-    assert_eq!(trace["spec"]["V4"], "SPEC_V4.md");
+    assert_eq!(trace["spec"]["V4"], "SPEC_V1.md");
     for node in trace["nodes"].as_array().unwrap() {
         let start = node["start"].as_u64().unwrap();
         let end = node["end"].as_u64().unwrap();

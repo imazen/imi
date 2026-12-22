@@ -558,7 +558,7 @@ mod tests {
             None,
             crate::DecodeSpeed::Balanced,
             Features::EMPTY,
-            4,
+            crate::parse::header::HEADER_VERSION,
         )
         .unwrap();
         let outer = crate::parse::header::read_versioned(&mut ByteReader::new(&prefix), u64::MAX)

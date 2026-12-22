@@ -10,11 +10,11 @@ how to use the records and how the common science formats map onto them.
 The records never change the samples. A decoder that does not know them
 skips them and decodes the same pixels, so they need no profile and add no
 decoder obligations (SPEC section 0). They implement recommendations 2, 4 and
-7 of [SCIENCE_GAPS_2026-10-07.md](archive/SCIENCE_GAPS_2026-10-07.md), and the
-categorical record of [TIFF_HDF5_REVIEW_2026-10-08.md](archive/TIFF_HDF5_REVIEW_2026-10-08.md)
+7 of SCIENCE_GAPS_2026-10-07.md, and the
+categorical record of TIFF_HDF5_REVIEW_2026-10-08.md
 (ranked item 3).
 
-The [structured-data proposal](STRUCTURED_DATA.md) separates these native
+The structured-data proposal separates these native
 sample semantics from nested key/value parsing and future array manifests.
 
 | record | holds | replaces |
@@ -36,7 +36,7 @@ every frame or page; an axis bound to frames gives each frame its position
 (a time series as an animation, a z-stack as pages).
 
 **Plane sets.** Each plane is a one-channel image with its own levels
-([PLANES_AND_ROI.md](PLANES_AND_ROI.md)). Per-plane records go into one
+(PLANES_AND_ROI.md). Per-plane records go into one
 attachment (MIME type `application/x.imij-science`) as `(target, tag,
 length, payload)` entries: target 0 holds defaults, target `k + 1` holds
 plane `k`'s own records, which replace the defaults tag by tag. A z-stack or

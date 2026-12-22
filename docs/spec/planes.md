@@ -2,6 +2,17 @@
 
 [Format guide](../../SPEC.md)
 
+> **Two distinct multi-plane entry points — choose the right one first:**
+> - **Planar images (`HEADER_PLANAR`, record 33, below):** replaces the primary
+>   packed raster with headerless per-plane subpayloads inside `DATA` (e.g.,
+>   4:2:0 YCbCr, subsampled chroma, or mixed-depth planes), forbids outer
+>   `uIDX`, and uses the planar `pSUM` domain `"IMI/v1/pSUM/pl\0\0"`.
+> - **Plane sets (`pREC` / `pIPG` / `pIDX` / `sLOC`, [§1.1](#11-plane-set-composition)):**
+>   keeps an ordinary packed primary image (with front or no unit directory) and
+>   appends independently addressable named auxiliary planes / pyramid views as
+>   complete v1 `.imi` tile records (`pREC`), indexed by a 37-byte trailing
+>   `sLOC` locator.
+
 #### Planar images
 
 A planar image describes each plane separately. Declare feature 21
@@ -10,8 +21,8 @@ A planar image describes each plane separately. Declare feature 21
 | Outer field | Required value |
 |---|---|
 | `F_SAMPLE`, `F_CHANNELS`, `F_BITS` | All zero. Reject other values as `Corrupt`. |
-| `coding_byte` | Any valid coding (0 lossless, 1 XYB lossy, 2 QYbr lossy). |
-| `F_ALPHA` | Present exactly when an `Alpha` plane exists. |
+| `coding_byte` | `0` lossless, `1` XYB lossy, or `2` QYbr lossy. When `flags & 4` is set, outer `coding_byte` MUST equal `1` if ANY plane uses XYB, else `2` if ANY plane uses QYbr, else `0` (`Corrupt` otherwise). |
+| `F_ALPHA` | If set, an `Alpha` plane MUST exist (forward implication only); if omitted, alpha mode defaults to `Straight` even when an `Alpha` plane is present. |
 | `uIDX` | Forbidden at the outer level. Reject as `Corrupt`. |
 | `features` | Include every feature required by any plane. |
 
@@ -19,22 +30,33 @@ Read record 33 in this order. Return `Unsupported` for flag bits outside `0x07`.
 
 ```text
 flags: varint
-plane_count: u8                       1..255
-if flags & 1: crop_origin_x, crop_origin_y
-if flags & 2: chroma_siting           1..6
+plane_count: u8                       1..=255
+if flags & 1: crop_origin_x, crop_origin_y   u32 varints (not both 0)
+if flags & 2: chroma_siting: u8              1..=6 (absent => Unknown)
 repeat plane_count:
-    role_kind: u8                     0..11
+    role_kind: u8                     0..=11 (>11 => Unsupported)
     if role_kind == 11: generic_id    varint fitting u16
-    sample: u8
-    sig_bits: u8
-    hx: u8                            at least 1
-    vy: u8                            at least 1
-    if flags & 4: coding: u8          0 lossless, 1 lossy
+    sample: u8                        same sample type enum as header §1.0
+    sig_bits: u8                      0 = full storage depth (required for all
+                                      floats); else integer only, 1..=depth - 1
+                                      (sig_bits == depth is Corrupt)
+    hx: u8                            >= 1 (horizontal subsampling factor)
+    vy: u8                            >= 1 (vertical subsampling factor)
+    if flags & 4: coding: u8          0 lossless, 1 XYB lossy, 2 QYbr lossy
+                                      (>= 3 => Unsupported; absent => inherit outer)
 ```
 
-An explicit crop origin cannot be (0, 0). Role 11 means Generic.
-Return `Unsupported` for a role above 11. Require unique roles and at
-least one full-resolution plane (`hx = vy = 1`).
+**Plane roles (`role_kind`) & chroma siting:**
+- `role_kind`: `0 = Y`, `1 = Cb`, `2 = Cr`, `3 = R`, `4 = G`, `5 = B`,
+  `6 = Cyan`, `7 = Magenta`, `8 = Yellow`, `9 = Key`, `10 = Alpha`, `11 = Generic`.
+- `chroma_siting`: absent = `Unknown`, `1 = Center`, `2 = Left`, `3 = TopLeft`,
+  `4 = Top`, `5 = BottomLeft`, `6 = Bottom` (other values `Corrupt`).
+- Require unique roles (for `Generic`, unique `generic_id`) and at least one
+  full-resolution plane (`hx = vy = 1`).
+- **Absent outer CICP default:** `(2, 2, 0, 1)` (`UNSPECIFIED`) when the image
+  is CMYK or has no primary color family (Generic/Alpha only); otherwise sRGB
+  `(1, 13, 0, 1)`. Apply family, precision, and coding checks after resolving
+  this default.
 
 Compute the plane dimensions with checked `u64` arithmetic. Here `ox` and
 `oy` are the crop origin, and `W` and `H` are the image dimensions.
@@ -50,35 +72,69 @@ Keep the three primary families separate.
 - R/G/B requires `MC == 0`.
 - CMYK or Generic-only images require `Cicp::UNSPECIFIED` and no `HEADER_PARAMETRIC_CICP`.
 
-**Reading planar DATA**
+**Reading planar DATA (headerless subpayloads)**
 
-1. Read `data_flags: u8`. Value 0 makes every plane Intra. Value 1
-   requires `inter == true` and introduces two bits per plane, least
-   significant first. Codes 0, 1 and 2 mean Intra, Inter and Skip.
-   Return `Unsupported` for code 3. Unused high bits must be zero.
-2. Read one varint length per plane. A length is zero exactly for Skip.
-3. Read the single-channel DATA payloads in plane order. Each directory
-   placement must be `None` or `Front`. A nested `Tail` is `Corrupt`.
+1. Read `data_flags: u8`: `0` makes every plane `Intra`; `1` requires
+   `inter == true` and reads `ceil(plane_count * 2 / 8)` bytes carrying two
+   bits per plane LSB-first (`0 = Intra`, `1 = Inter`, `2 = Skip`, `3` →
+   `Unsupported`; unused high bits must be `0`). Any `data_flags >= 2` returns
+   `Unsupported`.
+2. Read one varint byte length per plane (`0` iff `Skip`). The sum of all
+   plane lengths MUST match the exact remaining `DATA` bytes (`Corrupt` otherwise).
+3. Decode each non-`Skip` plane's headerless `DATA` payload (setup + placement +
+   framed objects, with placement restricted to `0 None` or `2 Front`; nested
+   `1 Tail` is `Corrupt`) using the following **synthetic `ImageInfo`** (also
+   used as the setup-hash interpretation prefix for any scoped checks inside
+   that plane):
+   - Dimensions: `(pw, ph)`; sample type: plane's `sample`; `sig_bits`: plane's
+     raw `sig_bits` (with `0` meaning full depth); `alpha_mode`: `Straight`.
+   - Channels: `Channels::Scalar` (`8`) ONLY when `plane_coding == Lossless` AND
+     `role == Generic`; **`Channels::Gray` (`1`)** in all other cases.
+   - CICP: `(2, 2, 0, 1)` when `plane_coding == Lossless`; when `plane_coding`
+     is lossy, `CP = 2`, `MC = 0`, `full_range = 1`, and `TC = 2` for `QYbr`,
+     `TC = 8` for float `XYB`, or the outer header's `TC` for integer `XYB`.
+     Inherit the outer `HEADER_PARAMETRIC_CICP` ONLY for lossy `XYB` planes.
 
 **Dependent frames**
 
-A dependent planar `fRAM` must match the reference plane layout.
-For each plane, check the horizontal edges of the rectangle and apply
-the same checks vertically with `vy`, `y0`, `rh` and `H`.
+A dependent planar `fRAM` must match the reference plane layout (excluding
+per-plane coding) and `chroma_siting`. For each plane, check the horizontal
+edges of the rectangle and apply the same checks vertically with `vy`, `y0`,
+`rh`, and `H`:
 
 ```text
 if x0 > 0:      (canvas_ox + x0) % hx == 0
 if x0 + rw < W: (canvas_ox + x0 + rw) % hx == 0
 nested_ox = if x0 == 0 { canvas_ox } else { 0 }
+plane_ref_x0 = floor((canvas_ox + x0) / hx) - floor(canvas_ox / hx)
+plane_ref_y0 = floor((canvas_oy + y0) / vy) - floor(canvas_oy / vy)
 ```
 
-For both `pSUM` and `FRAME_REFERENCE`, start the digest with
-`*b"IMIJ/pSUM/pl/v1\0"`. Append little-endian canvas dimensions, crop
-origin, `plane_count` and `ordinal`, then each plane's descriptor and tightly
-packed little-endian sample rows. Preserve all storage bits, including
-signaling NaNs.
+Use the reference plane's cropped span at `(plane_ref_x0, plane_ref_y0, pw, ph)`
+for both `Skip` copying and `Inter` prediction input.
+
+**Planar pixel digest preimage (`pSUM` and `FRAME_REFERENCE`):**
+
+```text
+domain        16 bytes   ASCII "IMI/v1/pSUM/pl\0\0" (14 ASCII bytes + 2 NULs)
+W, H, ox, oy  4 x u32 LE canvas dimensions and crop origin
+plane_count   u8
+ordinal       u64 LE     zero-based item ordinal
+for each plane in plane order:
+  role_kind   u8         0..=11
+  generic_id  u16 LE     always written (0 for named roles 0..=10)
+  sample      u8         sample type code
+  raw_sig     u8         raw sig_bits byte from record 33 (0 = full depth)
+  hx, vy      2 x u8
+  pw, ph      2 x u32 LE plane dimensions
+  rows        bytes      tightly packed little-endian sample rows (all storage bits)
+```
+
+Preserve all storage bits, including signaling NaNs.
 
 ### 1.1 Plane-set composition
+
+![IMI v1 named planes, direct-original levels, and seekable ROI](../diagrams/planes-roi.svg)
 
 Plane role **14, Scalar** describes a non-color plane. It has unspecified
 CICP, no ICC reference, and levels with numeric Scalar tiles. The reference
@@ -101,20 +157,109 @@ writer through a write-only destination with caller-owned index scratch.
 record the observed read costs and the browser controls.
 
 A plane set uses the paged `pREC` / `pIPG` / `pIDX` / `sLOC` structure and
-directory IDs (`91`, `95`, `97`, `99`, `101`, `103`). Its primary V4 image uses **front** or **no** unit
+directory IDs (`91`, `95`, `97`, `99`, `101`, `103`; historical flat `pDAT` /
+record `93` is retired). Its primary v1 image uses **front** or **no** unit
 directory: a tail unit directory must be the final image chunk, which would
 conflict with the appended plane records. An encoded-domain writer can relocate
 the directory from tail to front without changing setup, object bytes, relative
 object offsets, entropy or local digest identities. Absolute plane offsets and
 the outer encoded checksum are finalized after that relocation.
 
-Each independently encoded plane tile remains a complete image. A V4 tile may
-contain its DATA and its ordinary final `uIDX`; it cannot introduce metadata,
-frames, nested plane sets or temporal references. Stored sample, precision,
-color, orientation and component geometry must match the existing plane profile.
-Each tile selects its own header version and explicit payload reader. Migration
-rewrites every image tile, retains opaque attachments and ancillary directory
-records, and rebuilds offsets under the caller's byte/depth/plane limits.
+Each independently encoded plane tile (`pREC`) remains a complete v1 `.imi`
+image. A tile may carry `cSUM` and `pSUM` before `DATA` and an optional `uIDX`
+after `DATA`; it cannot introduce metadata, frames, nested plane sets or
+temporal references. Stored sample, precision, color, orientation and component
+geometry must match its plane descriptor.
+
+#### `sLOC` locator and `pIDX` directory records
+
+The fixed **37-byte `sLOC` chunk** sits at the exact end of the file:
+
+```text
+bytes  0..4   tag            ASCII "sLOC"
+byte   4      chunk_len_v    0x21 (canonical varint for 32 + 1)
+bytes  5..9   magic          ASCII "PSET"
+bytes  9..13  version        u32 LE = 1
+bytes 13..21  pidx_offset    u64 LE (absolute offset of pIDX chunk; >= 8)
+bytes 21..29  pidx_chunk_len u64 LE (complete pIDX chunk byte length; >= 5)
+bytes 29..37  file_len       u64 LE (total file byte length)
+```
+
+Validate `pidx_offset >= 8`, `pidx_chunk_len >= 5`, `file_len == actual_file_len`,
+and `pidx_offset + pidx_chunk_len == file_len - 37` (`Corrupt` otherwise).
+Read the `pIDX` chunk at `pidx_offset`, unpack its payload using
+[byte-pack method 0 or 2](byte-pack.md), and parse the resulting ordered record
+list directly:
+- **Mandatory critical records:** `91` (`DIRECTORY_PRIMARY`: one varint
+  `primary_len`), `95` (`DIRECTORY_PLANES`), `99` (`DIRECTORY_RECORD_PAGES`).
+- **Optional critical records:** `97` (`DIRECTORY_ATTACHMENTS`), `101`
+  (`DIRECTORY_IMAGES`), `103` (`DIRECTORY_PLANE_PARAMETRIC_CICP`).
+- Unknown even IDs are skipped; unknown odd IDs are `Unsupported`.
+
+**Record 95 (`DIRECTORY_PLANES`):** fixed little-endian integers; UTF-8 strings
+are `len: u16 LE` followed by `len` non-NUL UTF-8 bytes (`0` bytes allowed only
+where specified):
+
+```text
+plane_count   u32 LE
+repeat plane_count:
+  name          str (u16 LE len + UTF-8, unique within its group)
+  sample        u8       sample type enum (unknown => Unsupported)
+  precision     u8       declared significant bits (1..=storage_bits; full for floats)
+  role_kind     u8       0 Auxiliary, 1 Luma, 2 Red, 3 Green, 4 Blue, 5 Alpha,
+                         6 Depth, 7 Disparity, 8 Confidence, 9 PortraitMatte,
+                         10 Segmentation, 11 Raw, 12 ComplexReal,
+                         13 ComplexImaginary, 14 Scalar, 15 ChromaCb,
+                         16 ChromaCr, 255 Custom (followed by custom str);
+                         other values => Unsupported
+  origin_x, y   2 x i64 LE
+  group         u32 LE
+  calibration   u32 LE   attachment index, or 0xFFFF_FFFF (u32::MAX) if absent
+  units_flag    u8       0 = none, 1 = followed by str (else Corrupt)
+  cicp          4 x u8   primaries, transfer, matrix, full_range (0 or 1)
+  icc_profile   u32 LE   attachment index, or 0xFFFF_FFFF (u32::MAX) if absent
+  level_count   u32 LE
+  repeat level_count (each level is 24 bytes):
+    width, height, tile_width, tile_height  4 x u32 LE (> 0)
+    coding      u8       0 = numeric/lossless, 1 = lossy (else Unsupported;
+                         note: differs from standalone header coding 0/1/2!)
+    source      u8       0 = SuppliedReference, 1 = DirectFromOriginal (else Corrupt)
+    channels    u8       tile header channel layout (1..=10)
+    component   u8       component index inside tile (< channels.count())
+    record_start u32 LE  first pREC ordinal for this level's ceil(w/tw)*ceil(h/th) tiles
+```
+
+Validate across record 95: plane names are unique per `group`, complex roles
+(`12 ComplexReal` / `13 ComplexImaginary`) pair properly, shared packed tiles
+have matching geometry/coding/channels across all components sharing a span,
+level tile spans do not overlap unshared spans or attachment record IDs, and
+all record IDs fit in `0..record_count`.
+
+**Record 97 (`DIRECTORY_ATTACHMENTS`, optional):**
+
+```text
+att_count     u32 LE
+repeat att_count:
+  name        str (u16 LE len + UTF-8)
+  mime        str (u16 LE len + UTF-8)
+  group       u32 LE
+  record      u32 LE     pREC ordinal (disjoint from tile spans)
+  timing_flag u8         0 = none, 1 = followed by:
+                           start_num: i64 LE, start_den: u32 LE (> 0),
+                           dur_num: u64 LE, dur_den: u32 LE (> 0)
+```
+
+**Record 103 (`DIRECTORY_PLANE_PARAMETRIC_CICP`, optional, feature 20):**
+
+```text
+count         varint     1..=plane_count
+repeat count (strictly increasing plane_idx < plane_count):
+  plane_idx   varint
+  len         varint
+  payload     bytes[len] HEADER_PARAMETRIC_CICP payload (bits 0..=3 only; bit 4 forbidden)
+```
+
+No trailing bytes are permitted (`Corrupt`).
 
 ### 1.2 Native image views
 
@@ -182,8 +327,8 @@ records and leaves the file's offsets and integrity scopes intact.
 
 ### 1.3 Paged native records and forward publication
 
-A V4 plane directory uses critical record **99** as its sole record authority
-(flat `pDAT` / record 93 was removed pre-freeze).
+A plane directory uses critical record **99** as its sole record authority
+(historical flat `pDAT` / record `93` is retired).
 
 The paged physical order is:
 
@@ -192,14 +337,14 @@ primary image (front/no uIDX)
 pREC ... pREC              contiguous bound native tiles/opaque attachments
 pIPG ... pIPG              contiguous independently checked record pages
 pIDX                      bounded packed metadata and page root
-sLOC                      unchanged fixed 37-byte locator
+sLOC                      fixed 37-byte locator
 ```
 
 Every chunk has the ordinary bounded `tag, uvarint(body_bytes + 1), body`
 framing. A pREC body is `record_id, original_payload`, where `record_id` is a
 canonical uvarint. IDs are consecutive zero-based ordinals in physical order;
 tile and attachment descriptors select these ordinals. Native tile payloads
-remain complete independently decodable images. A V4 native tile can retain
+remain complete independently decodable images. A native tile can retain
 its `cSUM` and `pSUM` before `DATA` and an optional `uIDX` after `DATA`. Readers verify
 supported encoded checksums before reconstructing the tile and supported pixel
 checksums before supplying its pixels to a view.
@@ -208,7 +353,8 @@ Record 99 contains canonical uvarints and fixed 16-byte digests:
 
 ```
 schema = 1
-record_count                  positive u32
+record_count                  u32 (0 allowed iff records_end == primary_len == index_offset,
+                                   with 0 pages and 0 attachments)
 records_per_page              power of two, 16 through 4096
 records_end                   absolute end of the last pREC
 repeat ceil(record_count / records_per_page):
@@ -237,7 +383,7 @@ bounded independently of encoded file size. Readers may fetch independent
 selected leaves in one positional source batch. Each leaf still validates
 against its own root descriptor before its records are used.
 
-A pIPG body uses [byte pack methods 0 or 2](../BYTE_PACK.md). Its expanded bytes
+A pIPG body uses [byte pack methods 0 or 2](byte-pack.md). Its expanded bytes
 begin with `first_record_id, page_record_count`, followed by either plain
 positive varint lengths or the compact residual form identified by a zero in
 the first length position:
@@ -265,7 +411,7 @@ summing their ordinary chunk lengths. The lengths must cover the root's data
 extent exactly. Before parsing a leaf, verify XXH3-128 over, in order:
 
 ```
-ASCII "IMI/v4/plane-record-page" followed by NUL
+ASCII "IMI/v1/plane-record-page" followed by NUL
 canonical uvarints: first_record_id, page_record_count, data_start, data_bytes
 exact packed pIPG body
 ```
@@ -290,9 +436,9 @@ the wire nor this schedule requires seeking in the destination, retaining a
 whole raster, buffering a whole output, or retaining a per-record array.
 Metadata and the page root still grow with levels/attachments and page count.
 
-The current `PlaneSetWriter` accepts a V4 primary without an enclosing cSUM and
+The current `PlaneSetWriter` accepts a primary without an enclosing cSUM and
 retains supplied child checks. It refuses a primary requesting complete-file
 cSUM before publishing bytes; that policy needs replayable/seekable destination
-output. The buffered builder still supports cSUM with both authorities. Scratch,
+output. The buffered builder supports cSUM directly. Scratch,
 output or validation errors prevent successful finalization; early published
 records remain provisional. These implementation limits do not add wire flags.

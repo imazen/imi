@@ -563,7 +563,7 @@ impl Group {
 #[cfg(feature = "lab")]
 #[cfg(feature = "encode")]
 pub(crate) fn quantized_lab(data: &[u8]) -> Result<(usize, usize, Vec<i32>, usize, usize), Error> {
-    if crate::parse::header::header_version(data)? == 4 {
+    if crate::parse::header::header_version(data)? == crate::parse::header::HEADER_VERSION {
         return v4::inspect_quantized(data);
     }
     Err(Error::Unsupported("version"))
@@ -588,7 +588,7 @@ pub(crate) fn small_stats_lab(data: &[u8]) -> Result<[u64; 7], Error> {
 #[cfg(all(feature = "encode", feature = "lab"))]
 pub(crate) fn dc_image_lab(data: &[u8]) -> Result<(ImageInfo, Vec<u8>, u32), Error> {
     #[cfg(feature = "lab")]
-    if crate::parse::header::header_version(data)? == 4 {
+    if crate::parse::header::header_version(data)? == crate::parse::header::HEADER_VERSION {
         return v4::inspect_dc_image(data);
     }
     Err(Error::Unsupported("version"))
@@ -949,7 +949,7 @@ pub(crate) fn lossy_group_cols(cfg: &LossyConfig, w: usize) -> usize {
 pub(crate) fn lab_entropy_seed(
     file: &[u8],
 ) -> Result<(LossyEntropy, crate::seeds::Selection), Error> {
-    if crate::parse::header::header_version(file)? == 4 {
+    if crate::parse::header::header_version(file)? == crate::parse::header::HEADER_VERSION {
         return v4::inspect_models(file).map(|(coder, seed, _)| (coder, seed));
     }
     Err(Error::Unsupported("version"))
@@ -963,7 +963,7 @@ pub(crate) fn lab_entropy_seed(
 #[cfg(feature = "lab")]
 #[cfg(feature = "encode")]
 pub(crate) fn lab_ac_table_bytes(file: &[u8]) -> Result<(LossyEntropy, u64), Error> {
-    if crate::parse::header::header_version(file)? == 4 {
+    if crate::parse::header::header_version(file)? == crate::parse::header::HEADER_VERSION {
         return v4::inspect_models(file).map(|(coder, _, bytes)| (coder, bytes));
     }
     Err(Error::Unsupported("version"))

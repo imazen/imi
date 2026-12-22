@@ -287,7 +287,7 @@ pub fn transcode(
 }
 
 pub fn verify(source: &[u8], output: &[u8], threads: usize) -> Result<(u64, u64)> {
-    require(imij::header(output)?.version == 4, "expected a V4 output")?;
+    require(imij::header(output)?.version == 1, "expected a V4 output")?;
     let mut old = legacy_imij::FrameDecoder::new(source)?;
     let mut new = imij::FrameDecoder::new(output)?;
     let expected_kind = match old.kind() {

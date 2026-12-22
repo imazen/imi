@@ -41,7 +41,7 @@ pub fn decode_v4_filter_image_with_ref(
     let hbytes = r.bytes(hlen)?;
     let mut hr = Cursor::new(hbytes);
     let version = hr.u8()?;
-    if version != 4 {
+    if version != 1 {
         return Err(unsupported("only V4 supported by Section 12 oracle"));
     }
     let hp = hr.uvarint()?;
@@ -390,8 +390,8 @@ pub fn decode_v4_filter_animation(file: &[u8]) -> Result<Vec<DecodedImage>, Orac
         let nhbytes = nr.bytes(nhlen)?;
         let mut nhr = Cursor::new(nhbytes);
         let nver = nhr.u8()?;
-        if nver != 4 {
-            return Err(unsupported("nested frame non-V4"));
+        if nver != 1 {
+            return Err(unsupported("nested frame non-v1"));
         }
         let nhp = nhr.uvarint()?;
         if (nhp & (1 << 2)) != 0 {

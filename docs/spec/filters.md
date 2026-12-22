@@ -1,8 +1,10 @@
 # Byte-filtered groups
 
-[Format guide](../../SPEC.md) · [Filter registry](byte-filters.md) · [Byte codecs](../BYTE_PACK.md)
+[Format guide](../../SPEC.md) · [Filter registry](byte-filters.md) · [Byte codecs](byte-pack.md)
 
 ## 12. Byte-filtered groups
+
+![IMI v1 lossless group selector, methods, and shared byte filters](../diagrams/lossless-pipeline.svg)
 
 Choose how to arrange the samples and how to compress the resulting bytes.
 All three compressors share [25 filters](byte-filters.md).
@@ -22,10 +24,10 @@ color, goes inside the compressed bytes.
 | Method | Exactly one payload | Required setup bit |
 |---|---|---|
 | 2 | [Zstd frame](zstd.md) | 3 |
-| 3 | [MinLZ block](../BYTE_PACK.md#minlz-block) | 6 |
-| 4 | [misa77 stream](../BYTE_PACK.md#misa77-stream) | 6 |
+| 3 | [MinLZ block](byte-pack.md#minlz-block) | 6 |
+| 4 | [misa77 stream](byte-pack.md#misa77-stream) | 6 |
 
-Methods 2 and 3 have the same meaning in [byte packs](../BYTE_PACK.md).
+Methods 2 and 3 have the same meaning in [byte packs](byte-pack.md).
 Method 4 is available only for pixel groups.
 Groups derive their length bounds from geometry and the filter. They carry
 no separate pack length, filter flags or compressor tag.
@@ -60,7 +62,8 @@ as `Unsupported`.
 
 - Set, `H_NO_RANS` removes rANS. Require bit 3 or 6 and one lane (`lanes = 1`).
   Omit maps, `models_len` and models. Forbid `H_PALETTE`, `H_ADAPTIVE_MODELS`,
-  and seed banks.
+  seed banks, and head records **`19` (`HEAD_NEAR`)** and **`35` (`HEAD_TEMPLATE`)**
+  (`Corrupt` if present; a reader without that feature may reject earlier at the header).
 - Clear, it allows 1–16 lanes. Maps, models and head records apply only
   to rANS. Filtered groups reconstruct stored samples directly.
 
@@ -95,12 +98,21 @@ work. Use checked arithmetic. Let `w` and `h` be the positive clipped dimensions
 `bpp` the stored bytes per pixel, `P = w*h*bpp` and `L = 2,093,056` bytes.
 All three methods require `w*h ≤ 524,288` and `P+h ≤ L`.
 
-Before reading the selector, bound the largest expanded body `R`.
+Before reading the selector, bound the largest expanded body `R` for scratch
+admission, and separately check each selected filter's exact maximum body length
+before allocating decompression output:
 
-1. Start with `P+h`.
-2. For 1–4 bytes per pixel include `P + ceil(h/8) + ceil(h*ceil(w/8)/4)`.
-3. For 3–4 bytes per pixel also include `1 + 256*bpp + ceil(h/4) + w*h`.
-4. Take the largest applicable value and cap it at `L`.
+1. Start with `P + h`.
+2. Include Filter 11 (`BYTE_PLANES_SMART`) worst-case overhead `bpp * (w * h + 131)`
+   (for example, a 1×1 Gray U8 `DictPack` body `04 01 00 ff 00` takes 5 bytes).
+3. For 1–4 bytes per pixel include `P + ceil(h/8) + ceil(h*ceil(w/8)/4)` (filters 20/23/24).
+4. For 3–4 bytes per pixel also include `1 + 256*bpp + ceil(h/4) + w*h` (palette filters)
+   and Filter 18's wrapped RGB8 maximum (`1 + max(3*N + ceil(3*h/4), 3*(N + 131), 1 + 768 + ceil(h/4) + N, 3*N + ceil(h/8) + ceil(h*ceil(w/8)/4))`).
+5. Take the largest applicable value and cap it at `L = 2,093,056`.
+
+All steps above apply directly to the pre-selector working-memory bound `R`
+(matching `expanded_bound` in the reference decoder), and `w*h <= 524,288` and
+`P + h <= L` always apply.
 
 | Enabled family | Working bytes | Work units |
 |---|---|---|
@@ -117,16 +129,16 @@ exhausted caller limits and allocation failure return `TooLarge`.
 1. Check [filter admission and length](byte-filters.md) before allocating
    scratch. Cap the selected length at `L`. Fixed lengths must fit in full.
 2. Check the [Zstd content size](zstd.md) or the
-   [misa77 header](../BYTE_PACK.md#misa77-stream) before allocation.
+   [misa77 header](byte-pack.md#misa77-stream) before allocation.
    Bound MinLZ output by the same cap. Consume the entire stream or block.
 3. Require the exact fixed length, or for filters 11, 15, 18–20, 23 and 24,
    derive the exact length from the expanded prefix and check it.
    Reverse the transform and verify any declared pixel checks.
 
 Invalid selectors, formats, prefixes, body lengths, padding, references,
-checksum mismatches and decompression errors are `Corrupt`. Unsupported
-outer features and unavailable sample types are `Unsupported`.
-Honor cancellation and surface reader failures.
+checksum mismatches, unadmitted nested MinLZ/misa77 block types, and
+decompression errors are `Corrupt`. Unsupported outer features and unavailable
+sample types are `Unsupported`. Honor cancellation and surface reader failures.
 
 #### Conformance vectors
 

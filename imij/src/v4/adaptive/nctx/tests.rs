@@ -601,3 +601,80 @@ fn mixed_writer_keeps_the_smaller_body_in_each_group() {
     crate::v1::decode_into_threads(&mixed, &mut output, stride, 8).unwrap();
     assert_eq!(output, pixels);
 }
+
+#[test]
+fn f16_negative_and_const_alpha_use_ordered_domain() {
+    use crate::mapping::f16_order;
+    let width = 19usize;
+    let rows = 8usize;
+    let neg_blue: u16 = 0xbe00; // -1.5
+    let neg_alpha: u16 = 0xbc00; // -1.0
+    let mut pixels = Vec::with_capacity(width * rows * 8);
+    for y in 0..rows {
+        for x in 0..width {
+            let r: u16 = match (x, y) {
+                (0, 0) => 0x8000, // -0.0
+                (1, 0) => 0xffff, // -NaN payload
+                (2, 0) => 0xfc00, // -Inf
+                (3, 0) => 0x8001, // -subnormal
+                _ => 0x3800 + (((x * 7 + y * 5) & 0xff) as u16),
+            };
+            let g: u16 = 0x3400 + (((x * 3 + y * 11) & 0xff) as u16);
+            pixels.extend_from_slice(&r.to_ne_bytes());
+            pixels.extend_from_slice(&g.to_ne_bytes());
+            pixels.extend_from_slice(&neg_blue.to_ne_bytes());
+            pixels.extend_from_slice(&neg_alpha.to_ne_bytes());
+        }
+    }
+    let stride = width * 8;
+    // 1. Standalone P_NCTX_U16 group with negative F16 values and ordered const_alpha.
+    let ordered_alpha = f16_order(neg_alpha);
+    assert_ne!(ordered_alpha, neg_alpha);
+    let body = encode_group_with_const_slot(
+        &pixels,
+        stride,
+        (width, rows),
+        Channels::Rgba,
+        SampleType::F16,
+        false,
+        true,
+        Some(ordered_alpha),
+        &how_far::NoPulse,
+    )
+    .unwrap();
+    let mut out = vec![0u8; pixels.len()];
+    let mut scratch = Scratch::default();
+    let mut r = crate::ByteReader::new(&body);
+    decode_group_after_select(
+        (width, rows),
+        Channels::Rgba,
+        SampleType::F16,
+        Some(ordered_alpha),
+        &mut r,
+        &mut out,
+        stride,
+        &mut scratch,
+        false,
+        true,
+        &|| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(out, pixels);
+
+    // 2. Verify inline constant slot on Gray F16 stores the ordered value (f16_order(-1.5) = 0xc1ff).
+    let gray_px: Vec<u8> = core::iter::repeat_n(neg_blue.to_ne_bytes(), width * rows)
+        .flatten()
+        .collect();
+    let gbody = encode_group(
+        &gray_px,
+        width * 2,
+        (width, rows),
+        Channels::Gray,
+        SampleType::F16,
+        false,
+        &how_far::NoPulse,
+    )
+    .unwrap();
+    // [decor=0, slot_mode=0 (const), lo, hi of f16_order(0xbe00) = 0xc1ff]
+    assert_eq!(gbody, [0u8, 0u8, 0xff, 0xc1]);
+}

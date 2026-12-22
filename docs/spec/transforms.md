@@ -4,13 +4,32 @@
 
 ### 2.8 Lossy quantization and matrices 0 and 1
 
-V4 lossy payload setup, settings inheritance, model definitions, and unit
-framing are specified in [SPEC_V4 §§2.2–6](settings.md#22-lossy-setup).
-The shared lossy semantics below apply to V4 lossy payloads:
+Lossy payload setup, settings inheritance, model definitions, and unit framing
+are specified in [Lossy setup and settings](settings.md#22-lossy-setup) and
+[SPEC_V1.md](../../SPEC_V1.md#4-one-model-definition-and-one-model-id-at-use).
+The shared lossy semantics below apply to all IMI v1 lossy payloads:
 
-- **Entropy modes:** `0` = run-level, `1` = split-Huffman (other values are Unsupported).
-- **Base matrices:** `0` = jpegli XYB with half-strength nonlinear distance law (`XYB` default, §2.8.1 below), `1` = chroma-capped jpegli YCbCr with full nonlinear distance law (`QYbr` default, §2.8.1 below). Other values are Unsupported.
-- **DC value clamping:** a block's DC value (`u16 - 32768`, or `i32` for 32-bit DC) is clamped to `[-2^22, 2^22]` before dequantization in 8x8 and merged blocks alike.
+- **Entropy modes (`ac_coder`):** `0` = RunLevel rANS (§2.8.2 below), `1` = SplitHuf (§2.8.3 below). Other values are `Unsupported`.
+- **Base matrices:** `0` = jpegli XYB with half-strength nonlinear distance law (`XYB` default, §2.8.1 below), `1` = chroma-capped jpegli YCbCr with full nonlinear distance law (`QYbr` default, §2.8.1 below). Other values are `Unsupported`. Matrix ID and color space (`XYB`/`QYbr`) may be combined independently; default channel multipliers and DC step multipliers depend on the color space (`settings.md`), not on `matrix`.
+- **Quantizer parameter validity (reject violations as `Corrupt`):**
+  - `scale` finite in `[0.0, 65536.0)` (`scale == 0.0` is valid and floors every base step at `floor * mul[c]`).
+  - `floor` finite in `[1.0 / 64.0, 65536.0)` (default `1.0` when quantizer bit 2 is clear).
+  - `mul[0..3]` each finite in `(0.0, 65536.0)` (defaults `[1.0, 1.15, 1.6]` for XYB, `[1.0, 1.4, 1.4]` for QYbr).
+  - `dc[0..3]` each nonzero `1..=255` (defaults `[48, 48, 48]` for XYB, `[32, 32, 32]` for QYbr).
+  - Every `base_step[c][i] <= 65536.0` (checked BEFORE the DC multiplier `dc[c] / 64.0` is applied).
+  - No separate AQ map is read in IMI v1.
+- **DC value clamping:** a block's DC value (`u16 - 32768`, or `i32` for 32-bit DC) is clamped to `[-2^22, 2^22]` before dequantization in 8x8, 4x4, and merged blocks alike.
+- **Ordinary 8×8 dequantization and IDCT (plan 0, unmerged):** For raster index
+  `i = v * 8 + u` (`0..64`), compute the binary32 dequantization factor
+  `dq[i] = step[c][i] * ((AAN[u] * AAN[v]) * 0.125)` (multiply `AAN[u] * AAN[v]`,
+  multiply by `0.125`, then multiply by `step[c][i]`; no FMA), where
+  `AAN = [1.0, 1.3870398, 1.306563, 1.1758756, 1.0, 0.78569496, 0.5411961, 0.27589938]`
+  (binary32 bits `0x3F800000, 0x3FB18A85, 0x3FA73D75, 0x3F968317, 0x3F800000, 0x3F49234E, 0x3F0A8BD4, 0x3E8D42AF`).
+  Multiply each quantized coefficient `X[i] = f32(q[i]) * dq[i]`, then apply
+  the 8-point AAN inverse pass of §2.9.5 to all 8 **columns** first (`u = 0..8`,
+  stride 8), then to all 8 **rows** (`v = 0..8`, stride 1). Plans `0` (8×8),
+  `1` (four 4×4, §2.11), and superblock merges (§2.9) exhaust all spatial
+  transforms; no 8×4 or 4×8 plan exists.
 
 #### 2.8.1 Matrix 0 and Matrix 1: deterministic distance-dependent tables
 
@@ -74,12 +93,11 @@ dts(d, i, half) = d                                when D < 1.5
 Grouping matters: `(b * r) / d` is a different f32 program and gives other
 bits (vectors below). At scale 0.2, `t_c` is jpegli's table at distance 1.0.
 
-The steps then follow 2.8, in f32: `step_c[i] = max(t_c[i] * s, floor) *
-mul_c` (multiply, max, multiply), with `step_c[0]` then multiplied by
-`dc_c / 64` (an exact f32 quotient) and floored at 1/64. The step bound of
-2.8 applies; with `mul` 2 the chroma steps exceed 65536 at `s >= 32.78`
-(quality at or below 1.52), where the reference encoder writes Annex K
-(matrix 0) instead.
+The steps then follow 2.8, in f32: `base_step_c[i] = max(t_c[i] * s, floor) *
+mul_c` (multiply, max, multiply; each `<= 65536.0`), with `step_c[0] =
+max(base_step_c[0] * (f32(dc_c) / 64.0), 1.0 / 64.0)` and `step_c[i] =
+base_step_c[i]` for `i >= 1`. Matrix 0 is the anchored XYB table above (never
+an Annex K fallback).
 
 `ln`, `exp` and `pow` are pure f64 arithmetic (no platform libm), each
 operation rounded as above; `ln2` is the f64 `0x3FE62E42FEFA39EF` and
@@ -98,7 +116,38 @@ operation rounded as above; `ln2` is the f64 `0x3FE62E42FEFA39EF` and
   evaluate `s = 1`; `s = 1 + (s * r) / n` for `n = 20, 19, ..., 1`; then
   `exp(x) = s * 2^k` (`2^k` exact: the f64 with exponent field `k + 1023`).
 
-Base tables `B_c` (raster order; Y, Cb, Cr):
+Base tables `JPEGLI_XYB[c]` for **Matrix 0** (raster order; Y, X, B−Y; decimal literals rounded to nearest binary32):
+
+```text
+1.626_200_1, 3.219_924_2, 3.490_378, 3.914_835_9, 4.833_721_2, 4.910_884_4, 5.313_712, 6.167_679_3,
+3.219_924_2, 3.454_789_9, 3.603_683, 4.265_283_6, 4.836_838_7, 4.822_622_3, 5.612_051_5, 6.343_147_3,
+3.490_378, 3.603_683, 3.904_456, 4.337_439_5, 4.843_509_7, 5.405_798, 5.606_636, 6.107_513_4,
+3.914_835_9, 4.265_283_6, 4.337_439_5, 4.606_483_5, 5.175_147_5, 5.401_392_5, 6.039_981, 6.782_523,
+4.833_721_2, 4.836_838_7, 4.843_509_7, 5.175_147_5, 5.374_805, 6.141_083_7, 7.652_930_7, 7.523_521_4,
+4.910_884_4, 4.822_622_3, 5.405_798, 5.401_392_5, 6.141_083_7, 6.343_147_3, 7.108_305, 7.600_83,
+5.313_712, 5.612_051_5, 5.606_636, 6.039_981, 7.652_930_7, 7.108_305, 7.094_315_5, 7.047_836_3,
+6.167_679_3, 6.343_147_3, 6.107_513_4, 6.782_523, 7.523_521_4, 7.600_83, 7.047_836_3, 6.918_614_4,
+
+7.562_993_5, 19.824_781, 22.572_495, 20.670_67, 22.686_459, 23.569_628, 25.812_908, 36.330_757,
+19.824_781, 21.550_318, 19.937_223, 20.542_421, 21.864_55, 23.904_139, 28.284_407, 32.660_976,
+22.572_495, 19.937_223, 21.901_726, 19.122_345, 21.751_581, 24.672_47, 25.424_965, 32.665_382,
+20.670_67, 20.542_421, 19.122_345, 20.161_022, 25.371_969, 25.966_89, 30.980_495, 31.340_601,
+22.686_459, 21.864_55, 21.751_581, 25.371_969, 26.243_185, 40.599_22, 43.262_463, 63.301_094,
+23.569_628, 23.904_139, 24.672_47, 25.966_89, 40.599_22, 48.302_677, 34.096_436, 61.985_214,
+25.812_908, 28.284_407, 25.424_965, 30.980_495, 43.262_463, 34.096_436, 34.493_744, 66.970_276,
+36.330_757, 32.660_976, 32.665_382, 31.340_601, 63.301_094, 61.985_214, 66.970_276, 39.965_27,
+
+3.303_847_3, 10.068_926, 12.278_522, 14.604_117, 16.210_732, 19.231_453, 28.012_955, 55.668_29,
+10.068_926, 11.408_502, 11.387_135, 15.493_417, 16.536_493, 14.915_342, 26.374_872, 40.861_443,
+12.278_522, 11.387_135, 17.088_688, 13.950_035, 16.000_322, 28.566_063, 26.212_42, 30.126_013,
+14.604_117, 15.493_417, 13.950_035, 21.123_503, 26.157_978, 25.557_922, 40.685_936, 33.805_634,
+16.210_732, 16.536_493, 16.000_322, 26.157_978, 26.804_283, 26.158_772, 35.734_398, 43.685_703,
+19.231_453, 14.915_342, 28.566_063, 25.557_922, 26.158_772, 34.541_813, 41.319_794, 48.786_766,
+28.012_955, 26.374_872, 26.212_42, 40.685_936, 35.734_398, 41.319_794, 47.632_946, 55.349_846,
+55.668_29, 40.861_443, 30.126_013, 33.805_634, 43.685_703, 48.786_766, 55.349_846, 63.606_56,
+```
+
+Base tables `B_c` for **Matrix 1** (raster order; Y, Cb, Cr):
 
 ```
 1.239_740_9, 1.722_711_5, 2.921_216_7, 2.812_737_4, 3.339_819_7, 3.463_603_8, 3.840_915_2, 3.869_56,
@@ -178,6 +227,165 @@ Conformance vectors — **Matrix 1** (the f32 bit patterns of `t_c[i]` and of
 `imij/src/lossy/tests.rs::matrix_1_follows_the_scale` and
 `matrix_1_conformance_vectors` pin these values.
 
+#### 2.8.2 RunLevel AC entropy (`ac_coder = 0`)
+
+Both AC coders map zigzag indices `0..64` to 8×8 raster positions using:
+
+```text
+ZIGZAG[64] = [
+   0,  1,  8, 16,  9,  2,  3, 10, 17, 24, 32, 25, 18, 11,  4,  5,
+  12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13,  6,  7, 14, 21, 28,
+  35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
+  58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+]
+```
+
+**Model definition blob (record 63, `plane_role = 1`):**
+LSB-first bit stream (`1..=65,536` bytes; empty or `> 65,536` returns `TooLarge`;
+exact `ceil(bits / 8) == definition_len` and zero unused high bits in the final
+byte, else `Corrupt`):
+
+```text
+n_eob         8 bits   >= 1
+n_ac          8 bits   >= 1; n = n_eob + n_ac <= 32
+ctx_map       repeat until 1,158 raw contexts filled:
+                t_id: 8 bits, run: gamma(v) (>= 1, total <= 1,158)
+              entries 0..24 must satisfy t_id < n_eob (EOB contexts);
+              entries 24..1158 must satisfy n_eob <= t_id < n (AC contexts)
+tables[0..n]  for each table t in 0..n (alphabet size = 128, M = 1024):
+                if bank_id != 0: 1-bit seed selector + optional seed index
+                  (bank kind 0 for t < n_eob, kind 1 for t >= n_eob; key [0,0,0])
+                else (or selector == 0): quantized weights (entropy.md §3.3)
+              validation: every nonzero weight in t < n_eob must have symbol
+              in 0..=63 (an EOB zigzag index, inclusive); every nonzero weight
+              in t >= n_eob must have symbol == 127 (ZRL) or
+              ((s >> 5) <= 3 && (s & 31) < 27). Normalize to M = 1024.
+```
+
+**Context derivation (`NRAW = 1,158`):**
+- EOB context (`0..24`): `eob_ctx(ch, ref_eob) = 8 * ch + bit_length(ref_eob)`,
+  where `bit_length(0) = 0` and `bit_length(v) = floor(log2(v)) + 1` for `v > 0`.
+  `ref_eob` is the lane's previous luma EOB when `ch == 0` (starting at `0`),
+  or the current block's luma EOB when `ch ∈ {1, 2}`.
+- AC context (`24..1158`) at next zigzag position `k ∈ 1..=eob`:
+  `ac_ctx(ch, k, eob) = 24 + (63 * ch + (k - 1)) * 6 + min(5, floor(log2(eob - k + 1)))`.
+
+**Unit entropy schedule (kind 55 `entropy_bytes`):**
+Let `bw` = group width in 8×8 parent columns, `nby` = group height in 8×8
+parent rows, `active = min(bw, 16)`. Parse the compact-restart prefix
+([SPEC_V1.md §4](../../SPEC_V1.md#4-one-model-definition-and-one-model-id-at-use))
+to obtain initial states `x[0..active]` (each `>= 65536`) and LE `u16` `words`.
+Initialize lane `l ∈ 0..active` at block row `r = 0`, block col `bx = l`,
+`ch = 0`, `k = 0`, `luma = 0`, `done = (nby == 0)`. All 64 coefficient slots
+of every block-channel start at `0`.
+
+Repeat steps while any lane has `!done`:
+1. **Token phase** (ascending `l = 0..active` where `!done`): select
+   `raw = eob_ctx(ch, luma)` if `k == 0` else `ac_ctx(ch, k, eob)`;
+   `t = ctx_map[raw]`; decode `sym[l]` from rANS table `t` (`M = 1024`,
+   `x[l] = freq * (x[l] >> 10) + (x[l] & 1023) - cum`, renormalize if
+   `< 65536` by consuming the next LE `u16` word). Compute extra bit count
+   `nb[l] = 0` if `k == 0` or `sym[l] == 127`, else `1 + max(0, (sym[l] & 31) - 5)`.
+2. **Low extra-bits phase** (ascending `l = 0..active` where live and `nb[l] > 0`):
+   `n1 = min(nb[l], 16)`, `extra[l] = x[l] & ((1 << n1) - 1)`, `x[l] >>= n1`, renormalize.
+3. **High extra-bits phase** (ascending `l = 0..active` where live and `nb[l] > 16`):
+   `n2 = nb[l] - 16`, `extra[l] |= (x[l] & ((1 << n2) - 1)) << 16`, `x[l] >>= n2`, renormalize.
+4. **Apply** (ascending `l` where live):
+   - If `k == 0`: `eob = sym[l]` (zigzag index in `0..=63`). If `ch == 0`, set
+     `luma = eob`. If `eob == 0`, advance channel; else set `k = 1`.
+   - Else if `sym[l] == 127` (`ZRL`): `k += 4`; if `k > eob`, advance channel
+     (intentionally branchless channel termination — unlike numeric zero-runs,
+     passing `eob` is NOT an error so SIMD and scalar decoders stay identical).
+   - Else: `run = sym[l] >> 5`, `c = sym[l] & 31`, `pos = k + run`. Compute
+     `mag = c + 1` if `c < 4`, `5` if `c == 4`, else `5 + (1 << (c - 5)) + (extra[l] >> 1)`;
+     `val = -mag` if `(extra[l] & 1) != 0` else `mag`. If `pos <= eob`, write
+     `q[r * bw + bx][ch][ZIGZAG[pos]] = val` (if `pos > eob`, discard the write
+     without erroring). If `pos >= eob`, advance channel; else set `k = pos + 1`.
+   - Advancing channel resets `k = 0`, increments `ch`; at `ch == 3` resets
+     `ch = 0` and sets `bx += 16`; at `bx >= bw` resets `bx = l` and increments
+     `r`; at `r == nby` sets `done = true`.
+
+If total words consumed exceeds `words.len()`, return `Corrupt` (unused trailing
+words after all lanes finish are ignored).
+
+#### 2.8.3 SplitHuf AC entropy (`ac_coder = 1`)
+
+**Model definition blob (record 63, `plane_role = 1`):**
+LSB-first bit stream (`1..=65,536` bytes; exact `ceil(bits / 8) == definition_len`,
+zero trailing padding bits):
+
+```text
+n_cnt         8 bits       1..=8 count tables
+n_wid         8 bits       1..=24 width tables
+cnt_tables    n_cnt tables, each 17 symbols (0..=16):
+                if bank_id != 0: 1-bit seed selector + optional seed index (bank kind 4)
+                else (or selector == 0): 17 x 4-bit code lengths (0..=9)
+wid_tables    n_wid tables, each 23 symbols (0..=22):
+                if bank_id != 0: 1-bit seed selector + optional seed index (bank kind 5)
+                else (or selector == 0): 23 x 4-bit code lengths (0..=9)
+luma_map      6  x 5 bits  each < n_cnt
+chroma_map    12 x 5 bits  each < n_cnt (6 entries for ch 1, then 6 for ch 2)
+wid_map       108 x 5 bits each < n_wid (global table index is entry + n_cnt)
+```
+
+*Canonical Huffman table construction (`LOG = 9`, `TSIZE = 512`):*
+Every table's code lengths `l[s]` must satisfy `l[s] <= 9` and
+`1 <= sum_{l[s] > 0} (512 >> l[s]) <= 512` (`Corrupt` otherwise; incomplete
+Kraft sums `< 512` are valid). Assign canonical codes in ascending length
+`len = 1..=max_len`, then ascending symbol `s`: shift `c <<= len - prev_len`,
+bit-reverse the low `len` bits (`rev = reverse_bits_32(c) >> (32 - len)`), and
+increment `c += 1`. Initialize the 512-entry LUT with `(sym = 0, len = 9)` for
+every slot (so any unreached hole in an incomplete code decodes symbol `0` and
+consumes `9` bits), then for each symbol with `l > 0`, fill every slot
+`rev | (k << l)` (`0 <= k < (1 << (9 - l))`) with `(sym = s, len = l)`.
+
+**Unit entropy payload (kind 55 `entropy_bytes`):**
+
+```text
+sec0_len: varint, sec0: bytes[sec0_len]     # luma counts (nblocks symbols)
+sec1_len: varint, sec1: bytes[sec1_len]     # chroma counts (2 * nblocks symbols: ch1, ch2 per block)
+sec2_len: varint, sec2: bytes[sec2_len]     # group widths (sum of all counts symbols)
+mag_len:  varint, mag:  bytes[mag_len]      # LSB-first coefficient magnitudes
+sgn:      remaining bytes                   # LSB-first sign bits (1 = negative)
+```
+
+Each of the three Huffman sections (`sec0`, `sec1`, `sec2`) begins with three
+varints `len0, len1, len2` giving the byte lengths of streams `0..=2` (the
+first three streams), followed by all 4 streams concatenated so stream `3`
+consumes the remaining bytes of the section (`len3 = section_len - prefix_len - len0 - len1 - len2`).
+A section of `N` symbols divides into 4 contiguous slices of
+`slice_len = max(1, ceil(N / 4))` symbols (the trailing slice(s) may be shorter
+or empty). For example, when `N = 2` (`slice_len = 1`), stream 0 decodes
+symbol 0, stream 1 decodes symbol 1, and streams 2 and 3 decode 0 symbols
+(`len2 = 0` and 0 trailing bytes for stream 3). Each stream is read LSB-first,
+looking up the low 9 bits in the active table's LUT and shifting right by the
+entry's length; consuming more bits than `stream.len() * 8` is `Corrupt`
+(unread trailing bits are ignored).
+
+1. **`sec0` (luma counts, `N = nblocks` in block raster order):** each of the 4
+   slices runs an independent chain starting at `prev = 0`; each symbol uses
+   table `luma_map[bit_length(prev)]` (`bit_length(0) = 0`, `<= 5`) and sets
+   `prev = sym`.
+2. **`sec1` (chroma counts, `N = 2 * nblocks`):** for block `b`, symbol `2*b`
+   (ch 1) uses `chroma_map[bit_length(luma[b])]`, and symbol `2*b + 1` (ch 2)
+   uses `chroma_map[6 + bit_length(luma[b])]`.
+3. **`sec2` (widths, `N = sum(counts)` in order `block -> ch (0..3) -> group gi (0..count)`):**
+   for block `b`, channel `ch`, group `gi`, let `L = counts[b][0]` (luma count
+   for chroma, own count for luma). Table index is
+   `wid_map[(ch * 6 + PK_BAND[gi]) * 6 + min(5, max(0, L - gi))]`, where
+   `PK_BAND = [0, 1, 2, 3, 3, 4, 4, 4, 5, 5, 5, 5, 5, 5, 5, 5]`.
+4. **Magnitudes and signs:** Walk `(block, ch, gi = 0..count)` in order with
+   independent bit cursors `om = 0` in `mag` and `os = 0` in `sgn`:
+   - Group `gi ∈ 0..15` covers `len = 4` zigzag positions (`1 + 4*gi .. 1 + 4*gi + 4`);
+     group `15` covers `len = 3` positions (`61, 62, 63`).
+   - If `w = width[gi] == 0`, consume `0` bits (all positions remain `0`).
+   - Otherwise read `len` consecutive `w`-bit unsigned integers `m[0..len]`
+     LSB-first from `mag` at bit offset `om` (`om += len * w`). For each
+     `j = 0..len` where `m[j] != 0`, read 1 sign bit `s` from `sgn` at `os`
+     (`os += 1`), set `val = -i32(m[j])` if `s == 1` else `i32(m[j])`, and write
+     `q[b][ch][ZIGZAG[1 + 4*gi + j]] = val`.
+   - Reject `om > mag.len() * 8` or `os > sgn.len() * 8` as `Corrupt`.
+
 ### 2.9 Superblocks (feature `superblocks`)
 
 A lossy payload may code some aligned groups of 8x8 blocks as one larger
@@ -185,8 +393,7 @@ DCT: 16x16 (2x2 blocks), 16x8 (two blocks side by side: 16 wide, 8 tall) or
 8x16 (two stacked blocks). The 8x8 blocks of a merged block are its
 *parents*. Entropy coding, lanes, contexts and the DC image are unchanged:
 a merged block's coefficients travel in its parents' 64-slot units and
-DCs. The reference encoder uses superblocks in the Compact tier
-(docs/LOSSY.md "Superblocks").
+DCs. The reference encoder uses superblocks in the Compact tier.
 
 A merged block requires feature 7 (`superblocks`). Reject a merge without
 that feature as `Corrupt`. Both run-level and split-Huffman coding support
@@ -373,15 +580,8 @@ coefficients up to f32 rounding. A decoder may skip operations whose result
 is known from zero inputs (a pass over all-zero inputs outputs zeros; a
 pass whose only nonzero input is `v0` outputs `v0` everywhere; `x + 0`,
 `x - 0` and `0 * c` leave `x` or zero): the outputs differ at most in the
-sign of a zero, which no later stage observes. The reference code is
-`imij/src/lossy/superblock/kernel.rs` (`inverse_ref`), and every SIMD tier
-computes the same operations lane by lane.
-
-**2.9.6 Conformance.** The parity generator (`imij/examples/parity.rs
-generate-superblocks`) writes merged files of every shape and of the
-combinations above (both entropy coders, both color modes, alpha, gray,
-column groups, AQ, exact blocks, 16-bit and float samples) with their
-expected pixels; docs/DECODE_PARITY.md lists the checks.
+sign of a zero, which no later stage observes. Every SIMD tier computes the
+same operations lane by lane.
 
 ### 2.11 Small transforms (feature `small_transforms`)
 
@@ -391,8 +591,9 @@ same partition map carries superblock merges (2.9), so one payload combines
 both. Entropy coding, lanes, contexts and the DC image are unchanged: a 4x4
 plane's coefficients travel in the parent's 64-slot unit and DC.
 
-Splitting a plane into four 4×4 transforms requires feature 11
-(`small_transforms`). Reject a split without that feature as `Corrupt`.
+Splitting a plane into four 4×4 transforms requires **feature 10**
+(`small_transforms`; feature 7 gates superblock merges, and feature 11 gates
+only `alpha_interpretation`). Reject a split without feature 10 as `Corrupt`.
 Both entropy coders support splits.
 
 **2.11.1 The joint partition map.** Resolve the
@@ -456,39 +657,39 @@ would write it; color conversion, clamping and output are unchanged. With
 these scales the passes compute the orthonormal inverse up to f32 rounding. A
 plane whose slots other than 0 are all zero decodes to `X0` at every pixel,
 the 8x8 flat value (a decoder may use its 8x8 flat path; at most the sign of a
-zero differs, which no later stage observes). The reference code is
-`imij/src/lossy/small.rs` (`inverse_ref`); every SIMD tier computes the same
+zero differs, which no later stage observes). Every SIMD tier computes the same
 operations lane by lane.
 
-**2.11.5 Conformance.** The parity generator (`imij/examples/parity.rs
-generate-small`) writes files with 4x4 planes in every combination above
-(forced and priced splits, merges with splits, both entropy coders, both color
-modes, alpha, gray, column groups, AQ, exact blocks, 16-bit and float samples)
-with their expected pixels; docs/DECODE_PARITY.md lists the checks.
+## Exact blocks in lossy files
 
-## Opt-in subblocks and compact envelopes (2026-10-04)
+Lossy setup's `block_control` field selects bypassed 8×8 parent blocks via the
+fourth DC channel (`0 = coded`, `1 = bypass`; any other value is `Corrupt`, and
+no merged superblock parent may have code `1`):
 
-The lossy payload head (2.8) is specified in
-[Subblocks and compact streams](../SUBBLOCKS_AND_COMPACT_STREAMS.md) and
-[LOSSY.md](../LOSSY.md): per-color-channel transforms/sampling,
-hierarchical DC coefficients, borrowed transform selector maps, exact default
-parameters, and compact rANS restart states. It changes neither metadata
-chunk semantics nor the nested lossless alpha representation. Since the
-2026-10-04 fast defaults (`docs/EVAL_FAST_DEFAULT_2026-10-04.md`)
-`with_compact_streams(false)` keeps full rANS restart states (otherwise the
-encoder compacts them when that is smaller). Every parameter either takes
-its default (its presence bit clear) or is written explicitly.
+- **`block_control = 1` (Exact):** requires `RGB` or `RGBA` with `U8` samples,
+  declared feature `1` (`exact_blocks`), and a role-3 exact descriptor in setup
+  ([settings.md](settings.md#22-lossy-setup)).
+- **`block_control = 2` (Keep):** valid on any lossy layout; whenever any
+  block in a group has control `1`, reference pixels (from `F_PREVIOUS` or
+  `FRAME_REFERENCE`) MUST be supplied (`Corrupt` otherwise).
 
-## Exact blocks in lossy files (2026-10-07)
-
-For 8-bit RGB and RGBA, `block_control = 2` lets an encoder preserve selected
-8×8 blocks exactly. Declare `exact_blocks` (Compact 0.1) in each file that
-uses it. A missing declaration is `Corrupt`. A reader without the declared
-feature returns `Unsupported`.
-
-Block code 1 in the fourth DC channel marks an exact block. Its AC sequence
-ends immediately. Recover its RGB samples from the lossless exact plane.
-Use the [exact descriptor](settings.md#22-lossy-setup) for packing geometry
-and the [tile plan](../../SPEC_V4.md#51-spatial-tiles-and-physical-order) for the
-counts and stripe locations. Each exact stripe follows the AC record of the
-group containing its first block.
+**Complete assembly algorithm:**
+1. **AC stream consumption:** A decoder still decodes the AC group's coefficient
+   stream in full (emitting zero AC for bypassed blocks is a writer optimization,
+   not a stream-skip rule).
+2. **Exact placement (`block_control = 1`):** Inside each spatial tile,
+   `TILE_BEGIN` (kind 65) gives one `count` per group in tile-local group order.
+   For each group, verify that the number of DC blocks with control `1` equals
+   its declared `count` (`Corrupt` otherwise). Accumulate `tile_base` = sum of
+   counts of earlier groups in the tile. Decode the tile's packed `RGB U8` exact
+   stripes (width `8 * packed_block_width`, height
+   `8 * ceil(sum(counts) / packed_block_width)`). For the `i`-th bypassed parent
+   block in parent raster order within the group (`k = tile_base + i`), copy the
+   8×8 RGB block at packed block coordinates
+   `(row = k / packed_block_width, col = k % packed_block_width)` directly into
+   that parent's output pixels (clipped to the group's right/bottom edge) and
+   interleave the separately decoded alpha plane if `RGBA`.
+3. **Keep placement (`block_control = 2`):** After ordinary color/alpha
+   reconstruction, for every parent block with control `1`, overwrite **all**
+   stored channels of that parent's clipped rectangle directly from the
+   reference image at the matching canvas coordinates.

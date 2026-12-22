@@ -63,7 +63,7 @@ fn quick(raw: &Path, w: u32, h: u32, out: &Path) -> Result<()> {
         &imij::ImiEncoderConfig::default().with_row_groups(Some(imij::RowGroups::new(
             TW,
             TH,
-            16 << 20,
+            32 << 20,
         ))),
         SpatialConfig {
             tile_columns: 2,

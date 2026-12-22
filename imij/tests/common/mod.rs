@@ -283,7 +283,7 @@ pub fn v4_strip_numeric_integrity(file: &[u8]) -> Vec<u8> {
 
 // ---- format walkers -------------------------------------------------------
 
-pub const SIGNATURE: &[u8] = b"IMIJ\r\n\x87\n";
+pub const SIGNATURE: &[u8] = b"\x89IMI\r\n\x1a\n";
 
 /// The varint at `d[*at..]`, advancing `at` past it.
 pub fn read_varint(d: &[u8], at: &mut usize) -> u64 {
@@ -326,7 +326,7 @@ pub struct HeaderLayout {
 }
 
 pub fn header_layout(h: &[u8]) -> HeaderLayout {
-    assert!(matches!(h[0], 3 | 4), "header version");
+    assert_eq!(h[0], 1, "header version");
     let (p, k) = varint(&h[1..]);
     let mut at = 1 + k;
     let features = if p & present::FEATURES != 0 {
@@ -1355,7 +1355,7 @@ pub fn gray8_stripe(height: u32, stream: &[u8]) -> Vec<u8> {
 /// rows, an Lsb map of 8 bits, `models`), `DirectoryPlacement::None`, and one
 /// tile containing one `UNIT_STRIPE` carrying `stripe`.
 pub fn gray8_file(width: u32, height: u32, present: u64, models: &[u8], stripe: &[u8]) -> Vec<u8> {
-    let mut header = vec![4, 1 << 3, 1];
+    let mut header = vec![1, 1 << 3, 1];
     put_varint(&mut header, width.into());
     put_varint(&mut header, height.into());
 

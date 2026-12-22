@@ -102,7 +102,7 @@ pub fn check(input: &[u8]) {
     }
     assert!(file.len() <= FILE_CAP);
     let header = imij::header(&file).unwrap();
-    assert_eq!(header.version, 4);
+    assert_eq!(header.version, 1);
     assert_eq!((header.info.width(), header.info.height()), (width, height));
 
     let decoded = imij::decode_with_limits(&file, &limits()).unwrap().1;

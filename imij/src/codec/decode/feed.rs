@@ -696,7 +696,7 @@ mod waiting_tests {
             .job()
             .feed_decoder(32)
             .unwrap();
-        let mut head = b"IMIJ\r\n\x87\n".to_vec();
+        let mut head = b"\x89IMI\r\n\x1a\n".to_vec();
         crate::put_varint(&mut head, 65535);
         d.push(&head).unwrap();
         assert!(matches!(
@@ -712,7 +712,7 @@ mod waiting_tests {
         let mut d = std::thread::spawn(move || {
             let mut d = d;
             assert_eq!(d.advance().unwrap(), FeedStatus::NeedInput);
-            d.push(b"IMIJ").unwrap();
+            d.push(b"\x89IMI").unwrap();
             assert_eq!(d.advance().unwrap(), FeedStatus::NeedInput);
             d
         })

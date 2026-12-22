@@ -35,7 +35,7 @@ impl<W: Write> Write for PixelSumWriter<W> {
 // SPEC 1.4.1 oracle uses the independent xxhash-rust dev dependency.
 fn expected_digest(width: u32, height: u32) -> [u8; 16] {
     let mut hash = xxhash_rust::xxh3::Xxh3::new();
-    hash.update(b"IMIJ/pSUM/v1\0\0\0\0");
+    hash.update(b"IMI/v1/pSUM\0\0\0\0\0");
     hash.update(&width.to_le_bytes());
     hash.update(&height.to_le_bytes());
     hash.update(&[Channels::Gray as u8, SampleType::U8 as u8]);
