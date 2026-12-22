@@ -4454,7 +4454,7 @@ mod tests {
             132 + 2 + MISA77_MAX_DECOMPRESS_SCRATCH.max(MINLZ_FIXED_DECOMPRESS_SCRATCH + 132)
         );
         let (rgba16_bytes, _) = execution_cost(512, 510, 8).unwrap();
-        let rgba16_raw = (512u128 * 510 * 8 + 510).max(8 * (512 * 510 + 131));
+        let rgba16_raw = 8u128 * (512 * 510 + 131);
         assert!(rgba16_raw <= MAX_FAST_LZ_GROUP_RAW_BYTES as u128);
         assert_eq!(
             rgba16_bytes,
