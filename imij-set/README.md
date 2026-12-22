@@ -13,13 +13,14 @@ imij-set list images.imijset
 imij-set verify images.imijset
 ```
 
-Pass `--pack-index` to try independent MinLZ packing on each index page.
-This reduces stored index bytes for compressible pages. Readers need support
-for archive page kind 8. In Rust, call `Writer::with_packed_index(true)`
-before inserting the first entry. The option also works with
-`IndexPlacement::AtCommit` and when appending to an existing archive. See the
-wire review
-for measured index sizes and access checks.
+`imij-set pack` defaults to `IndexPlacement::AtCommit` with packed index pages
+(MinLZ, archive page kind 8), stages through a 4 MiB buffered sibling `.part`
+file, calls `sync_data()`, closes the file descriptor before atomic publication,
+and refuses to overwrite an existing archive. Pass `--interleaved` for lower
+writer memory or `--no-pack-index` for direct pages. In Rust, call
+`Writer::with_index_placement(IndexPlacement::AtCommit)` and
+`Writer::with_packed_index(true)` before inserting the first entry. See the
+wire review for measured index sizes and access checks.
 
 The CLI reads all supported hash algorithms. `list` prints full entry digests.
 `verify` checks the index and each latest entry's encoded bytes. For codec
@@ -72,18 +73,74 @@ assert_eq!(extracted, b"abc");
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`Reader` retains validated index buffers across point/batch lookups, bounded
-to 1 MiB of encoded capacity and 16 ranges in addition to its opening tail.
+### Fast file and NFS workflows
+
+For files on local disks or network filesystems (NFSv4), prefer the file helpers
+rather than wrapping a raw `File` in `SeekReader` or reopening per thread:
+
+- **Writing to files / NFS:** write into a sibling `.part` file through a
+  4 MiB `BufWriter::with_capacity(4 << 20, file)` with
+  `IndexPlacement::AtCommit` + `with_packed_index(true)`, call
+  `writer.finish()`, `sync_data()`, **close/drop the `File` before `rename()`**
+  (so NFSv4 runs close-to-open `COMMIT` before the final path becomes visible),
+  and remove `.part` after closing on failure. `imij-set pack` does this
+  internally; the staging helper is CLI-internal for now and can be exposed as
+  a library API if requested.
+- **Multi-threaded reading (`Reader::open_file` + `clone_shared`):** open the
+  archive once with `Reader::open_file(path)` (single `FileSource` using lock-free
+  `pread`, 8-way concurrent `read_many_at`, and a 1 MiB tail read that holds the
+  packed `AtCommit` index of tens of thousands of entries in one read). Call
+  `reader.clone_shared()` per worker thread instead of reopening the file; sibling
+  clones share the immutable tail and validated index cache with zero extra I/O.
+- **Batched blob reads (`read_entries_bounded`):** resolve batch keys with
+  `reader.get_many(&keys)` and fetch payloads with
+  `reader.read_entries_bounded(&entry_refs, max_total_bytes)` (or
+  `read_entries_bounded_with_stop`). It deduplicates repeated entries, sorts by
+  offset, coalesces adjacent blobs within `Limits::page_gap` (default 64 KiB) up
+  to `Limits::max_merged_range_bytes` (default 1 MiB), issues concurrent
+  `read_many_at` ranges, and checks every digest before returning bytes.
+
+```no_run
+use imij_set::{IndexPlacement, Reader, Summary, Writer};
+use std::{fs::File, io::BufWriter};
+
+let tmp = "/mnt/nfs/.dataset.imijset.part";
+let dst = "/mnt/nfs/dataset.imijset";
+let file = BufWriter::with_capacity(4 << 20, File::create_new(tmp)?);
+let mut writer = Writer::new(file)
+    .with_index_placement(IndexPlacement::AtCommit)?
+    .with_packed_index(true)?;
+writer.insert(1, 3, 0, Summary::default(), &mut &b"abc"[..])?;
+let (bw, _) = writer.finish()?;
+let file = bw.into_inner().map_err(|e| e.into_error())?;
+file.sync_data()?;
+drop(file); // close before rename so NFSv4 commits first
+std::fs::rename(tmp, dst)?;
+
+let primary = Reader::open_file(dst)?;
+let mut worker = primary.clone_shared();
+let entries: Vec<_> = worker.get_many(&[1])?.into_iter().flatten().collect();
+let refs: Vec<&_> = entries.iter().collect();
+let blobs = worker.read_entries_bounded(&refs, 1 << 20)?;
+assert_eq!(blobs[0], b"abc");
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+`Reader` retains validated index buffers across point/batch lookups in a shared
+cache bounded to 4 MiB of encoded capacity and 64 ranges in addition to its
+opening tail.
 Merged buffers move into the cache without copying raw pages; every use still
 checks the current node binding. This does not reduce cold tree depth or bound
 process RSS. Reader and source/transport qualification.
 
-Use a buffered file or network `Write` sink for large archives, not a `Vec`.
-`insert_stream` accepts an encoder callback without knowing the blob length.
-Only one leaf and a bounded index frontier are retained while writing. Numeric
-u64 keys must increase within each append batch; a later batch may replace any
-key. `finish` commits a batch; it flushes but does not fsync. Callers provide
-single-writer exclusion and their own durability policy.
+Use a multi-MiB buffered `Write` sink for large archives, not a `Vec` or an
+unbuffered `File`. `insert_stream` accepts an encoder callback without knowing
+the blob length. Only one leaf and a bounded index frontier are retained while
+writing (`Interleaved`); `AtCommit` holds encoded leaves (~26 bytes/entry, or
+far less with `with_packed_index(true)`) until `finish`. Numeric u64 keys must
+increase within each append batch; a later batch may replace any key. `finish`
+commits a batch; it flushes but does not fsync. Callers provide single-writer
+exclusion and their own durability policy.
 
 `Reader::listing` merges segments, returning the latest entry for each key.
 Filter its returned summaries to list without fetching blobs. It fetches up to

@@ -55,13 +55,22 @@ disk cache by giving each worker the same directory and limits.
 `Dataset<S>` accepts any `imij::planes::ReadAt` source, including via
 `ZencodecReadAt`. Use `decode` for native sample types and image metadata,
 `copy_entry` for streaming verified encoded bytes to a sink, or `read_rgb8_into`
-for fixed-size packed batches. `BatchReader` is the native parallel version of the
-batch method. Its workers reuse readers over the same source and fill a
-caller-owned buffer in sample order. Each worker decodes with one codec thread.
-It copies previously verified samples from earlier output slots within a
-worker's part of a batch.
+for fixed-size packed batches. `NativeSource::file` (or `file_with_concurrency`) wraps `imij_set::FileSource`
+for single-FD lock-free `pread` and concurrent multi-range `read_many_at`
+(default 8 threads; in Python, controlled by `requests=...`). `BatchReader`
+opens one primary `Dataset` with a 1 MiB tail read and shares its immutable tail
+and validated index cache across workers via `clone_shared()`, resolving keys
+with `get_many` and fetching uncached still blobs in coalesced offset-sorted
+waves via `read_entries_bounded`. Each worker decodes with one
+codec thread and copies previously verified samples from earlier output slots
+within its part of a batch.
 `read_packed_into` matches an expected `ImageInfo`, including the standard
 or parametric CICP, alpha interpretation and significant-bit declarations.
+
+For NFS-mounted `.imijset` archives, keep `DiskCache` (`cache_dir`) on local
+NVMe rather than on the NFS share; build archives with `IndexPlacement::AtCommit`
+and `with_packed_index(true)` (the default in `imij-set pack`) so the entire
+index fits inside the 1 MiB opening tail read.
 
 ```rust
 use imij_dataset::{BatchReader, NativeSource, Sample};

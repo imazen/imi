@@ -100,7 +100,7 @@ impl PyDataset {
                 if expected_etag.is_some() {
                     return Err(py_error("expected_etag requires an HTTP source"));
                 }
-                NativeSource::file(&source)
+                NativeSource::file_with_concurrency(&source, requests)
             }
             .map_err(py_error)?;
             let cache = cache_dir

@@ -118,6 +118,14 @@ pub imij_set::EvaluationRun::frozen_revision: &'a str
 pub imij_set::EvaluationRun::purpose: imij_set::EvaluationPurpose
 pub imij_set::EvaluationRun::reason: &'a str
 pub imij_set::EvaluationRun::run_id: &'a str
+pub struct imij_set::FileSource
+impl imij_set::FileSource
+pub fn imij_set::FileSource::open(impl core::convert::AsRef<std::path::Path>) -> imij_set::SetResult<Self>
+pub fn imij_set::FileSource::with_concurrency(self, core::num::nonzero::NonZeroUsize) -> Self
+impl imij::planes::io::ReadAt for imij_set::FileSource
+pub fn imij_set::FileSource::len(&mut self) -> core::result::Result<u64, imij::Error>
+pub fn imij_set::FileSource::read_exact_at(&mut self, u64, &mut [u8]) -> core::result::Result<(), imij::Error>
+pub fn imij_set::FileSource::read_many_at(&mut self, &mut [(u64, &mut [u8])]) -> core::result::Result<(), imij::Error>
 pub struct imij_set::FilenameListing(_)
 impl imij_set::FilenameListing
 pub fn imij_set::FilenameListing::next<S: imij::planes::io::ReadAt>(&mut self, &mut imij_set::Reader<S>) -> imij_set::SetResult<core::option::Option<imij_set::Entry>>
@@ -159,6 +167,10 @@ pub fn imij_set::pyramid::PyramidLevel::tile_count(&self) -> u64
 pub fn imij_set::pyramid::PyramidLevel::tile_index(&self, u32, u32) -> imij_set::SetResult<u64>
 pub fn imij_set::pyramid::PyramidLevel::tile_key(&self, u32, u32) -> imij_set::SetResult<u64>
 pub struct imij_set::Reader<S>
+impl imij_set::Reader<imij_set::FileSource>
+pub fn imij_set::Reader<imij_set::FileSource>::open_file(impl core::convert::AsRef<std::path::Path>) -> imij_set::SetResult<Self>
+impl<S: core::clone::Clone> imij_set::Reader<S>
+pub fn imij_set::Reader<S>::clone_shared(&self) -> Self
 impl<S: imij::planes::io::ReadAt> imij_set::Reader<S>
 pub fn imij_set::Reader<S>::attachment(&mut self, &imij_set::Entry, &str) -> imij_set::SetResult<core::option::Option<imij_set::Entry>>
 pub fn imij_set::Reader<S>::score<'a>(&mut self, &'a imij_set::Entry, &str) -> imij_set::SetResult<core::option::Option<imij_set::Score<'a>>>
@@ -179,6 +191,8 @@ pub fn imij_set::Reader<S>::listing_from(&mut self, u64) -> imij_set::SetResult<
 pub fn imij_set::Reader<S>::open(S) -> imij_set::SetResult<Self>
 pub fn imij_set::Reader<S>::open_governed_scope(&mut self, u64, imij_set::EvaluationRun<'_>, &mut impl imij_set::HeldOutAccess) -> imij_set::SetResult<imij_set::Reader<imij_set::EntrySource<'_, S>>>
 pub fn imij_set::Reader<S>::open_with_tail(S, u64) -> imij_set::SetResult<Self>
+pub fn imij_set::Reader<S>::read_entries_bounded(&mut self, &[&imij_set::Entry], usize) -> imij_set::SetResult<alloc::vec::Vec<alloc::vec::Vec<u8>>>
+pub fn imij_set::Reader<S>::read_entries_bounded_with_stop(&mut self, &[&imij_set::Entry], usize, &dyn enough::Stop) -> imij_set::SetResult<alloc::vec::Vec<alloc::vec::Vec<u8>>>
 pub fn imij_set::Reader<S>::read_entry_bounded(&mut self, &imij_set::Entry, usize) -> imij_set::SetResult<alloc::vec::Vec<u8>>
 pub fn imij_set::Reader<S>::read_entry_bounded_with_stop(&mut self, &imij_set::Entry, usize, &dyn enough::Stop) -> imij_set::SetResult<alloc::vec::Vec<u8>>
 pub fn imij_set::Reader<S>::recover(S, u64) -> imij_set::SetResult<Self>

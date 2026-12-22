@@ -93,10 +93,14 @@ The writer flushes its supplied sink on successful `finish`. Flush passes
 bytes to that sink's next layer and provides no durability guarantee. For a
 durable file, the caller must sync the file after finishing. To publish a newly
 built or replaced archive atomically, stage it on the destination filesystem,
-finish and sync it, atomically rename it, then sync the containing directory
-where supported. Serialize in-place appenders and sync the resulting file
-before acknowledging a durable commit. The footer marks the recovery boundary
-and may be torn in a failed write.
+finish and sync it, close the file descriptor before renaming (so NFSv4 executes
+close-to-open `COMMIT` before the final path becomes visible), atomically rename
+it, then sync the containing directory where supported. `imij-set pack`
+implements this sequence internally with 4 MiB buffering (kept CLI-internal for
+now; can be promoted to a library API if requested).
+Serialize in-place appenders and sync the resulting file before acknowledging a
+durable commit. The footer marks the recovery boundary and may be torn in a
+failed write.
 
 ## Index pages
 

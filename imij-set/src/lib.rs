@@ -22,6 +22,7 @@
 whereat::define_at_crate_info!(path = "imij-set/");
 
 mod fields;
+mod file_io;
 mod metadata;
 mod policy;
 pub mod pyramid;
@@ -30,6 +31,7 @@ mod sequence;
 mod wire;
 mod writer;
 pub use fields::{BlobMetadata, BlobRef, Score};
+pub use file_io::FileSource;
 use how_far::ProgressExt;
 pub use how_far::{NoPulse, Pulse, Stop, Unstoppable};
 pub use imij::{Digest, HashAlgorithm};

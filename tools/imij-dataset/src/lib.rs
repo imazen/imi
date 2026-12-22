@@ -3,7 +3,7 @@
 use imij::planes::ReadAt;
 use imij::{Channels, ImageInfo, Limits, SampleType};
 use imij_set::{Entry, Reader};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 
 whereat::define_at_crate_info!();
@@ -80,6 +80,37 @@ impl<S: ReadAt> Dataset<S> {
             #[cfg(feature = "native")]
             cache: None,
         })
+    }
+
+    /// Open a dataset reading `tail_bytes` from the archive tail in one request.
+    pub fn open_with_tail(
+        source: S,
+        tail_bytes: u64,
+        max_encoded: usize,
+        limits: Limits,
+    ) -> Result<Self> {
+        Ok(Self {
+            reader: Reader::open_with_tail(source, tail_bytes).map_err(traced)?,
+            max_encoded,
+            limits,
+            #[cfg(feature = "native")]
+            cache: None,
+        })
+    }
+
+    /// Create a sibling dataset reader sharing the immutable archive tail and
+    /// validated index cache with zero extra I/O.
+    pub fn clone_shared(&self) -> Self
+    where
+        S: Clone,
+    {
+        Self {
+            reader: self.reader.clone_shared(),
+            max_encoded: self.max_encoded,
+            limits: self.limits,
+            #[cfg(feature = "native")]
+            cache: self.cache.clone(),
+        }
     }
 
     /// Allow verified public entries from this reader to use a disk cache.
@@ -167,6 +198,7 @@ impl<S: ReadAt> Dataset<S> {
     /// reader can run this while the foreground reader handles sparse items.
     #[cfg(feature = "native")]
     pub fn prefetch_entries(&mut self, keys: &[u64], pulse: &dyn how_far::Pulse) -> Result<usize> {
+        const WAVE_BYTES: usize = 16 * 1024 * 1024;
         let cache = self
             .cache
             .clone()
@@ -174,6 +206,8 @@ impl<S: ReadAt> Dataset<S> {
         let mut ready = 0;
         for batch in keys.chunks(256) {
             let entries = self.reader.get_many(batch).map_err(traced)?;
+            let mut misses = Vec::new();
+            let mut miss_bytes = 0usize;
             for entry in entries {
                 check_stop(pulse)?;
                 let entry = entry.ok_or_else(|| {
@@ -183,25 +217,51 @@ impl<S: ReadAt> Dataset<S> {
                 if !cache.admits(&entry) {
                     continue;
                 }
-                let stored = if cache.contains(&entry, pulse)? {
-                    true
+                if cache.contains(&entry, pulse)? {
+                    ready += 1;
                 } else if entry.len() <= self.max_encoded as u64 {
-                    let data = self
-                        .reader
-                        .read_entry_bounded(&entry, self.max_encoded)
-                        .map_err(traced)?;
-                    check_stop(pulse)?;
-                    cache.put(&entry, &data, cache::LockWait::Explicit, pulse)?
-                } else {
-                    cache.fill(&entry, pulse, |sink| {
-                        self.reader
-                            .copy_to_with_pulse(&entry, sink, pulse)
-                            .map_err(traced)
-                    })?
-                };
-                if stored {
+                    if !misses.is_empty()
+                        && miss_bytes.saturating_add(entry.len() as usize) > WAVE_BYTES
+                    {
+                        ready += self.prefetch_wave(&cache, &misses, miss_bytes, pulse)?;
+                        misses.clear();
+                        miss_bytes = 0;
+                    }
+                    miss_bytes += entry.len() as usize;
+                    misses.push(entry);
+                } else if cache.fill(&entry, pulse, |sink| {
+                    self.reader
+                        .copy_to_with_pulse(&entry, sink, pulse)
+                        .map_err(traced)
+                })? {
                     ready += 1;
                 }
+            }
+            if !misses.is_empty() {
+                ready += self.prefetch_wave(&cache, &misses, miss_bytes, pulse)?;
+            }
+        }
+        Ok(ready)
+    }
+
+    #[cfg(feature = "native")]
+    fn prefetch_wave(
+        &mut self,
+        cache: &DiskCache,
+        entries: &[Entry],
+        total_bytes: usize,
+        pulse: &dyn how_far::Pulse,
+    ) -> Result<usize> {
+        let refs: Vec<&Entry> = entries.iter().collect();
+        let blobs = self
+            .reader
+            .read_entries_bounded_with_stop(&refs, total_bytes, pulse)
+            .map_err(traced)?;
+        let mut ready = 0;
+        for (entry, data) in entries.iter().zip(blobs) {
+            check_stop(pulse)?;
+            if cache.put(entry, &data, cache::LockWait::Explicit, pulse)? {
+                ready += 1;
             }
         }
         Ok(ready)
@@ -289,34 +349,139 @@ impl<S: ReadAt> Dataset<S> {
                 ))
             }
         };
-        let mut decoded = HashMap::new();
-        if samples.len() > 1 {
-            decoded.try_reserve(samples.len()).map_err(traced)?;
+        let mut unique_keys = Vec::new();
+        let mut seen = HashSet::new();
+        for &sample in samples {
+            if seen.insert(sample.key()) {
+                unique_keys.push(sample.key());
+            }
         }
+        let mut entries = HashMap::with_capacity(unique_keys.len());
+        for chunk in unique_keys.chunks(4096) {
+            for (&k, entry) in chunk
+                .iter()
+                .zip(self.reader.get_many(chunk).map_err(traced)?)
+            {
+                let entry = entry.ok_or_else(|| {
+                    whereat::at!(io::Error::new(io::ErrorKind::NotFound, "archive key"))
+                })?;
+                entries.insert(k, entry);
+            }
+        }
+
+        const WAVE_BYTES: usize = 32 * 1024 * 1024;
+        let wave_cap = WAVE_BYTES.max(self.max_encoded);
+        let mut decoded = HashMap::new();
+        let mut pending: Vec<(usize, Entry, bool)> = Vec::new();
+        let mut pending_bytes = 0usize;
+        let mut duplicates = Vec::new();
+
         for (index, &sample) in samples.iter().enumerate() {
             let start = index * size;
             if let Some(&earlier) = decoded.get(&sample) {
-                out.copy_within(earlier..earlier + size, start);
+                duplicates.push((earlier, start));
                 continue;
-            }
-            let slot = &mut out[start..start + size];
-            let entry = self.entry(sample.key())?;
-            match sample {
-                Sample::Still(_) => {
-                    let data = self.encoded(&entry)?;
-                    check(&imij::header(&data).map_err(traced)?.info)?;
-                    imij::decode_into_threads_with_limits(&data, slot, stride, 1, &limits)
-                        .map_err(traced)?;
-                }
-                Sample::Item { ordinal, .. } => {
-                    let (info, pixels) = self.item(&entry, ordinal, &limits)?;
-                    check(&info)?;
-                    slot.copy_from_slice(&pixels);
-                }
             }
             if samples.len() > 1 {
                 decoded.insert(sample, start);
             }
+            let entry = entries[&sample.key()].clone();
+            match sample {
+                Sample::Still(_) => {
+                    if entry.len() > self.max_encoded as u64 {
+                        return Err(invalid("encoded image exceeds the dataset limit"));
+                    }
+                    #[cfg(feature = "native")]
+                    let mut can_cache = false;
+                    #[cfg(not(feature = "native"))]
+                    let can_cache = false;
+                    #[cfg(feature = "native")]
+                    if let Some(cache) = &self.cache
+                        && entry.access_policy().is_none()
+                    {
+                        self.reader.entry_source(&entry).map_err(traced)?;
+                        match cache.get(&entry, &how_far::NoPulse) {
+                            Ok(Some(data)) => {
+                                check(&imij::header(&data).map_err(traced)?.info)?;
+                                imij::decode_into_threads_with_limits(
+                                    &data,
+                                    &mut out[start..start + size],
+                                    stride,
+                                    1,
+                                    &limits,
+                                )
+                                .map_err(traced)?;
+                                continue;
+                            }
+                            Ok(None) => can_cache = true,
+                            Err(_) => {}
+                        }
+                    }
+                    let elen = entry.len() as usize;
+                    if !pending.is_empty() && pending_bytes.saturating_add(elen) > wave_cap {
+                        self.decode_still_wave(
+                            &pending,
+                            pending_bytes,
+                            out,
+                            size,
+                            stride,
+                            &limits,
+                            &check,
+                        )?;
+                        pending.clear();
+                        pending_bytes = 0;
+                    }
+                    pending_bytes += elen;
+                    pending.push((start, entry, can_cache));
+                }
+                Sample::Item { ordinal, .. } => {
+                    let (info, pixels) = self.item(&entry, ordinal, &limits)?;
+                    check(&info)?;
+                    out[start..start + size].copy_from_slice(&pixels);
+                }
+            }
+        }
+        if !pending.is_empty() {
+            self.decode_still_wave(&pending, pending_bytes, out, size, stride, &limits, &check)?;
+        }
+        for (earlier, start) in duplicates {
+            out.copy_within(earlier..earlier + size, start);
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decode_still_wave(
+        &mut self,
+        pending: &[(usize, Entry, bool)],
+        total_bytes: usize,
+        out: &mut [u8],
+        size: usize,
+        stride: usize,
+        limits: &Limits,
+        check: &impl Fn(&ImageInfo) -> Result<()>,
+    ) -> Result<()> {
+        let refs: Vec<&Entry> = pending.iter().map(|(_, e, _)| e).collect();
+        let blobs = self
+            .reader
+            .read_entries_bounded(&refs, total_bytes)
+            .map_err(traced)?;
+        for ((start, entry, can_cache), data) in pending.iter().zip(blobs) {
+            #[cfg(feature = "native")]
+            if *can_cache && let Some(cache) = &self.cache {
+                let _ = cache.put(entry, &data, cache::LockWait::Scoring, &how_far::NoPulse);
+            }
+            #[cfg(not(feature = "native"))]
+            let _ = (entry, can_cache);
+            check(&imij::header(&data).map_err(traced)?.info)?;
+            imij::decode_into_threads_with_limits(
+                &data,
+                &mut out[*start..*start + size],
+                stride,
+                1,
+                limits,
+            )
+            .map_err(traced)?;
         }
         Ok(())
     }

@@ -1,13 +1,135 @@
 #![forbid(unsafe_code)]
 
-use imij::planes::SeekReader;
-use imij_set::{EntryMetadata, HashAlgorithm, Reader, Summary, Writer};
+use imij_set::{EntryMetadata, HashAlgorithm, IndexPlacement, Reader, Summary, Writer};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::fs::File;
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const WRITE_BUFFER_BYTES: usize = 4 * 1024 * 1024;
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Internal CLI staging sink: 4 MiB buffered sibling `.part` file that
+/// `sync_data`s, closes its FD before publish (for NFSv4 close-to-open
+/// `COMMIT`), refuses to overwrite existing archives, and cleans up on drop.
+struct StagedCreate {
+    target: PathBuf,
+    part: PathBuf,
+    writer: Option<BufWriter<File>>,
+    published: bool,
+}
+
+impl StagedCreate {
+    fn open(target: &Path) -> io::Result<Self> {
+        if target.try_exists()? {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("archive already exists: {}", target.display()),
+            ));
+        }
+        let stem = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "target path needs a filename")
+            })?;
+        let parent = match target.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => Path::new("."),
+        };
+        let pid = std::process::id();
+        for _ in 0..64 {
+            let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let part = parent.join(format!(".{stem}.{pid}.{seq}.imijset.part"));
+            match OpenOptions::new().write(true).create_new(true).open(&part) {
+                Ok(file) => {
+                    return Ok(Self {
+                        target: target.to_path_buf(),
+                        part,
+                        writer: Some(BufWriter::with_capacity(WRITE_BUFFER_BYTES, file)),
+                        published: false,
+                    });
+                }
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not allocate unique staging file",
+        ))
+    }
+
+    fn publish(mut self) -> io::Result<()> {
+        let mut bw = self
+            .writer
+            .take()
+            .ok_or_else(|| io::Error::other("staged file already finalized"))?;
+        bw.flush()?;
+        let file = bw.into_inner().map_err(|e| e.into_error())?;
+        file.sync_data()?;
+        // Close FD before publish so NFSv4 runs close-to-open COMMIT first.
+        drop(file);
+        match fs::hard_link(&self.part, &self.target) {
+            Ok(()) => {
+                let _ = fs::remove_file(&self.part);
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => return Err(err),
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                if self.target.try_exists()? {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "target archive already exists",
+                    ));
+                }
+                fs::rename(&self.part, &self.target)?;
+            }
+            Err(err) => return Err(err),
+        }
+        if let Some(parent) = self.target.parent().filter(|p| !p.as_os_str().is_empty())
+            && let Ok(dir) = File::open(parent)
+        {
+            let _ = dir.sync_all();
+        }
+        self.published = true;
+        Ok(())
+    }
+}
+
+impl Write for StagedCreate {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.writer
+            .as_mut()
+            .ok_or_else(|| io::Error::other("staged file already finalized"))?
+            .write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer
+            .as_mut()
+            .ok_or_else(|| io::Error::other("staged file already finalized"))?
+            .flush()
+    }
+}
+
+impl Drop for StagedCreate {
+    fn drop(&mut self) {
+        // Close FD before unlink to avoid NFS `.nfs*` silly-rename leftovers.
+        drop(self.writer.take());
+        if !self.published {
+            let _ = fs::remove_file(&self.part);
+        }
+    }
+}
 
 const HELP: &str = "\
 Inspect, verify, and package IMIJ-set archives.
@@ -15,14 +137,16 @@ Inspect, verify, and package IMIJ-set archives.
 Usage:
   imij-set list ARCHIVE
   imij-set verify ARCHIVE
-  imij-set pack [--hash ALGORITHM] [--pack-index] [--] NEW_ARCHIVE INPUT...
+  imij-set pack [--hash ALGORITHM] [--pack-index | --no-pack-index]
+                [--interleaved] [--] NEW_ARCHIVE INPUT...
 
 list writes a TSV inventory of the latest entries and their complete digests.
 verify checks the archive index and every latest entry's encoded bytes.
 Governed scopes require an application with an audit grant.
-pack keeps input bytes unchanged, uses basenames as entry names, and refuses
-to overwrite an existing archive. Default hash: xxh3-128.
---pack-index enables MinLZ index pages when smaller.
+pack keeps input bytes unchanged, uses basenames as entry names, stages through
+a 4 MiB buffered .part file with sync_data + close-before-rename, and refuses to
+overwrite an existing archive. Default: xxh3-128, AtCommit + packed index.
+--interleaved emits index pages between blobs (lower writer RAM).
 
 Algorithms: xxh3-64, xxh3-128, blake3-256, blake3-512, blake3-1024,
             sha256, sha512
@@ -46,6 +170,7 @@ enum Command {
     Pack {
         algorithm: HashAlgorithm,
         pack_index: bool,
+        placement: IndexPlacement,
         output: PathBuf,
         inputs: Vec<PathBuf>,
     },
@@ -68,7 +193,8 @@ impl Command {
             (Some("pack"), _) => {
                 let mut args = args;
                 let mut algorithm = None;
-                let mut pack_index = false;
+                let mut pack_index = None;
+                let mut placement = IndexPlacement::AtCommit;
                 while let Some((flag, rest)) = args.split_first() {
                     match flag.to_str() {
                         Some("--hash") if algorithm.is_none() => {
@@ -83,8 +209,16 @@ impl Command {
                             algorithm = Some(value);
                             args = rest;
                         }
-                        Some("--pack-index") if !pack_index => {
-                            pack_index = true;
+                        Some("--pack-index") if pack_index.is_none() => {
+                            pack_index = Some(true);
+                            args = rest;
+                        }
+                        Some("--no-pack-index") if pack_index.is_none() => {
+                            pack_index = Some(false);
+                            args = rest;
+                        }
+                        Some("--interleaved") if placement == IndexPlacement::AtCommit => {
+                            placement = IndexPlacement::Interleaved;
                             args = rest;
                         }
                         Some("--") => {
@@ -104,7 +238,8 @@ impl Command {
                 };
                 Ok(Self::Pack {
                     algorithm: algorithm.unwrap_or(HashAlgorithm::DEFAULT),
-                    pack_index,
+                    pack_index: pack_index.unwrap_or(true),
+                    placement,
                     output: output.into(),
                     inputs: inputs.iter().map(PathBuf::from).collect(),
                 })
@@ -124,6 +259,7 @@ fn path_error(action: &str, path: &Path, error: io::Error) -> io::Error {
 fn pack(
     algorithm: HashAlgorithm,
     pack_index: bool,
+    placement: IndexPlacement,
     output: &Path,
     paths: Vec<PathBuf>,
 ) -> io::Result<()> {
@@ -149,9 +285,10 @@ fn pack(
         };
         inputs.push((name.to_owned(), path));
     }
-    let file = File::create_new(output).map_err(|error| path_error("create", output, error))?;
-    let mut writer = Writer::new(BufWriter::new(file))
+    let staged = StagedCreate::open(output).map_err(|error| path_error("create", output, error))?;
+    let mut writer = Writer::new(staged)
         .with_hash_algorithm(algorithm)
+        .and_then(|writer| writer.with_index_placement(placement))
         .and_then(|writer| writer.with_packed_index(pack_index))
         .map_err(imij_set::SetError::into_io)?;
     for (key, (name, path)) in inputs.into_iter().enumerate() {
@@ -178,15 +315,17 @@ fn pack(
             )
             .map_err(|error| path_error("pack", &path, imij_set::SetError::into_io(error)))?;
     }
-    writer
+    let (staged, _) = writer
         .finish()
         .map_err(|error| path_error("commit", output, imij_set::SetError::into_io(error)))?;
+    staged
+        .publish()
+        .map_err(|error| path_error("publish", output, error))?;
     Ok(())
 }
 
 fn inspect(path: &Path, verify: bool, out: &mut impl Write) -> io::Result<()> {
-    let file = File::open(path).map_err(|error| path_error("open", path, error))?;
-    let mut reader = Reader::open(SeekReader::new(file))
+    let mut reader = Reader::open_file(path)
         .map_err(|error| path_error("read", path, imij_set::SetError::into_io(error)))?;
     let mut listing = reader.listing().map_err(imij_set::SetError::into_io)?;
     let mut count = 0u64;
@@ -249,9 +388,10 @@ fn main() -> ExitCode {
         Command::Pack {
             algorithm,
             pack_index,
+            placement,
             output,
             inputs,
-        } => pack(algorithm, pack_index, &output, inputs),
+        } => pack(algorithm, pack_index, placement, &output, inputs),
     };
     match result.and_then(|()| out.flush()) {
         Ok(()) => ExitCode::SUCCESS,
