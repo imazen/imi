@@ -44,11 +44,31 @@ try{
   isolated.on('pageerror',e=>isolatedErrors.push(String(e)));isolated.on('console',m=>{if(m.type()==='error')isolatedErrors.push(m.text());});
   // Browser routing does not reliably cover nested worker script responses.
   // An owned HTTP proxy applies isolation headers to the full real asset graph.
+  const upstreamOrigin=new URL(url).origin;
+  const buildTarget=reqUrl=>{
+   if(typeof reqUrl!=='string'||!reqUrl.startsWith('/')||reqUrl.startsWith('//')||reqUrl.includes('\\'))return null;
+   const [rawPath,rawQuery='']=reqUrl.split('?',2);
+   const rawSegs=rawPath.split('/'),cleanSegs=[];
+   for(let i=1;i<rawSegs.length;i++){
+    const seg=rawSegs[i];
+    if(seg===''){if(i===rawSegs.length-1){cleanSegs.push('');continue;}return null;}
+    let decoded;try{decoded=decodeURIComponent(seg);}catch{return null;}
+    if(decoded==='.'||decoded==='..'||decoded.includes('/')||decoded.includes('\\'))return null;
+    if(!/^[A-Za-z0-9._~ +()-]+$/.test(decoded))return null;
+    cleanSegs.push(encodeURIComponent(decoded));
+   }
+   const target=new URL(upstreamOrigin);
+   target.pathname='/'+cleanSegs.join('/');
+   if(rawQuery)for(const [k,v] of new URLSearchParams(rawQuery))target.searchParams.append(k,v);
+   return target.origin===upstreamOrigin?target:null;
+  };
   memoryProxy=createServer(async(req,res)=>{
    const controller=new AbortController();res.on('close',()=>controller.abort());
    try{
+    const target=buildTarget(req.url);
+    if(!target){res.writeHead(400).end('invalid proxy target');return;}
     const headers={};for(const key of ['range','if-match','if-none-match'])if(req.headers[key])headers[key]=req.headers[key];
-    const upstream=await fetch(new URL(req.url,new URL(url).origin),{method:req.method,headers,signal:controller.signal});
+    const upstream=await fetch(target,{method:req.method,headers,redirect:'manual',signal:controller.signal});
     const responseHeaders=Object.fromEntries(upstream.headers);
     delete responseHeaders['transfer-encoding'];
     if(req.method!=='HEAD'&&responseHeaders['content-encoding']){delete responseHeaders['content-encoding'];delete responseHeaders['content-length'];}

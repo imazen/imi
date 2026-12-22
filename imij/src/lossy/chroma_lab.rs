@@ -173,7 +173,7 @@ pub fn pack(
         ..Default::default()
     };
     let info = ImageInfo::new(width, height, Channels::Rgb, SampleType::U8);
-    encode::encode_lossy_coefs_color(&info, &Metadata::default(), &cfg, q, color, true)
+    encode::encode_lossy_coefs_color(&info, &crate::Metadata::default(), &cfg, q, color, true)
 }
 
 /// Actual byte accounting: container, fixed parameters/record framing, AC

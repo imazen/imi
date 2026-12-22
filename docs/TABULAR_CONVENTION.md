@@ -1,7 +1,7 @@
 # IMI Tabular Profile v1 (`imi.tabular.v1` / `.imitab`) — Normative Specification & Rust API
 
-**Status:** Normative V4 specification (`imij` V4 + `imij-set` v2 + `imij-table`).
-**Baseline:** `imazen/imi` V4 (`Feature::Planar = 38`, `HEADER_PLANAR = 33`, `HEADER_RESOURCE_HINT = 8`, `SecurityProfile` / `MetadataLimits`, `metadata_pack` Mode 2 Zstd, `CborWriter`, `cATG` v2, `cALB` v3, `LosslessTuning::raw_bytes_only`, `imij-set` `whereat`/`how-far`, `imij-table` + `imitab` CLI).
+**Status:** Normative IMI v1 specification (`imij` v1 + `imij-set` v2 + `imij-table`).
+**Baseline:** `imazen/imi` v1 (`Feature::Planar = 21`, `HEADER_PLANAR = 33`, `HEADER_RESOURCE_HINT = 8`, `SecurityProfile` / `MetadataLimits`, `metadata_pack` Mode 2 Zstd, `CborWriter`, `cATG` v2, `cALB` v3, `LosslessTuning::raw_bytes_only`, `imij-set` `whereat`/`how-far`, `imij-table` + `imitab` CLI).
 
 ---
 
@@ -168,7 +168,7 @@ Zero (`0`) is **never** a default numeric null sentinel. Every nullable column d
 
 - **Crate:** `imij-table` (`#![forbid(unsafe_code)]`, Edition 2024, MSRV 1.89), `whereat` (`At<TableError>`), `how-far` (`&dyn Stop` / `&dyn Pulse`, `<= 20 ms` checkpoints), private fields + builders/setters + `#[non_exhaustive]`.
 - **Zero Arrow/Parquet dependencies.**
-- **CLI (`imitab`):** `inspect`, `head`, `convert` (CSV/TSV/JSONL → `.imitab`), `export` (`.imitab` → CSV/JSONL).
+- **CLI (`imitab`):** `inspect`, `head`, `convert` (CSV/TSV → `.imitab`), `export` (`.imitab` → CSV/JSONL).
 
 ---
 

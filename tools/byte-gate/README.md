@@ -6,7 +6,7 @@ encode). Use it for every change that must not move encoded bytes (refactors, de
 lab-only code, speedups with a byte-identity oracle) and to count what moved when bytes should change.
 
 - **Grid per image (2026-10-09):** lossy at efforts 0, 5, 7.5, 8.99, 9, 10 × q3/10/30/60/90 × XYB and
-  YCoCg run-level and split-Huffman, the four decode-speed tiers, subblock and half-chroma layouts,
+  QYbr run-level and split-Huffman, the four decode-speed tiers, subblock and half-chroma layouts,
   RGBA with 4 threads, AQ gamma 0.5 and exact blocks (12 configurations); lossless at efforts 0, 2.5,
   5, 7.5, 10 × default, RGBA with 4 threads, no palette with 64-column groups, checksum, near-lossless
   2 (plus 16-row stripes at 7.5). From the AQ + trellis study's gate

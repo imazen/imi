@@ -179,6 +179,8 @@ const data = createServer(async (req, res) => {
   }
 });
 
-pages.listen(pagePort, '127.0.0.1');
-data.listen(dataPort, '127.0.0.1');
+await Promise.all([
+  new Promise((resolve, reject) => { pages.once('error', reject); pages.listen(pagePort, '127.0.0.1', resolve); }),
+  new Promise((resolve, reject) => { data.once('error', reject); data.listen(dataPort, '127.0.0.1', resolve); }),
+]);
 console.log(`page origin ${pageOrigin} (stage ${stage}); data origin http://127.0.0.1:${dataPort} (${dataMode} -> ${upstream.origin})`);

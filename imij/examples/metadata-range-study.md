@@ -120,15 +120,10 @@ that directory and an installed Playwright module path. The script emits JSONL
 with the browser version, per-trial time and exact requests. The sparse tests
 run with `cargo test --release -p imij --lib planes::forward_tests -- --nocapture`.
 
-Retained run on the Zen 3 test system: `~/tmp/imi-v4-default-admission/`.
-`browser-controls.jsonl` contains 336 cold/repeat observations.
-The browser wrapper reported 0.17 GiB peak RSS.
-
-Selective reader and live controls: `~/tmp/imi-v4-selective-browse/` on
-the Zen 3 test system. `CHECKED.json` records equal returned data and `IDENTITIES.json`
-identifies the tested native binary and retained R2 client by XXH3-128.
-`browser/CONFIG.json` and `browser/results.json` preserve the deployed
-module and Chromium observations. `validated.log` records 517 passing
-native library tests, three existing ignores, strict library Clippy and
-the no-default-features Wasm build check. Resource wrapper peak RSS was
-2.23 GiB for the combined build and validation command.
+The reference run on a Zen 3 Linux test system recorded 336 cold/repeat
+observations in `browser-controls.jsonl` (0.17 GiB peak RSS in the browser
+wrapper). A matching selective-reader and live-controls run verified equal
+returned data across the native binary and R2 client by XXH3-128, alongside
+517 passing native library tests, strict library Clippy, and the
+no-default-features Wasm build check (2.23 GiB peak RSS for the combined
+build and validation command).

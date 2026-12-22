@@ -10,7 +10,7 @@
 //!
 //! `collect` and `eval` read one binary PPM (P6, 8-bit RGB) from stdin and
 //! encode it lossily once per grid cell, one encoder thread. GRID flags
-//! (comma lists): --q 1,2,.. --color xyb,ycocg --mode rl,sh,tier
+//! (comma lists): --q 1,2,.. --color xyb,qybr --mode rl,sh,tier
 //! --effort 7.5,10 (tier = `DecodeSpeed::Balanced`, the encoder picks);
 //! eval also takes --bank N (full-width bank identity) and
 //! --write DIR (keeps both files of each cell).

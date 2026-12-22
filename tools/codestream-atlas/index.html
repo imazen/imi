@@ -476,13 +476,13 @@ async function load(i) {
     ` · decode ${F.decode === 'ok' ? '<span class="ok">ok</span>' : `<span class="bad">${F.decode}</span>`} · ` +
     (c.problems.length || gaps ? `<span class="bad">${c.problems.length} problems, ${gaps} unattributed bytes</span>` : '<span class="ok">all bytes attributed, 0 problems</span>');
   const rk = [];
-  for (const n of N) for (const [k, v] of (n.notes || [])) rk.push([`${k}<small> · ${esc(n.label)}</small>`, v]);
-  $('reprkv').innerHTML = rk.map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('') || '<dt>notes</dt><dd>none in this trace</dd>';
+  for (const n of N) for (const [k, v] of (n.notes || [])) rk.push([k, n.label, v]);
+  $('reprkv').innerHTML = rk.map(([k, lbl, v]) => `<dt>${esc(k)}<small> · ${esc(lbl)}</small></dt><dd>${esc(v)}</dd>`).join('') || '<dt>notes</dt><dd>none in this trace</dd>';
   const tech = detectTechnique();
   syncScrubbers(Infinity);
   if ($('tech-badge')) $('tech-badge').textContent = tech;
   if ($('repr-summary')) {
-    const firstNote = rk[0] ? `${rk[0][0].replace(/<[^>]+>/g, '')}: ${rk[0][1].slice(0, 90)}` : 'click to expand coding notes';
+    const firstNote = rk[0] ? `${rk[0][0]} · ${rk[0][1]}: ${String(rk[0][2]).slice(0, 90)}` : 'click to expand coding notes';
     $('repr-summary').textContent = `${tech} — ${firstNote}`;
   }
   if (three) { three.bars = []; three.scene = null; }
