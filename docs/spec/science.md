@@ -108,7 +108,7 @@ value. Nodata values and the valid range are stored values, as CF
 `_FillValue`/`valid_range`, FITS `BLANK` and GDAL nodata are.
 
 The mask plane is a plane of the file's plane set ([Planes and
-ROI](../PLANES_AND_ROI.md)); a reader uses its first level whose width
+ROI](planes.md)); a reader uses its first level whose width
 and height equal the image's. Without such a plane or level the image has
 no mask. The unit is a UDUNITS-2 string because CF and OME-NGFF, the two
 schemas these records map to field for field, both use UDUNITS-2. The
@@ -253,18 +253,18 @@ of this set.
 
 ## Named planes and compressed metadata (2026-10-04)
 
-[Planes and ROI](../PLANES_AND_ROI.md) specifies the `pREC`, `pIPG`, `pIDX` and
+[Planes and ROI](planes.md) specifies the `pREC`, `pIPG`, `pIDX` and
 `sLOC` extension, independently typed tiled levels, packed-color sharing,
 attachment references and seek validation. The plane directory (`pIDX`) is
 a record list (section 1): 1 the primary file's length (varint), 3 the tile
 records, 5 the planes with their levels, 7 the attachments (absent when
 there are none), each payload in the fixed little-endian layout of
-[Planes and ROI](../PLANES_AND_ROI.md); even ids are ignorable directory
+[Planes and ROI](planes.md); even ids are ignorable directory
 extensions and unknown odd ids `Unsupported`. The 37-byte `sLOC` footer is
 end-anchored and keeps its fixed layout, `PSET` and version bytes
 included. Ordinary primary decoders skip these ancillary chunks; indexed
 readers validate the requested records.
-[Metadata compression](../METADATA_COMPRESSION.md) specifies `mCMP`.
-[Bounded byte packing](../BYTE_PACK.md) defines the shared pack envelope,
+[Metadata compression](metadata.md) specifies `mCMP`.
+[Bounded byte packing](byte-pack.md) defines the shared pack envelope,
 method IDs and codec profiles for metadata, directories and archive pages. Neither extension
 changes native image entropy or existing encoder defaults.

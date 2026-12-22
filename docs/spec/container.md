@@ -257,7 +257,7 @@ error with fewer rows delivered than a row-by-row nested decode would
 | `aXES` | axes, per-level transforms, affine and pixel convention (1.5) |
 | `sDEF` | advisory sequence metadata defaults (1.5) |
 | `cORD` | integer coordinates on the image's non-raster axes (1.5) |
-| `kVAL` | typed item key/value attributes ([structured metadata](../STRUCTURED_DATA.md)) |
+| `kVAL` | typed item key/value attributes ([structured metadata](metadata.md)) |
 | `sMDT` | structured metadata: schema id + text, JSON or CBOR (1.5), repeatable |
 | `cATG` | categories: value to color, name and description per channel (1.5) |
 | `pREC` | V4 native plane record with a local ordinal ([V4 §1.3](planes.md#13-paged-native-records-and-forward-publication)) |
@@ -279,8 +279,8 @@ comes last.
 
 `cLLI` payloads are always 8 bytes (two u32 big-endian values in 0.0001 cd/m²
 units); other lengths are `Corrupt`. No pixel values depend on this record;
-renderers may use it for tone mapping. See [PNG import and HDR
-metadata](../PNG_IMPORT.md) for the source-format mapping.
+renderers may use it for tone mapping. See PNG import and HDR
+metadata for the source-format mapping.
 
 `dWHI` is an explicit absolute-luminance anchor: the luminance represented
 by relative-linear white (1.0), independent of peak content or display
@@ -399,8 +399,8 @@ Lossy unsigned samples use the declared right-aligned code range, independently
 per source component. They are normalized before color conversion and rounded
 directly back to the declared grid. Lossless coding still preserves all stored
 bits. Source declarations do not reduce color-transform or coefficient widths.
-See [Channel precision](../CHANNEL_PRECISION.md) for numerical contracts and
-[Plane precision](../PLANE_PRECISION.md) for indexed-tile binding.
+See [Channel precision](numeric.md) for numerical contracts and
+[Plane precision](planes.md) for indexed-tile binding.
 
 ## Signed 8/16-bit and 64-bit samples (2026-10-08)
 
@@ -408,6 +408,6 @@ Features `signed_samples` (i8, i16; Lossless 0.2) and `wide_samples` (u64,
 i64, f64; Extended 0.2): sample types 6-10 in 1.0, order maps and coded
 words in 2.1, slots in 2.2, output in section 4. Complex samples are a
 plane-pair convention (roles 12 and 13 in the plane directory,
-[Planes and ROI](../PLANES_AND_ROI.md#complex-planes)), not a sample type.
+[Planes and ROI](planes.md)), not a sample type.
 The design, the profile choice and measurements are in
-[Sample types](../SAMPLE_TYPES.md).
+[Sample types](numeric.md).

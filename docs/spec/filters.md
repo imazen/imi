@@ -1,6 +1,6 @@
 # Byte-filtered groups
 
-[Format guide](../../SPEC.md) · [Filter registry](byte-filters.md) · [Byte codecs](../BYTE_PACK.md)
+[Format guide](../../SPEC.md) · [Filter registry](byte-filters.md) · [Byte codecs](byte-pack.md)
 
 ## 12. Byte-filtered groups
 
@@ -22,10 +22,10 @@ color, goes inside the compressed bytes.
 | Method | Exactly one payload | Required setup bit |
 |---|---|---|
 | 2 | [Zstd frame](zstd.md) | 3 |
-| 3 | [MinLZ block](../BYTE_PACK.md#minlz-block) | 6 |
-| 4 | [misa77 stream](../BYTE_PACK.md#misa77-stream) | 6 |
+| 3 | [MinLZ block](byte-pack.md#minlz-block) | 6 |
+| 4 | [misa77 stream](byte-pack.md#misa77-stream) | 6 |
 
-Methods 2 and 3 have the same meaning in [byte packs](../BYTE_PACK.md).
+Methods 2 and 3 have the same meaning in [byte packs](byte-pack.md).
 Method 4 is available only for pixel groups.
 Groups derive their length bounds from geometry and the filter. They carry
 no separate pack length, filter flags or compressor tag.
@@ -117,7 +117,7 @@ exhausted caller limits and allocation failure return `TooLarge`.
 1. Check [filter admission and length](byte-filters.md) before allocating
    scratch. Cap the selected length at `L`. Fixed lengths must fit in full.
 2. Check the [Zstd content size](zstd.md) or the
-   [misa77 header](../BYTE_PACK.md#misa77-stream) before allocation.
+   [misa77 header](byte-pack.md#misa77-stream) before allocation.
    Bound MinLZ output by the same cap. Consume the entire stream or block.
 3. Require the exact fixed length, or for filters 11, 15, 18–20, 23 and 24,
    derive the exact length from the expanded prefix and check it.

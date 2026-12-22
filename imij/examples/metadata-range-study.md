@@ -98,7 +98,7 @@ plus first selection, then zero requests on either same-reader revisit.
 The first cold observations were 908.8 ms for V3 and 729.0 ms for V4 including
 open. The first selection alone was 210.7 and 263.5 ms. These single
 observations show request and pixel parity for this case.
-[Frozen client and comparison set](../../docs/ARCHIVE_R2_AND_SOURCE_GRAPH_2026-11-17.md)
+Frozen client and comparison set
 
 The current public Chromium viewer source (bundle `6a2b3177c9a57361`) read
 the same 1 MiB across a 32 MiB part boundary in Big Pine's 7,078,316,052-byte

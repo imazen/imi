@@ -134,7 +134,7 @@ Parity (with the relaxed packages): `npx playwright test tests/parity.spec.ts`
 the pool and compared byte-for-byte to native, in Chromium 153, Firefox 155
 and WebKit 26 headless, on all four packages plus the auto-selection policy;
 ~6 min for all three browsers on a Zen 3 workstation. Zero differing bytes. The relaxed
-study is [docs/WASM_RELAXED_SIMD_2026-10-10.md](../../../docs/WASM_RELAXED_SIMD_2026-10-10.md).
+study is docs/WASM_RELAXED_SIMD_2026-10-10.md.
 
 Decode time, median of 3 (1 warmup), Chromium 153 headless, mac (M4 Pro,
 12 hwc), strict and relaxed packages in one session (`just web-bench`; rows in
@@ -219,13 +219,13 @@ the Web Worker pool).
 
 ## Browser-first audit and measurements
 
-[The current audit](../../../benchmarks/wasm_primary_2026-10-13.md) records
+The current audit records
 real-photo decode and encode MPx/s, bitrate, worst-of-three paired timings,
 A/A controls, package sizes, rejected optimizations and remaining limits.
 It also describes the checked worker ownership/lifecycle and raster allocation
 fixes. The raw evidence and programs are linked from its artifact pointer.
 
-The [2026-10-27 size study](../../../benchmarks/browser_size_2026-10-27.md)
+The 2026-10-27 size study
 attributes the current module by crate and IMI module using Cargo, Twiggy and
 Binaryen. It measures Brotli bytes and paired decode cost for compiler-size
 profiles; both smaller profiles regress the measured workload, so shipping
@@ -248,7 +248,7 @@ Lossless and quality-matched lossy results use separate tables, compression
 ratios/bpp, min–max MP/s and bold winners at each resolution. It separates
 complete-body fetch from native bitmap decoding, bypasses HTTP caching, closes
 each bitmap, and reports the slowest of three decodes. See the
-[fixture and validation report](../../../benchmarks/viewer_max_effort_2026-10-16.md).
+fixture and validation report.
 
 The IMI rows additionally compare the direct one-worker decoder with indexed
 full-width row bands at 1, 2, 4, 8 and 16 independent SIMD workers. These use
@@ -258,15 +258,15 @@ worker startup and exact native-RGB verification are outside the decode clock.
 The benchmark can oversubscribe hardware and reports actual worker participation.
 This does not require shared memory or cross-origin isolation.
 
-See the [worker results](../../../benchmarks/browser_workers_2026-10-16.md)
-and [decode attribution](../../../benchmarks/wasm_lossy_probe_2026-10-16.md)
+See the worker results
+and decode attribution
 for measured scaling, presentation costs and the remaining WebKit readback limit.
 
-The [RGB8 preview fast path](../../../benchmarks/wasm_preview_fast_2026-10-16.md)
+The RGB8 preview fast path
 reduces direct 4K decode-plus-RGBA time without changing decoded samples. It does
 not change the indexed-region codec path or eliminate its remaining bottlenecks.
 
-The [worker scaling study](../../../benchmarks/browser_scaling_2026-10-16.md)
+The worker scaling study
 separates independent-image throughput from per-image band decoding, traces
 actual overlap and serial assembly, and tests run-level/SplitHuf controls.
 The tighter assembly loop improves the measured shared path; high counts still
@@ -291,15 +291,15 @@ The explorer retains initialized workers when the active budget changes. Jobs
 use only the selected subset; unused workers stay idle, with their linear-memory
 capacity still included in the display. This avoids repeatedly initializing a
 whole pool during Auto/manual tuning. It does not decode speculative images.
-[Measured transition latency, memory cost and limits](../../../benchmarks/wasm_pool_reuse_2026-10-16.md).
+Measured transition latency, memory cost and limits.
 
 The pool shares one compiled module per package/coordinator while each worker
 keeps its own instance and memory. This also works without cross-origin
-isolation. [Browser measurements and debugger caveat](../../../benchmarks/wasm_compiled_modules_2026-10-16.md).
+isolation. Browser measurements and debugger caveat.
 
 The gigapixel viewer includes an opt-in **Technical details → Record session**
 control for sharing real camera, HTTP and decode timelines. See
-[recording, limits and local replay](../../../docs/VIEWER_RECORDING.md).
+recording, limits and local replay.
 
 ## Decoder build feature
 

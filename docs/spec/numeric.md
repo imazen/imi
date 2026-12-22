@@ -70,7 +70,7 @@ unallocated (`Unsupported`).
 
 When either bit 3 or 6 is set, read a [one-byte selector](filters.md).
 Zero selects baseline or adaptive rANS when enabled. For filtered groups,
-the low three bits name the [compression method](../BYTE_PACK.md) and the
+the low three bits name the [compression method](byte-pack.md) and the
 upper five bits name the [reversible transform](byte-filters.md).
 
 ##### `AdaptiveModelTable` setup grammar

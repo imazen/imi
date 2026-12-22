@@ -1,6 +1,6 @@
 # imij
 
-IMI V4 image codec for Rust. It supports exact lossless, bounded-error and lossy compression, native planar samples, sequences, and indexed region reads.
+Pure safe-Rust IMI v1 image codec. Supports exact lossless, bounded-error, and perceptual lossy (`XYB` and `QYbr`) compression, native planar samples, sequences, and indexed tiled region reads.
 
 ```rust
 use imij::{Channels, ImageInfo, ImageRef, ImiEncoderConfig, Metadata, SampleType};
@@ -17,8 +17,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Use `ImiEncoderConfig::lossless()` for exact native samples, `::quick()` for a lower-complexity lossless mode, or `::lossy(80.0)` for lossy coding. Disable default features for the `no_std` decoder with allocation support. Enable `extended` for signed and 32- or 64-bit samples.
+Use `ImiEncoderConfig::lossless()` for exact native samples (with `DecodeSpeed::Fastest` for high-speed MinLZ/misa77 lossless) or `ImiEncoderConfig::lossy(80.0)` for lossy coding. Disable default features for the `no_std + alloc` decoder. Enable `extended` for signed and 32- or 64-bit samples.
 
-Run `cargo doc -p imij --open` for examples of row decoding, caller-fed input, positional crops, pyramids, and planar components. The [wire specification](https://github.com/imazen/imi/blob/main/SPEC_V4.md) describes the format.
+Run `cargo doc -p imij --open` for examples of row decoding, caller-fed input, positional crops, pyramids, and planar components. The [wire specification](https://github.com/imazen/imi/blob/main/SPEC.md) describes the format.
 
 Licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

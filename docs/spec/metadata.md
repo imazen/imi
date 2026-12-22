@@ -161,9 +161,9 @@ defined here:
 | `wkt2` | text | an OGC WKT2 coordinate reference system |
 
 Other ids are application-defined. Decode the body using
-[byte pack methods 0 or 2](../BYTE_PACK.md) and the caller's metadata
+[byte pack methods 0 or 2](byte-pack.md) and the caller's metadata
 limits. The application interprets the decoded body according to its schema.
-The separate [`mCMP` wrapper](../METADATA_COMPRESSION.md) permits only
+The separate [`mCMP` wrapper](metadata.md) permits only
 the original chunk identities `iCCP`, `eXIf` and `xMPp`.
 
 The opt-in deterministic CBOR event reader accepts one [RFC 8949 core

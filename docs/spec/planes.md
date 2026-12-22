@@ -237,7 +237,7 @@ bounded independently of encoded file size. Readers may fetch independent
 selected leaves in one positional source batch. Each leaf still validates
 against its own root descriptor before its records are used.
 
-A pIPG body uses [byte pack methods 0 or 2](../BYTE_PACK.md). Its expanded bytes
+A pIPG body uses [byte pack methods 0 or 2](byte-pack.md). Its expanded bytes
 begin with `first_record_id, page_record_count`, followed by either plain
 positive varint lengths or the compact residual form identified by a zero in
 the first length position:

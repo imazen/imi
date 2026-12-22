@@ -15,7 +15,7 @@ can distribute **groups** of work across threads.
 To check the whole image, also validate the objects outside the crop.
 [Validation scopes](docs/spec/scopes.md#61-counted-scoped-checks) explain what each check covers.
 
-Version 4 is implemented and unreleased. See [implementation coverage](docs/V4_IMPLEMENTATION.md)
+Version 4 is implemented and unreleased. See implementation coverage
 for platform and test results.
 
 ### V4 coding profiles
@@ -160,7 +160,7 @@ Use the caller's `SecurityProfile` and `MetadataLimits` to bound expanded
 metadata, `sMDT` record counts, `cATG` v1 entries and strings, and `kVAL` v1
 attributes and strings. Return `Error::TooLarge` when a limit is exceeded.
 
-Writers can automatically select [method 2](docs/BYTE_PACK.md#zstandard-frame)
+Writers can automatically select [method 2](docs/spec/byte-pack.md#zstandard-frame)
 for `mCMP`, `sMDT`, `cATG` v1 and [tabular manifests](docs/TABULAR_CONVENTION.md).
 Validate the single bounded Zstd frame before allocating output.
 

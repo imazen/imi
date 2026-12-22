@@ -125,7 +125,7 @@ pristine-reference group, compresses both archives as whole Zstd objects, then
 checks local S3 uploads, full readbacks and HTTP range access. Store credentials
 and endpoint come from the caller's environment. This does not encode images or
 provide cross-file IMI references. See the
-[SeaweedFS study](../../benchmarks/seaweed_cross_image_2026-10-13.md).
+SeaweedFS study.
 
 Build `iqa_storage` with `just iqa-storage-build` in an exclusive release target.
 `just iqa-storage-prepare DATASET NEW-INPUTS` validates the original KADID-10k
@@ -150,7 +150,7 @@ encoded groups are loaded; this does not measure archive or remote range I/O.
 Access throughput counts the requested output pixels while its time includes all
 reference reconstruction. Full-study size results and fixed-group speed results
 have different coverage; keep them separate. See the
-[completed comparison](../../benchmarks/iqa_storage_2026-10-12/README.md).
+completed comparison.
 
 `just iqa-storage-archive-access PROBE ARCHIVE I01-GROUP PNG-DIR independent|reference THREADS`
 opens an actual archive, finds the final I01 image or its reference-page group,

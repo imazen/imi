@@ -1,10 +1,10 @@
 # Zstd frames
 
-[Format guide](../../SPEC.md) · [Group selector](filters.md) · [Byte packs](../BYTE_PACK.md)
+[Format guide](../../SPEC.md) · [Group selector](filters.md) · [Byte packs](byte-pack.md)
 
 ### 12.2 Zstd frames
 
-Method 2 carries one [Zstandard frame](../BYTE_PACK.md#zstandard-frame).
+Method 2 carries one [Zstandard frame](byte-pack.md#zstandard-frame).
 Apply the [same byte filters](byte-filters.md) as MinLZ and misa77.
 
 #### 12.2.1 Shared Zstd context (`H_ZSTD_DICT`)

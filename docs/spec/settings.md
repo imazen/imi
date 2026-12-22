@@ -35,7 +35,7 @@ Bit 4 (`1 << 4`) carries explicit `QYbr` parameters (`g1, g2, k0, k2, alpha`: fi
 little-endian `f32`, 20 bytes) and is valid only for `coding == 2` (`QYbr`);
 when bit 4 is clear on `QYbr`, the default sRGB/BT.709 parameter set applies.
 Defaults, bounds, matrix code points and operation order follow [the quantization rules](transforms.md#28-lossy-quantization-and-matrices-0-and-1)
-and [LOSSY.md](../LOSSY.md). Higher presence bits (bit 5 and up) are Unsupported.
+and [LOSSY.md](transforms.md). Higher presence bits (bit 5 and up) are Unsupported.
 Color scales are always derived from the color space and sample type. There is
 no setup extension-record blob, packed seed field, global restart field or
 AC-table blob in this setup.

@@ -177,7 +177,7 @@ point lookup verifies the pages it traverses.
 
 ### Packed index pages
 
-A packed page is byte `08` followed by one [byte pack](../docs/BYTE_PACK.md)
+A packed page is byte `08` followed by one [byte pack](../docs/spec/byte-pack.md)
 using method 3. Its output is a complete direct page of kind 0, 2, 6, or 7,
 including its kind, level and count. Packed pages have no other header or trailer.
 Both stored length and decoded length are at most 65,536 bytes. The stored
@@ -230,7 +230,7 @@ manifest API must publish immutable object identities through conditional replac
 it must not emulate append by rewriting a multi-gigabyte object for each entry.
 
 Shared entropy/image seeds are a separate opt-in dependency design, not an
-implicit interpretation of these entries. See [ARCHIVE_SEEDS](../docs/ARCHIVE_SEEDS.md).
+implicit interpretation of these entries. See ARCHIVE_SEEDS.
 
 ## Retired leaf kind 3
 

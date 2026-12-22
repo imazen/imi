@@ -469,8 +469,8 @@ with their expected pixels; docs/DECODE_PARITY.md lists the checks.
 ## Opt-in subblocks and compact envelopes (2026-10-04)
 
 The lossy payload head (2.8) is specified in
-[Subblocks and compact streams](../SUBBLOCKS_AND_COMPACT_STREAMS.md) and
-[LOSSY.md](../LOSSY.md): per-color-channel transforms/sampling,
+[Subblocks and compact streams](transforms.md) and
+[LOSSY.md](transforms.md): per-color-channel transforms/sampling,
 hierarchical DC coefficients, borrowed transform selector maps, exact default
 parameters, and compact rANS restart states. It changes neither metadata
 chunk semantics nor the nested lossless alpha representation. Since the

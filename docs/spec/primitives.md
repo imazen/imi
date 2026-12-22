@@ -148,7 +148,7 @@ decoded, so `Unsupported` never comes partway through a payload.
 
 **Record lists.** One grammar serves the header's records (1.0), the payload
 heads (2, 2.8), the frame controls (1.3) and the plane directory
-([Planes and ROI](../PLANES_AND_ROI.md)):
+([Planes and ROI](planes.md)):
 
 ```
 record list   := record*             (closed by an enclosing length)

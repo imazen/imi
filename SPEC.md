@@ -41,7 +41,7 @@ For independent grids, previews and reduced resolutions, see
 | Byte-filtered samples | [One-byte selector](docs/spec/filters.md) · [Shared filters](docs/spec/byte-filters.md) · [Zstd frames](docs/spec/zstd.md) |
 | Transform coefficients | [Lossy settings](docs/spec/settings.md) and [transform arithmetic](docs/spec/transforms.md) |
 | Entropy-coded symbols | [rANS, tokens and tables](docs/spec/entropy.md) |
-| Packed metadata or archive pages | [Byte packing and codec payloads](docs/BYTE_PACK.md) |
+| Packed metadata or archive pages | [Byte packing and codec payloads](docs/spec/byte-pack.md) |
 
 ## Implement the format
 

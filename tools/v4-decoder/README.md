@@ -19,7 +19,7 @@ unit order/identity and the common index body. It returns rectangles, resolved
 declarations and opaque entropy bytes. The input image is the geometry
 projection of an already admitted header, not an outer-header parser.
 
-[The decoder-complexity scorecard](../../docs/DECODER_COMPLEXITY_METRICS.md) separates
+The decoder-complexity scorecard separates
 syntax decisions, state/lifetimes, joint constraints and dependency fan-out.
 Run `just v4-decoder-complexity --json` for its reproducible counts and finite
 interaction witnesses. Missing pixel kernels remain unmeasured.

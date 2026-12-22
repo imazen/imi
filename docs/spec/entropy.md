@@ -155,7 +155,7 @@ available to this payload. Each [model definition](../../SPEC_V4.md#4-one-model-
 selects a declared bank or uses 0 for unseeded tables. The plane determines
 the role. Unknown banks are `Unsupported`. Nested files have their own
 declarations. Bank 1 uses `imij/src/seeds/bank1.bin`.
-See the [table layout and identity](../SUBBLOCKS_AND_COMPACT_STREAMS.md#seed-tables).
+See the [table layout and identity](transforms.md).
 
 New bank IDs never change the meaning of old ones. The default encoder prices
 the complete file and retains the unseeded candidate when smaller. Standalone

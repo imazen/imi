@@ -8,28 +8,23 @@
   </picture>
 </a>
 
-IMI is an image format designed for fast decoding and compact files, even
-when every sample must be preserved exactly. It supports photographs,
-graphics, and scientific data.
+Pure safe-Rust image format and archive ecosystem designed for fast decoding and compact files, whether lossy or bit-exact lossless. Built for photographs, UI graphics, scientific rasters, and gigapixel tiled pyramids.
 
-As an alternative to TIFF, V4 supports lossless integer and floating-point
-samples up to 64 bits, named planes, multiple pages, ICC profiles, HDR metadata,
-and tiled pyramids. V4 also stores timed frame sequences for animation and
-video and carries structured CBOR metadata.
+As a modern alternative to TIFF, IMI v1 supports lossless integer and floating-point samples up to 64 bits, named planes, multiple pages, ICC profiles, CICP signaling, HDR metadata, tiled pyramids, timed frame sequences, and structured CBOR metadata.
 
-The [`imij`](imij/README.md) codec writes experimental V4 `.imi` files.
-[`imij-set`](imij-set/README.md) packs them into indexed archives.
-[`imij-table`](imij-table/README.md) stores typed columns in those archives.
+- [`imij`](imij/README.md) — Pure safe-Rust (`no_std + alloc` capable) IMI v1 image codec with x86-64 AVX-512/AVX2, ARM64 NEON, and WASM128 SIMD.
+- [`imij-set`](imij-set/README.md) — Append-only indexed archives (`.imijset`) with paged B-tree indexes, governed splits, and range-seekable image pyramids.
+- [`imij-table`](imij-table/README.md) — Typed columnar tables (`.imitab`) stored over `imij-set`, with optional Apache Arrow conversion.
 
-## What V4 supports
+## Key capabilities
 
-- **Lossless and lossy compression.** Choose lossless, Quick lossless, or lossy coding. Lossy coding offers XYB and QYbr, two entropy coders, and decode-speed presets. [Quick coding](docs/QUICK_PIXELS.md) · [Lossy coding](docs/LOSSY.md)
-- **Sample types and color.** Preserve signed and unsigned integers up to 64 bits and 16-, 32-, and 64-bit floating-point samples. The format carries ICC profiles, CICP signaling, HDR metadata, and explicit alpha modes. [Sample types](docs/SAMPLE_TYPES.md) · [Color handling](docs/PNG_IMPORT.md)
-- **Region reads and pyramids.** Read a crop from a slice or a positional source. Tiles put related groups in contiguous byte ranges and keep group decoding independently schedulable. Native pyramids index original, reduced, and preview views. [Image views and region reads](docs/PLANES_AND_ROI.md#native-original-and-pyramid-views-v4)
-- **Bounded I/O.** Accept strided rows and write lossless groups incrementally. The bounded lossy writer uses a seekable source and caller-supplied scratch. [Streaming and bounded encoding](docs/STREAMING_AND_SETS.md)
-- **Sequences.** Store timed frames or mixed-format pages. Frames can use delta coding against an earlier decoded image. [Frames and pages](docs/FRAMES_AND_INTRA.md)
-- **Structured and scientific metadata.** Attach schema-labeled CBOR or JSON to images and sequence items. Record calibration, named axes, and coordinates for scientific samples and slices. [Structured data](docs/STRUCTURED_DATA.md) · [Scientific metadata](docs/SCIENCE_METADATA.md)
-- **Integrity checks.** Verify encoded objects and reconstructed pixels. Readers can select group and tile pixel checks independently. [Validation](docs/VALIDATION.md) · [V4 checks](docs/spec/scopes.md#62-counted-scoped-checks)
+- **Lossy and lossless compression.** Lossy coding supports two perceptual spaces (`XYB` and `QYbr`), two entropy coders (RunLevel and SplitHuf), and decode-speed presets. Lossless coding combines adaptive row/byte-plane filters with rANS, Zstd, MinLZ, and misa77, plus unified template palettes for sparse/1-bit documents. [Specification](SPEC.md) · [Metric decisions](docs/METRIC_DECISIONS.md)
+- **Full sample-type coverage.** Unsigned and signed integers up to 64 bits plus IEEE `f16`, `f32`, and `f64`, with ICC, authoritative CICP (including parametric curves), HDR metadata, and explicit alpha modes. [Container header](docs/spec/container.md) · [Numeric setup](docs/spec/numeric.md)
+- **Tiled region reads and native pyramids.** Spatial tiles pack nearby groups into contiguous byte ranges for range-read crops while keeping groups independently parallelizable. Native pyramids index original, overview, and preview views. [Planes and views](docs/spec/planes.md)
+- **Bounded streaming I/O.** Strided row input/output, incremental lossless writes, bounded-memory lossy encoding, and cooperative cancellation.
+- **Sequences and pages.** Timed animations and mixed-format multi-page documents with optional inter-frame delta coding. [Sequences](docs/spec/sequences.md)
+- **Structured and scientific metadata.** Schema-labeled CBOR/JSON attachments plus calibration, axes, coordinates, missing-data sentinels, and floating-point error bounds. [Science metadata](docs/SCIENCE_METADATA.md) · [Bounds](docs/spec/bounds.md)
+- **Scoped integrity verification.** Optional XXH3-128 and BLAKE3 checksums scoped independently to whole files, encoded objects, spatial tiles, or decoded pixel groups. [Integrity](docs/spec/integrity.md) · [Validation scopes](docs/spec/scopes.md)
 
 ## Encode and decode in Rust
 
@@ -50,16 +45,9 @@ fn roundtrip_rgb8(
 }
 ```
 
-Use `ImiEncoderConfig::lossy(80.0)` for lossy coding or
-`ImiEncoderConfig::quick()` for Quick lossless coding. The codec also provides
-caller-buffer and region decoding, with a `no_std + alloc` configuration.
-[API and Cargo features](docs/API_SURFACE.md) · [zencodec adapters](docs/ZENCODEC.md)
+Use `ImiEncoderConfig::lossy(80.0)` for perceptual lossy coding or `ImiEncoderConfig::lossless()` for exact samples (`DecodeSpeed::Fastest` selects Fast-LZ lossless or QYbr SplitHuf lossy). See [`docs/public-api/imij.txt`](docs/public-api/imij.txt) and [`docs/ZENCODEC.md`](docs/ZENCODEC.md) for the full API surface and `zencodec` adapters.
 
 ## Pack and verify archives
-
-`imij-set` packs images and other blobs into append-only archives with a paged
-index. Applications can authorize and audit access to governed image and score
-splits. [Archive guide](imij-set/README.md)
 
 ```sh
 cargo install --locked --path imij-set --features cli
@@ -68,24 +56,26 @@ imij-set list images.imijset
 imij-set verify images.imijset
 ```
 
-To validate an individual image, pass the validator a fresh scratch path.
+Validate an individual image file against strict structural and checksum checks:
 
 ```sh
 cargo run --locked --release -p imij --example validate -- image.imi validation.scratch
 ```
 
-## Demos
+## Live demos
 
-- See tiled region reads and resolution changes in action on the 8.82-gigapixel VISTA Milky Way. [Gigapixel Explorer](https://imi.imazen.org/gigapixel/)
-- Open an IMI file and follow the decoder from file bytes to image regions. [Codestream Atlas](https://imi.imazen.org/codestream-atlas/)
-- Browse image pairs, thumbnails, and metric scores in an archive and download the original scoring inputs. [IQA browser guide](tools/imij-wasm/web/README.md#iqa-archive-browser)
+- [Gigapixel Explorer](https://imi.imazen.org/gigapixel/) — tiled region reads and resolution switching on the 8.82-gigapixel VISTA Milky Way.
+- [Encoder Lab](https://imi.imazen.org/imi/encode) — interactive in-browser WASM encoder and quality comparison.
+- [Codestream Atlas](https://imi.imazen.org/codestream-atlas/) — byte-level interactive IMI bitstream inspector.
+- [Specification](https://imi.imazen.org/spec/) — rendered wire specification with visual diagrams.
 
-## Read further
+## Documentation
 
-- [Image and archive format guide](SPEC.md)
-- [V4 documentation guide](docs/START_HERE.md)
-- [Implementation and validation coverage](docs/V4_IMPLEMENTATION.md)
-- [Compatibility and historical archive](docs/archive/README.md)
+- [Format Specification](SPEC.md) (normative wire reference under [`docs/spec/`](docs/spec/))
+- [Architecture](docs/ARCHITECTURE.md) · [Building & Testing](docs/BUILDING.md)
+- [Archive Format](imij-set/FORMAT.md) · [Tabular Profile](docs/TABULAR_CONVENTION.md) · [Governed Datasets](docs/GOVERNED_DATASETS.md)
+- [Science Metadata](docs/SCIENCE_METADATA.md) · [Metric Decisions](docs/METRIC_DECISIONS.md) · [zencodec Integration](docs/ZENCODEC.md)
+- [Site Deployment](docs/SITE_DEPLOY.md) · [References](docs/REFERENCES.md)
 
 ## License & Support
 **Imazen Support:** Tier 3 — Best-Effort / Niche · **Semver API:** Evolving
@@ -108,7 +98,7 @@ option. Third-party material carries its applicable terms and notices.
 | Rust foundations | [archmage] · [magetypes] · [magemath] · [enough] · [how-far] · [how-far-really] · [whereat] · [zenbench] · [winarm-cpufeatures] · [cargo-copter] · [cargo-read] · **imi** |
 | Products & catalog | [Imageflow] ([.NET][imageflow-dotnet] · [Node][imageflow-node] · [Go][imageflow-go]) · [Imageflow Server] · [ImageResizer] (C#) · [All 80+ crates & support tiers](https://www.imazen.io/open-source) · [All Products Pack](https://www.imazen.io/pricing) |
 
-<sub>¹ 100% safe, pure-Rust codecs</sub>
+<sub>¹ Pure safe-Rust codecs</sub>
 
 [Imazen Open Source](https://www.imazen.io/open-source) · [All Products Pack ($1+)](https://www.imazen.io/pricing) · [@imazen](https://github.com/imazen) · [@lilith](https://github.com/lilith) · [lib.rs/~lilith](https://lib.rs/~lilith)
 

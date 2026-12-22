@@ -113,7 +113,7 @@ involution); maps apply to the result `o`:
 The lo word is not order-mapped so that zero low bits stay zero whatever the
 sign: f64 samples widened from f32 code a 3-bit lo word under a Shift map
 for negative samples too. Prediction treats the two words as independent
-32-bit channels ([Sample types](../SAMPLE_TYPES.md) discusses and
+32-bit channels ([Sample types](numeric.md) discusses and
 measures the cost).
 
 **FloatShift** (map 8) codes floats whose low `D - n` raw bits are zero in

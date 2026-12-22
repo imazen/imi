@@ -48,9 +48,9 @@ encode errors carry `At<Error>`. Register `imij::codec::FORMAT` as a custom
 format. The decoder adapter uses a serial cancellable session. Native image
 APIs expose parallel decoding and format-specific plane and region access.
 
-Use [strict validation](VALIDATION.md) to verify the whole file.
+Use strict validation to verify the whole file.
 A primary-image or region decode verifies the records it reads.
-The [historical pin notes](archive/ZENCODEC_PIN_HISTORY.md) document earlier
+The historical pin notes document earlier
 shared API revisions and proposed selection contracts.
 
 ### Positional sources for native pyramids and archives
@@ -119,14 +119,14 @@ still check at boundaries, so the general capability flag remains conservative. 
 pool when enabled; sequential policy sets one worker. No pool is constructed.
 
 The native lossless front end checks stride extents and reserves its full-raster
-analysis buffers fallibly. [Encoder memory accounting](ENCODER_MEMORY.md)
+analysis buffers fallibly. Encoder memory accounting
 defines the capacity contract, exclusions and remaining lossy/animation work.
 
 The whole-image encoder still needs early cumulative output admission and finer
 cancellation inside its long kernels/finalizers. The opt-in group row adapter below has a different
 storage contract. The common API returns
 a complete encoded Vec as required by zencodec's whole-image trait. The separate
-[`GroupEncodeSession`](STREAMING_AND_SETS.md) accepts bounded rectangles and
+`GroupEncodeSession` accepts bounded rectangles and
 exposes output prefixes without retaining the image; it is not an incremental
 compressed-input decoder.
 
@@ -590,7 +590,7 @@ group ID, rather than repeating models and rectangles per group. Incremental
 `feed_decoder` also reads V4, keeps partial-input acceptance and bounded output
 drainage, and charges work as input arrives. A known group-count lower bound
 rejects an impossible unit budget before publishing rows. See
-[the V4 row coverage and limits](V4_IMPLEMENTATION.md#complete-input-row-decoding).
+the V4 row coverage and limits.
 
 ## Historical color origin
 
@@ -670,16 +670,3 @@ including during input and row waits. Dropped operations cannot be restarted.
 Polls isolate caller thread-local lab trace state; this executor emits no
 codestream trace. Long native kernels keep their existing cancellation
 boundaries, so no maximum cancellation latency is promised.
-
-`just test-codec-feed` passes on `81aa41de`, including default/lab/minimal routes,
-resource boundaries, cross-thread suspension, raw baseline sample bits, late
-metadata, checksums, malformed input, strict Clippy, no_std WASM compilation and
-docs. See validation and measured scope.
-
-### Quick pixel encoding
-
-`ImiEncoderConfig::quick()` selects exact packet/raw units for stills and
-animation; with `with_row_groups` it selects the same packets for the
-fixed-group row adapter. Generic lossy fidelity is refused; the mode has
-no effort search ladder. See [quick pixel units](QUICK_PIXELS.md) for geometry,
-progress, cancellation and memory contracts.

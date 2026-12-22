@@ -33,7 +33,7 @@ it can add cold sequence requests. Both original cache tests remain controls.
 
 Preserve immutable inputs, binaries, raw successes and failures with XXH3-128
 identities. Signed access files and credentials do not belong in receipts.
-The [current report](../../docs/ARCHIVE_CURRENT_WIRE_2026-11-17.md) distinguishes
+The current report distinguishes
 LAN controls, real R2 reads and the separately deployed public browser witness.
 
 `just web-directory-network-probe WEB FRESH_OUTPUT CONFIG.json` records actual
@@ -43,4 +43,4 @@ parallel; later stages depend on completion. Range bodies are checked against
 paired publication or a verified full index. This does not implement a paged
 codec or replay display. `just archive-directory-network-report ROOT OUTPUT
 TABLE` audits the retained study, including cache wire diagnostics and all slow
-controls. See [the round-trip report](../../docs/DIRECTORY_CDN_ROUNDTRIPS_2026-11-17.md).
+controls. See the round-trip report.

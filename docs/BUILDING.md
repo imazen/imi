@@ -73,8 +73,3 @@ For `just api-doc` and `just api-doc-check`, install
 The recipes generate all-feature signatures for `x86_64-unknown-linux-gnu`.
 Install that target for the pinned toolchain if the host uses another target.
 The check compares regenerated signatures without rewriting the snapshots.
-
-## Historical build measurements
-
-The [build audit](archive/BUILD_AUDIT_2026-10-27.md) describes earlier cold
-build measurements and why independent target directories matter.

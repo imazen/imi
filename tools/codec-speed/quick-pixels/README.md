@@ -11,7 +11,7 @@ records authorship/provenance, not a legal assessment of other implementations.
 `core.rs` uses `core + alloc`; `no_std.rs` compiles that configuration directly.
 Both source and tests forbid unsafe Rust. The packet core now lives in
 `imij/src/quick/pixels.rs`, shared with the production
-[quick-pixel mode](../../../docs/QUICK_PIXELS.md). `IQP1` files remain experimental
+quick-pixel mode. `IQP1` files remain experimental
 payload test envelopes, not `.imi` files. Dated experiment reports retain their
 original scope; production framing and measurements are separate.
 
@@ -123,7 +123,7 @@ copy; the banded path additionally assembles one contiguous raster for both.
 This historical band experiment is separate from production IMIJ unit and
 browser measurements.
 
-[Matched native results and limits](../../../benchmarks/quick_pixels_parallel_2026-10-14.md)
+Matched native results and limits
 include all thread counts, encoded overhead and repeated-control noise.
 
 ## Complete IMIJ files
@@ -142,5 +142,5 @@ include indexes and framing; the QB01 comparator is labelled as banded QOI.
 ordinary quick, `Packed`, `Packets`, adaptive effort 0/7.5 and QOI where its
 sample/channel domain applies. `just quick-bits-browser` exercises all four
 browser decoder packages and the matching native/browser WASI encoder.
-[The production grammar and policy guide](../../../docs/QUICK_BITS.md)
+The production grammar and policy guide
 distinguishes exact stored-bit preprocessing from numeric float maps.
