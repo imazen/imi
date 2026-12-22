@@ -829,8 +829,8 @@ const GLOSSARY: &[(&str, &str)] = &[
         "decorrelation",
         "Per-stripe reversible integer transform between the G, R and B residuals (SPEC 2.4, \
          modes 0..=3, 0 = none). Allowed only when the three color slots have equal depth. \
-         Values 0x80..=0x84 mark other stripe layouts instead: palette (0x80, SPEC 2.5), \
-         bilevel (0x81, 0x82, SPEC 2.10) and template palette (0x83, 0x84, SPEC 2.14).",
+         Values 0x80 and 0x83..=0x84 mark palette (0x80) and template palette (0x83..=0x84) \
+         stripe layouts instead.",
     ),
     (
         "block",
@@ -853,14 +853,8 @@ const GLOSSARY: &[(&str, &str)] = &[
     (
         "plane",
         "One of the three f32 planes of the lossy internal color space that the DCT works \
-         on: XYB codes Y, X and B-Y; QYbr codes Y_cl, By and Rg. In a bit-smart quick unit \
-         (SPEC 2.13.1), a byte plane instead holds one byte position of every sample.",
-    ),
-    (
-        "AQ",
-        "Adaptive quantization: an optional fourth DC-image channel holding each block's \
-         quantizer step multiplier a/64, so busy blocks can take coarser steps than smooth \
-         ones.",
+         on: XYB codes Y, X and B-Y; QYbr codes Y_cl, By and Rg. In Filter 11 smart byte \
+         planes, a byte plane instead holds one byte position of every sample.",
     ),
     (
         "record",
@@ -1228,7 +1222,7 @@ pub(crate) fn document(data: &[u8]) -> alloc::string::String {
     o.push_str("{\"schema\":\"zen-codestream-trace/0\",\"codec\":\"imi\",");
     let _ = write!(
         o,
-        "\"spec\":{{\"base\":\"SPEC.md\",\"V4\":\"SPEC_V4.md\",\"LOSSY\":\"docs/LOSSY.md\"}},"
+        "\"spec\":{{\"base\":\"SPEC.md\",\"V4\":\"SPEC_V1.md\",\"LOSSY\":\"docs/spec/transforms.md\"}},"
     );
     o.push_str("\"glossary\":{");
     for (i, (term, text)) in GLOSSARY.iter().enumerate() {

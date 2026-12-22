@@ -1,10 +1,10 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>IMI V4 validation</title><link rel="canonical" href="__PAGE_ORIGIN__/imi/validation">
+<title>IMI v1 validation</title><link rel="canonical" href="__PAGE_ORIGIN__/imi/validation">
   <script src="../imi/site-origin.js"></script>
   <link rel="stylesheet" href="./style.css"></head><body>
   <header class="topbar">
-    <a class="brand" href="./index.html"><span class="mark">i</span> IMI <span>FORMAT</span> <small>IMI v4 · archive v2</small></a>
+    <a class="brand" href="./index.html"><span class="mark">i</span> IMI <span>FORMAT</span> <small>IMI v1 · archive v2</small></a>
     <nav class="nav" aria-label="IMI site navigation">
       <a href="./index.html">IMI Home</a>
       <a href="./why.html">Why IMI?</a>
@@ -18,7 +18,7 @@
   </header>
 
 <main class="container"><section class="hero"><h1>Validate every image, including its pixels</h1>
-<p>Strict validation validates IMI V4 images. It succeeds only after fully decoding the primary image,
+<p>Strict validation validates IMI v1 images. It succeeds only after fully decoding the primary image,
 frames/pages, previews, gain maps and unique plane tiles. Every declared file,
 pixel and temporal-reference checksum must match. There is no structure-only mode.</p></section>
 <h2>Command line</h2><pre><code>imij-wasm validate image.imi new-scratch-file
@@ -47,5 +47,5 @@ checksums stay absent, and the report counts which checksums were verified.</p>
 <p>A region read or browser preview validates only what it uses, not the whole file.
 The strict validator is currently a Rust/std and file-based CLI operation.</p>
 <p><a href="./spec.html">Format specification</a> ·
-<a href="https://github.com/imazen/zqi/blob/main/docs/VALIDATION.md">Rust API and complete limits</a></p>
+<a href="https://github.com/imazen/imi/blob/main/docs/spec/scopes.md">Scoped validation &amp; limits</a></p>
 </main></body></html>

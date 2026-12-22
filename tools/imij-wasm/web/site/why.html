@@ -196,15 +196,15 @@
     <div class="prov-box">
       <strong>Exact Official Codec Versions &amp; Reproducibility</strong>
       <ul>
-        <li><strong>IMI V4:</strong> <code>imazen/imi</code> (<code>imij</code>, <code>#![forbid(unsafe_code)]</code>, <code>misa77 0.1.3</code>, <code>zenzstd 0.2.4</code>, <code>archmage 0.9.33</code>), <code>DecodeSession::decode_into_threads</code> (1t &amp; 16t).</li>
+        <li><strong>IMI v1:</strong> <code>imazen/imi</code> (<code>imij</code>, <code>#![forbid(unsafe_code)]</code>, <code>misa77 0.1.3</code>, <code>zenzstd 0.2.5</code>, <code>archmage 0.9.33</code>), <code>DecodeSession::decode_into_threads</code> (1t &amp; 16t).</li>
         <li><strong>JPEG XL:</strong> official <code>libjxl 0.11.1</code> (<code>cjxl -d 0 -e 9</code>, <code>JxlDecoder</code> + <code>JxlResizableParallelRunner</code> 1t &amp; 16t).</li>
         <li><strong>WebP Lossless:</strong> official Google <code>libwebp 1.5.0</code> (<code>cwebp -lossless -m 6 -q 100</code>, <code>WebPDecodeRGB(A)Into</code> 1t).</li>
         <li><strong>AVIF Lossless:</strong> official <code>libavif v1.3.0</code> (<code>1aadfad9</code>) + <code>libaom v3.13.1</code> (<code>d772e334</code>, <code>avifenc --lossless -s 6 --autotiling</code>) + <code>dav1d 1.5.3</code> (<code>b546257f</code>, AVX-512/AVX2, 1t &amp; 16t).</li>
         <li><strong>PNG:</strong> official <code>oxipng 10.2.0</code> (<code>-o 4 --strip safe</code>) decoded by official <code>libpng 1.6.57</code> (<code>zlib 1.3.1</code>, 1t).</li>
         <li><strong>Host:</strong> AMD Ryzen 9 9950X3D (16c/32t Zen 5), Ubuntu 26.04 (Linux 7.0.0), <code>rustc 1.100.1</code>, <code>gcc 15.2.0</code>.</li>
       </ul>
-      Full per-file tables, SHA-256 hashes, and step-by-step build &amp; run instructions:
-      <a href="https://github.com/imazen/imi/blob/main/benchmarks/lossless_comparison_2026-12-14.md">benchmarks/lossless_comparison_2026-12-14.md</a>.
+      Benchmark suite documentation and methodology:
+      <a href="https://github.com/imazen/imi/blob/main/benchmarks/README.md">benchmarks/README.md</a>.
     </div>
 
     <h2>3. Scientific &amp; Wide-Sample Workflows (32 Public Arrays, 7 Classes)</h2>
@@ -288,19 +288,19 @@
         </thead>
         <tbody>
           <tr>
-            <td><strong>V4 Fast-LZ (<code>misa77</code> &amp; vendored safe <code>MinLZ</code>)</strong></td>
+            <td><strong>Fast-LZ (<code>misa77</code> &amp; vendored safe <code>MinLZ</code>)</strong></td>
             <td><strong style="color:#4ade80">★ Core Strength</strong></td>
             <td>Outer SIMD pixel filters + pure-safe LZ blocks hit <strong>1.0–3.7 GP/s on 1 core</strong> and <strong>8.1–18.2 GP/s on 16 cores</strong> (90–120× faster than JXL/AVIF) while beating PNG and AVIF-lossless on size.</td>
           </tr>
           <tr>
-            <td><strong>V4 Hybrid Lossless (16-lane rANS + Zstd Filter Groups)</strong></td>
+            <td><strong>Hybrid Lossless (16-lane rANS + Zstd Filter Groups)</strong></td>
             <td><strong style="color:#4ade80">★ Core Strength</strong></td>
             <td>Beats official WebP, PNG, and AVIF-lossless on 4K/8K photos (7.38 bpp at 4.8 GP/s 16t), and beats official JPEG XL by 1.7× on scientific line plots (0.179 vs 0.310 bpp).</td>
           </tr>
           <tr>
             <td><strong>Gigapixel Pyramids &amp; 2-RTT HTTP Range Reads</strong></td>
             <td><strong style="color:#4ade80">★ Core Strength</strong></td>
-            <td>Self-identifying V4 groups + front/tail directories + Morton-ordered <code>.imijset</code> B-trees fetch arbitrary regions in 2 HTTP requests with XXH3-128 integrity.</td>
+            <td>Self-identifying groups + front/tail directories + Morton-ordered <code>.imijset</code> B-trees fetch arbitrary regions in 2 HTTP requests with XXH3-128 integrity.</td>
           </tr>
           <tr>
             <td><strong>Lossless Photo Density vs. JPEG XL Modular</strong></td>

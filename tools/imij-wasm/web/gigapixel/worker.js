@@ -198,7 +198,7 @@ async function primeNative(record,rep,background,owner,signal){
   if(!hedged&&!openingTimings.startupMode)await openRanges();
 }
 async function openSource(rep,background,signal,owner){
-  if(nativeOnly&&(rep.kind!=='native'||rep.wireVersion!==4))throw Error('Explorer requires V4 native IMI images');
+  if(nativeOnly&&(rep.kind!=='native'||rep.wireVersion!==1))throw Error('Explorer requires frozen v1 native IMI images');
   const key=sourceKey(rep);
   const found=sources.get(key);if(found){found.used=++clock;found.source.capacity=sourceCapacity();found.source.trim();return found;}
   const token=++sourceSeq;

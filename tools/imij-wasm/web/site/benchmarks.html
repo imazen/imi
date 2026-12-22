@@ -245,7 +245,7 @@
         <tbody id="browser-body"></tbody>
       </table>
     </div>
-    <p class="source">Measured 2026-12-14 on AMD Ryzen 9 9950X3D via headless Playwright (Chromium 153.0.8010.12, Firefox 155.0, WebKit 26.6), slowest of 3 timed trials after 1 untimed warmup, using this exact live benchmark page. Full table in <a href="https://github.com/imazen/imi/blob/main/benchmarks/lossless_comparison_2026-12-14.md">benchmarks/lossless_comparison_2026-12-14.md</a>.</p>
+    <p class="source">Measured 2026-12-14 on AMD Ryzen 9 9950X3D via headless Playwright (Chromium 153.0.8010.12, Firefox 155.0, WebKit 26.6), slowest of 3 timed trials after 1 untimed warmup, using this exact live benchmark page. Methodology in <a href="https://github.com/imazen/imi/blob/main/benchmarks/README.md">benchmarks/README.md</a>.</p>
 
     <h3>Browser IMI throughput, separate 4K images per worker (Chromium 153, 2026-10-16)</h3>
     <div class="table-wrap">
@@ -263,7 +263,7 @@
         <tbody id="native-body"></tbody>
       </table>
     </div>
-    <p class="source">Measured 2026-12-14 in-memory with strict byte-for-byte <code>memcmp</code> verification against official upstream codecs (<code>libjxl 0.11.1</code>, <code>libwebp 1.5.0</code>, <code>libavif 1.3.0</code> + <code>libaom 3.13.1</code> + <code>dav1d 1.5.3</code>, <code>oxipng 10.2.0</code> / <code>libpng 1.6.57</code>). Full versions, commits &amp; reproduction steps: <a href="https://github.com/imazen/imi/blob/main/benchmarks/lossless_comparison_2026-12-14.md">benchmarks/lossless_comparison_2026-12-14.md</a>.</p>
+    <p class="source">Measured 2026-12-14 in-memory with strict byte-for-byte <code>memcmp</code> verification against official upstream codecs (<code>libjxl 0.11.1</code>, <code>libwebp 1.5.0</code>, <code>libavif 1.3.0</code> + <code>libaom 3.13.1</code> + <code>dav1d 1.5.3</code>, <code>oxipng 10.2.0</code> / <code>libpng 1.6.57</code>). Suite &amp; reproduction guide: <a href="https://github.com/imazen/imi/blob/main/benchmarks/README.md">benchmarks/README.md</a>.</p>
   </main>
 
   <script type="module">
@@ -286,72 +286,80 @@
     // SSIMULACRA2 of the lossy NASA files, from the fixture catalog (keyed by SHA-256).
     const SSIM2 = {
       ace389ce78ecaebca3b1b434a6aeb1763936605ff755036b92bc5ac5c849e5de: 71.111935455174,
-      '0dee68b6412e8636d5f52bcea3a0d7caa69976ced4f389e04e5424cdfd383e0e': 71.120763614363,
+      'e570340a1bbe6e90e0dcccae22013b82d930387c55e08c162dfd158a7a9244ed': 71.22695522666214,
       '975459acbdfb58487ccbd2bf2a18bb5fc135392ed9491c9585e92103bfdd44a2': 71.164640589,
       '7b590ca8ba5ebe82051045a8cbb26cafc22d9b6ac4eb87815f86880a804a2402': 71.148427459304,
       '924281b66862c4ae61a196215c2dc411be415c9201e04b13fc105122ceae2fca': 70.980311980532,
       '23debccf3521f08ffbebcb9a2d5e7ecf05da2d4c9a7c58172a7571e9498ae6f4': 73.079766896048,
-      'db40f2bcf1ab713f8efabcd2520b736aa9910101c55462fe0c4b6dfcb2cf24e6': 72.676053442925,
+      '7fbec2eccfe36e3897534f690e4eb1d2b9ea7f035c38236b6fc990fd17090ed5': 72.78433020634093,
       '326606d9ae1027d69983c1a6f326d4ba315c9b0fa12d9e747faec7c52b144f81': 72.689045603529,
       '3789bb3a380d17961f9bab6db285f838221aa89d47f284c3a66e7333e35dc83e': 73.187027983664,
       cc47d97e333d76acd3555b5b13ccfb83e7c35815d361b088d814f85ae3d31485: 72.984529056643,
     };
     const SETTINGS = {
       "ace389ce78ecaebca3b1b434a6aeb1763936605ff755036b92bc5ac5c849e5de": "libaom cpu-used 0 · CRF 17 · 4:2:0",
-      "0dee68b6412e8636d5f52bcea3a0d7caa69976ced4f389e04e5424cdfd383e0e": "IMI V4 Fast · effort 10 · JPEG-quality 80.5",
       "975459acbdfb58487ccbd2bf2a18bb5fc135392ed9491c9585e92103bfdd44a2": "Progressive JPEG · q80 · 4:2:0 (SSIM2 baseline)",
       "7b590ca8ba5ebe82051045a8cbb26cafc22d9b6ac4eb87815f86880a804a2402": "Official libjxl 0.11.1 · effort 9 · distance 2.03125",
       "924281b66862c4ae61a196215c2dc411be415c9201e04b13fc105122ceae2fca": "Official libwebp 1.5.0 · q85.625 · method 6",
       "23debccf3521f08ffbebcb9a2d5e7ecf05da2d4c9a7c58172a7571e9498ae6f4": "libaom cpu-used 0 · CRF 16 · 4:2:0",
-      "db40f2bcf1ab713f8efabcd2520b736aa9910101c55462fe0c4b6dfcb2cf24e6": "IMI V4 Fast · effort 10 · JPEG-quality 80.5",
       "326606d9ae1027d69983c1a6f326d4ba315c9b0fa12d9e747faec7c52b144f81": "Progressive JPEG · q80 · 4:2:0 (SSIM2 baseline)",
       "3789bb3a380d17961f9bab6db285f838221aa89d47f284c3a66e7333e35dc83e": "Official libjxl 0.11.1 · effort 9 · distance 2.20312",
       "cc47d97e333d76acd3555b5b13ccfb83e7c35815d361b088d814f85ae3d31485": "Official libwebp 1.5.0 · q88.75 · method 6",
-      "755624ce67c4706e35bce46bc09b4f828893f694ecf91774f1b639c20e076ec1": "IMI V4 Compact (e10) · rANS ClusteredRes + Zstd groups",
-      "5a6878e0f601c49c9e0c8d732ebda0858643072353076dd1cedacb69732d5956": "IMI V4 Balanced (e7.5) · default lossless",
-      "fd9394a24d07b5f4f75613bcdfbfc786104542635cb44c6c3d33f55c6fdbeafb": "IMI V4 DecodeSpeed::Fast · misa77 0.1.3 Compact + outer SIMD filter",
-      "63807d1f7e7a6c5c9d376b28704f1cac4b54db04c159c8083f722819eac844d7": "IMI V4 FastLzPreset::Compact · vendored pure-safe MinLZ v1.1 SIMD",
-      "1d9abdcf1da94952343c9fd39a682314defb3d229326893911e3c79a57b87368": "IMI V4 DecodeSpeed::Fastest · zero-alloc misa77 LZ77",
       "d7427e1b6357e01eb19b2740d4e6f7886326bdcb98f225bfe5bfacf4bb61a8cf": "Official libjxl 0.11.1 · cjxl -d 0 -e 9",
       "7766497a11b34110a2427100bab07ff502164dbb9098f69ddb7a2b3acf50355e": "Official Google libwebp 1.5.0 · cwebp -lossless -m 6 -q 100",
       "177bb4ce0adc8261e35969fc8cf706b273a16dcd471ced6e2bb6f9186e8cb026": "Official libavif 1.3.0 + libaom 3.13.1 · avifenc --lossless -s 6 --autotiling",
       "a2d606ca908d779ac73390fc085fa9cfe77e2461f3f73e2f34c52db8bafe6467": "Official oxipng 10.2.0 (-o 4 --strip safe) · libpng 1.6.57",
-      "1e38e809de30b6ed704e1705e00486675297828b3fc90d7e006afea0b721b28d": "IMI V4 Compact (e10) · rANS ClusteredRes + Zstd groups",
-      "ca9042a8386d8821fd7193a26ba8acf492cc39a67f195a7b8b2371f14b395a63": "IMI V4 Balanced (e7.5) · default lossless",
-      "b7da4dd8cf67321f69cccdc4704f3bb38c60ec188f0bcc12d2577cd53d20073e": "IMI V4 DecodeSpeed::Fast · misa77 0.1.3 Compact + outer SIMD filter",
-      "99429171d48f99024242f4453677b0c6103adcf03a69ea9149ad3fa552c78586": "IMI V4 FastLzPreset::Compact · vendored pure-safe MinLZ v1.1 SIMD",
-      "82e495053bae580c4bc0cec3c4e9f8efb0207cc9ee0c0e2296827dca0cc17d6c": "IMI V4 DecodeSpeed::Fastest · zero-alloc misa77 LZ77",
       "4e1291f052f6810f353abff4c9629a76121f12af6db16d8e1d434a4aad35e584": "Official libjxl 0.11.1 · cjxl -d 0 -e 9",
       "7f851a31bc6c3212aa5be814fe2f98b1e033670ca9a0233f72fa4cca21f55115": "Official Google libwebp 1.5.0 · cwebp -lossless -m 6 -q 100",
       "14eaff4d5f3140164dba61e9724b2413fbe091f7ed3e30feb3373af8f93c4361": "Official libavif 1.3.0 + libaom 3.13.1 · avifenc --lossless -s 6 --autotiling",
       "f5e73cf33efe5c03c18c0eebc2e6bcdf854b277eb0e0f9ed549facaf257403d7": "Official oxipng 10.2.0 (-o 4 --strip safe) · libpng 1.6.57",
-      "809028f4998ef02e8e634f79ee91ffb074e73b064ff59249877b7723d80482a5": "IMI V4 Compact (e10) · rANS ClusteredRes + Zstd groups",
-      "4e47b79f0467cee0595d31c2e1541e9a2e634e09daf80e4075a8292671b22055": "IMI V4 Balanced (e7.5) · default lossless",
-      "f812c7fa025ddae2e789eaf82f12d3e3dbac4b13fa9fd96e7add980a59d28c53": "IMI V4 DecodeSpeed::Fast · misa77 0.1.3 Compact + outer SIMD filter",
-      "f77d312d7e5d5d0d5384af9d1ba9802875eaab87d3d9c6e479b7d2c4f8d0d142": "IMI V4 FastLzPreset::Compact · vendored pure-safe MinLZ v1.1 SIMD",
-      "0b2186e512d7301330acbed6d4c1878c23e41d5283b4d0168851efd770a9333b": "IMI V4 DecodeSpeed::Fastest · zero-alloc misa77 LZ77",
       "4a9b4800b5a2210f22e603c221bd79c66ced695005a9cf2e11d76834c5a28c2d": "Official libjxl 0.11.1 · cjxl -d 0 -e 9",
       "894656082b6229a910362cbf4021efb5c0e4338edc80e024fe561fd820c59f42": "Official Google libwebp 1.5.0 · cwebp -lossless -m 6 -q 100",
       "686e256e592e0ae1d78888cab283c4a9f39445a3bf33e5e1871eb50033f950b3": "Official libavif 1.3.0 + libaom 3.13.1 · avifenc --lossless -s 6 --autotiling",
       "b4682f854eae3d48de1ee53ab4d2d8887f2c19297440ca42d289ec1567ee8ec7": "Official oxipng 10.2.0 (-o 4 --strip safe) · libpng 1.6.57",
-      "5cd2ece02cea8a56217bb0fc498f7d408d25e4382c8c7fb7a0f766858e8c8dcc": "IMI V4 Compact (e10) · rANS ClusteredRes + Zstd groups",
-      "6fb3a063a9ded6802497b8a93d85563482dcec3a30e8e88da868b9309d39e861": "IMI V4 Balanced (e7.5) · default lossless",
-      "0e347ffcb3100f3609a7cc85d664a73402a850426cbac18eb6d7998a3b2d5219": "IMI V4 DecodeSpeed::Fast · misa77 0.1.3 Compact + outer SIMD filter",
-      "ea15efa880399fe7ad4c05d520f633871f19cd9d24f7b3d567114b99d9abfc87": "IMI V4 FastLzPreset::Compact · vendored pure-safe MinLZ v1.1 SIMD",
-      "949e7cd4b565b5a713c9cf35798be9c8ae2038366eb8880992cda41a96f4af61": "IMI V4 DecodeSpeed::Fastest · zero-alloc misa77 LZ77",
       "6960dd7f04185213d14ec5aac349f7b94405b35878972adde10becba74405ba7": "Official libjxl 0.11.1 · cjxl -d 0 -e 9",
       "8c7158b9bbe110876d6dfea7bff782832bbebb473e6a821c55a90c935ba21206": "Official Google libwebp 1.5.0 · cwebp -lossless -m 6 -q 100",
       "640527765c0533a05c69cd162f3c62bc97b9e3eb1fa73a47e03bd463d4810385": "Official libavif 1.3.0 + libaom 3.13.1 · avifenc --lossless -s 6 --autotiling",
       "47645fcefcfbe088fbf4e0dc6ad50a59d1f227168363c0adf0dba0ae008c23d9": "Official oxipng 10.2.0 (-o 4 --strip safe) · libpng 1.6.57",
-      "a06ad86567f7f32260de45e623274ca258ef1b1ace2ef9731c471d06e152a26d": "IMI V4 Compact (e10) · rANS ClusteredRes + Zstd groups",
-      "d7d4376c34ae5d007d29051995844f26681d148bed624c67ec332a4662ee2829": "IMI V4 Balanced (e7.5) · default lossless",
-      "44f4165055c4bea5aaf7632ead91ebaeb4fd15119ab95a3133d40149124a733d": "IMI V4 DecodeSpeed::Fast · misa77 0.1.3 Compact + outer SIMD filter",
-      "27b9bc2d9736d0c0f17d848f82a1226d5d953e461db85b7d871665945112f23a": "IMI V4 FastLzPreset::Compact · vendored pure-safe MinLZ v1.1 SIMD",
-      "05332b703d39b52752ce72528d0f8aa420e34513cd3e5361652a0aeae3465634": "IMI V4 DecodeSpeed::Fastest · zero-alloc misa77 LZ77",
       "12f539a69291dcbbd5fa660bf17556d6e50471510205bd82ce0b11ed1833bc75": "Official libjxl 0.11.1 · cjxl -d 0 -e 9",
       "19fc9fbc6a2edd66e6c75d0fbbc9eba2afad12b5e26542c28d44de6909820c61": "Official Google libwebp 1.5.0 · cwebp -lossless -m 6 -q 100",
       "5c2d7f9c2443fa30d46b8dbe8b01dea3d27de4fe50d97619dd6a0299a6118c16": "Official libavif 1.3.0 + libaom 3.13.1 · avifenc --lossless -s 6 --autotiling",
-      "a9fe37b281e6056efd717e5f6b62dbe5073c2b275e3e6aa1d722e9037a881ae7": "Official oxipng 10.2.0 (-o 4 --strip safe) · libpng 1.6.57"
+      "a9fe37b281e6056efd717e5f6b62dbe5073c2b275e3e6aa1d722e9037a881ae7": "Official oxipng 10.2.0 (-o 4 --strip safe) · libpng 1.6.57",
+      "d1aa85b73be1bfa6c1f57dee6fc743a175b789e2d174959c49abe78dae9f722f": "IMI v1 Compact (e10) · rANS ClusteredRes + Zstd groups",
+      "0534b7753bec89eb45740e48558681a989397fbdc8355fc5370f095b870f67cd": "IMI v1 Balanced (e7.5) · default lossless",
+      "65d62672cbc565295151e0f423207cadacbea41f55b17919e009e4c03de067e1": "IMI v1 DecodeSpeed::Fast · misa77 0.1.3 Compact + outer SIMD filter",
+      "ea2cdbbbd40bfcb404fb86aa06ec8a42d8956fdbe8800e2d8cad3da91d62758d": "IMI v1 FastLzPreset::Compact · vendored pure-safe MinLZ v1.1 SIMD",
+      "af3098745dd8ff1e97fb0ca91ce124404489212c1f40543c1cf8a3533bd51b25": "IMI v1 DecodeSpeed::Fastest · zero-alloc misa77 LZ77",
+      "e570340a1bbe6e90e0dcccae22013b82d930387c55e08c162dfd158a7a9244ed": "IMI v1 Fastest · QYbr · effort 10 · q65.5",
+      "850a5cbb1150b8db7e2d1fb188020f494ed406f8e4d5906f5a2cd25e54373d2d": "IMI v1 Fastest (QYbr + SplitHuf) · effort 10 · q85",
+      "26fcdecc1741966fe47438ce0f61f105420ed4c5156720fc3d7b891b9437d051": "IMI v1 XYB RunLevel · effort 10 · q85",
+      "d8f9a32e4694376ab6fe542169e31513cd91754a4fb3841ccaf412b285811ac4": "IMI v1 Compact (e10) · rANS ClusteredRes + Zstd groups",
+      "5d76fe2de44baeff3b963859e56a953471f6d4ecf8cde44d8e9e1d4ce68f797b": "IMI v1 Balanced (e7.5) · default lossless",
+      "c215f91dc90f904e009b2c8ad2dee98f5ef4935c93a966f326cf1473f36aa23d": "IMI v1 DecodeSpeed::Fast · misa77 0.1.3 Compact + outer SIMD filter",
+      "5bf58beef095fb8967f289841c7e52015acd21df7dba6c77e920e9cad3937448": "IMI v1 FastLzPreset::Compact · vendored pure-safe MinLZ v1.1 SIMD",
+      "88d87c48a0b547ab79762c56d2d23169beb2f341e01e97914a97314fa3c1d01c": "IMI v1 DecodeSpeed::Fastest · zero-alloc misa77 LZ77",
+      "5e0a5037a368d4b8f13c11dd77e756e8243f2118838d686be344b7e1736c2220": "IMI v1 XYB RunLevel · effort 10 · q85",
+      "6b52671ba74c383336f4ba7a546746812fe91eb01e63586d146406f296e57efb": "IMI v1 QYbr SplitHuf · effort 10 · q85",
+      "7d989d09eae305f7b10448fdacbad81f52e01a191d826a2d984835aa8e298d27": "IMI v1 Compact (e10) · rANS ClusteredRes + Zstd groups",
+      "031d60feb06396006d6448ad33c84924ea355d2dc8c1ae9d900ba2cde262f734": "IMI v1 Balanced (e7.5) · default lossless",
+      "65f0166152cf2f257219cda9d3554390d0d3dfff5654bfeb9927eef93a9e2d40": "IMI v1 DecodeSpeed::Fast · misa77 0.1.3 Compact + outer SIMD filter",
+      "920fbf3875a93bfc6cf897db2dca231e255e6596de6eec17ca4215a1955619a7": "IMI v1 FastLzPreset::Compact · vendored pure-safe MinLZ v1.1 SIMD",
+      "508a868200f1e2719191bd24a98dd9ca74299c399c5c20fb78624f3adf39da69": "IMI v1 DecodeSpeed::Fastest · zero-alloc misa77 LZ77",
+      "5cedf2a3876782bd08eb57026cf8b94551f6ba2b5ba51d6c7e997a492fb1fe72": "IMI v1 XYB RunLevel · effort 10 · q85",
+      "2184b087507a83a13e6cb16949de159a2dd9046a6cfc88f2076435bd8ece9814": "IMI v1 QYbr SplitHuf · effort 10 · q85",
+      "ea0a63631a8f5458afebd5e0fa27cfaf990808a0142dcc5e2d2a4f533b431165": "IMI v1 Compact (e10) · rANS ClusteredRes + Zstd groups",
+      "6ff60ef0f9def8e2da58053760611581796c0f3e3ea662e6ffe44d2e7bfe30b9": "IMI v1 Balanced (e7.5) · default lossless",
+      "c86a07970af402193c2ed5013426a270665070f74ac24a12764a38201b7e3583": "IMI v1 DecodeSpeed::Fast · misa77 0.1.3 Compact + outer SIMD filter",
+      "df606bd779742cb306dc4a9bc13fa9098b921bedc90fdbd3ab97ffe73d3b5386": "IMI v1 FastLzPreset::Compact · vendored pure-safe MinLZ v1.1 SIMD",
+      "80e6989f230426a6fd8b6df5a62b5fd5aac17ff6b4c3b68e792017e725c2eea1": "IMI v1 DecodeSpeed::Fastest · zero-alloc misa77 LZ77",
+      "1b352f6290193700e5d8f2a0c1776a25292346e4d43bdb9352622d3ed1a7332e": "IMI v1 XYB RunLevel · effort 10 · q85",
+      "a402e3dc59bcb4412d26f057acf81dc5b4808b7ba590dc1f2dab9c299010f4b1": "IMI v1 QYbr SplitHuf · effort 10 · q85",
+      "9db32ced36907e94e458ed44b7a577eda226ff7c6f2139413b1e9917d416386a": "IMI v1 Compact (e10) · rANS ClusteredRes + Zstd groups",
+      "57d0ef3d54dc8d9ba33d02caf3f7e443fb3eccc6f57521f5cf21f4f08dbc0336": "IMI v1 Balanced (e7.5) · default lossless",
+      "9dab454c37945733d3b7d96ba6f76b8d22a9d88ff3b4479c491d0027cca5708c": "IMI v1 DecodeSpeed::Fast · misa77 0.1.3 Compact + outer SIMD filter",
+      "3ca7a9aacb318edbf6a04ba064c11ef23470bf130ed2282210121b85ecb7aa6d": "IMI v1 FastLzPreset::Compact · vendored pure-safe MinLZ v1.1 SIMD",
+      "ba77d7cbbdef0cff2eec19d62b8779f3254eb97ff4494386e32e826056237922": "IMI v1 DecodeSpeed::Fastest · zero-alloc misa77 LZ77",
+      "7fbec2eccfe36e3897534f690e4eb1d2b9ea7f035c38236b6fc990fd17090ed5": "IMI v1 Fastest · QYbr · effort 10 · q64.0"
 };
 
     const SCENES = [
@@ -364,67 +372,67 @@
                   {
                         "id": "earth-4k-imi-compact",
                         "codec": "imi-lossless",
-                        "label": "IMI Lossless · Compact (e10)",
+                        "label": "IMI Lossless \u00b7 Compact (e10)",
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 7843840,
-                        "sha256": "755624ce67c4706e35bce46bc09b4f828893f694ecf91774f1b639c20e076ec1",
+                        "bytes": 7844098,
+                        "sha256": "d1aa85b73be1bfa6c1f57dee6fc743a175b789e2d174959c49abe78dae9f722f",
                         "decodedRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
                         "lossless": true,
-                        "url": "/benchmarks/755624ce67c4706e35bce46bc09b4f828893f694ecf91774f1b639c20e076ec1/earth-4k-imi-compact-e10.imi"
+                        "url": "/benchmarks/d1aa85b73be1bfa6c1f57dee6fc743a175b789e2d174959c49abe78dae9f722f/earth-4k-imi-compact-e10.imi"
                   },
                   {
                         "id": "earth-4k-imi-balanced",
                         "codec": "imi-lossless",
-                        "label": "IMI Lossless · Balanced (e7.5)",
+                        "label": "IMI Lossless \u00b7 Balanced (e7.5)",
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 7947491,
-                        "sha256": "5a6878e0f601c49c9e0c8d732ebda0858643072353076dd1cedacb69732d5956",
+                        "bytes": 7947766,
+                        "sha256": "0534b7753bec89eb45740e48558681a989397fbdc8355fc5370f095b870f67cd",
                         "decodedRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
                         "lossless": true,
-                        "url": "/benchmarks/5a6878e0f601c49c9e0c8d732ebda0858643072353076dd1cedacb69732d5956/earth-4k-imi-balanced-e7.5.imi"
+                        "url": "/benchmarks/0534b7753bec89eb45740e48558681a989397fbdc8355fc5370f095b870f67cd/earth-4k-imi-balanced-e7.5.imi"
                   },
                   {
                         "id": "earth-4k-imi-fast-misa",
                         "codec": "imi-lossless",
-                        "label": "IMI Fast-LZ · Fast (misa77)",
+                        "label": "IMI Fast-LZ \u00b7 Fast (misa77)",
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 9140800,
-                        "sha256": "fd9394a24d07b5f4f75613bcdfbfc786104542635cb44c6c3d33f55c6fdbeafb",
+                        "bytes": 9140944,
+                        "sha256": "65d62672cbc565295151e0f423207cadacbea41f55b17919e009e4c03de067e1",
                         "decodedRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
                         "lossless": true,
-                        "url": "/benchmarks/fd9394a24d07b5f4f75613bcdfbfc786104542635cb44c6c3d33f55c6fdbeafb/earth-4k-imi-fast-misa.imi"
+                        "url": "/benchmarks/65d62672cbc565295151e0f423207cadacbea41f55b17919e009e4c03de067e1/earth-4k-imi-fast-misa.imi"
                   },
                   {
                         "id": "earth-4k-imi-fast-minlz",
                         "codec": "imi-lossless",
-                        "label": "IMI Fast-LZ · MinLZ v1.1",
+                        "label": "IMI Fast-LZ \u00b7 MinLZ v1.1",
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 9940550,
-                        "sha256": "63807d1f7e7a6c5c9d376b28704f1cac4b54db04c159c8083f722819eac844d7",
+                        "bytes": 9940710,
+                        "sha256": "ea2cdbbbd40bfcb404fb86aa06ec8a42d8956fdbe8800e2d8cad3da91d62758d",
                         "decodedRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
                         "lossless": true,
-                        "url": "/benchmarks/63807d1f7e7a6c5c9d376b28704f1cac4b54db04c159c8083f722819eac844d7/earth-4k-imi-fast-minlz.imi"
+                        "url": "/benchmarks/ea2cdbbbd40bfcb404fb86aa06ec8a42d8956fdbe8800e2d8cad3da91d62758d/earth-4k-imi-fast-minlz.imi"
                   },
                   {
                         "id": "earth-4k-imi-fastest",
                         "codec": "imi-lossless",
-                        "label": "IMI Fast-LZ · Fastest (misa77)",
+                        "label": "IMI Fast-LZ \u00b7 Fastest (misa77)",
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 12073141,
-                        "sha256": "1d9abdcf1da94952343c9fd39a682314defb3d229326893911e3c79a57b87368",
+                        "bytes": 12073333,
+                        "sha256": "af3098745dd8ff1e97fb0ca91ce124404489212c1f40543c1cf8a3533bd51b25",
                         "decodedRgbSha256": "51a149d0660faafa911fbdc5ea53e0e35eb9a784002973c7789c188e7e8e830d",
                         "lossless": true,
-                        "url": "/benchmarks/1d9abdcf1da94952343c9fd39a682314defb3d229326893911e3c79a57b87368/earth-4k-imi-fastest-misa.imi"
+                        "url": "/benchmarks/af3098745dd8ff1e97fb0ca91ce124404489212c1f40543c1cf8a3533bd51b25/earth-4k-imi-fastest-misa.imi"
                   },
                   {
                         "id": "earth-4k-jxl-lossless",
@@ -489,11 +497,11 @@
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 728934,
-                        "sha256": "3ca1db111f867a13616394bdb3eb5bdbd37fed3fb41b36d6a19aae31a3eb4c5b",
+                        "bytes": 728931,
+                        "sha256": "e570340a1bbe6e90e0dcccae22013b82d930387c55e08c162dfd158a7a9244ed",
                         "decodedRgbSha256": "837535e867e36977a2017e7ab98fc4b8bff33836b8a53d295a383342398cf496",
                         "lossless": false,
-                        "url": "/benchmarks/3ca1db111f867a13616394bdb3eb5bdbd37fed3fb41b36d6a19aae31a3eb4c5b/imi-lossy-qybr.imi"
+                        "url": "/benchmarks/e570340a1bbe6e90e0dcccae22013b82d930387c55e08c162dfd158a7a9244ed/imi-lossy-qybr-v1.imi"
                   },
                   {
                         "id": "earth-4k-splithuf",
@@ -502,11 +510,11 @@
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 1248269,
-                        "sha256": "d61c4d022db448548211dea7764348faa0602dd96ebf0deec7f8c45c425e7beb",
+                        "bytes": 1248266,
+                        "sha256": "850a5cbb1150b8db7e2d1fb188020f494ed406f8e4d5906f5a2cd25e54373d2d",
                         "decodedRgbSha256": "30cb340ea4a11ff63bc05b90d9752cccdc472b6f64e3345470b622b9d191a5a6",
                         "lossless": false,
-                        "url": "/benchmarks/d61c4d022db448548211dea7764348faa0602dd96ebf0deec7f8c45c425e7beb/earth-4k-splithuf-qybr.imi"
+                        "url": "/benchmarks/850a5cbb1150b8db7e2d1fb188020f494ed406f8e4d5906f5a2cd25e54373d2d/earth-4k-splithuf-qybr-v1.imi"
                   },
                   {
                         "id": "earth-4k-fastest",
@@ -515,11 +523,11 @@
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 1248269,
-                        "sha256": "d61c4d022db448548211dea7764348faa0602dd96ebf0deec7f8c45c425e7beb",
+                        "bytes": 1248266,
+                        "sha256": "850a5cbb1150b8db7e2d1fb188020f494ed406f8e4d5906f5a2cd25e54373d2d",
                         "decodedRgbSha256": "30cb340ea4a11ff63bc05b90d9752cccdc472b6f64e3345470b622b9d191a5a6",
                         "lossless": false,
-                        "url": "/benchmarks/d61c4d022db448548211dea7764348faa0602dd96ebf0deec7f8c45c425e7beb/earth-4k-fastest-qybr.imi"
+                        "url": "/benchmarks/850a5cbb1150b8db7e2d1fb188020f494ed406f8e4d5906f5a2cd25e54373d2d/earth-4k-fastest-qybr-v1.imi"
                   },
                   {
                         "id": "earth-4k-runlevel",
@@ -528,11 +536,11 @@
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 1952562,
-                        "sha256": "169178e2393d508e4c188d0f66acc7a574b3f0ecf8eedbab06073635e23c5bd0",
-                        "decodedRgbSha256": "779c95f17f9aedc4b8ea1bc4c37caec8d30fb742a3552943be59aee1127fbd57",
+                        "bytes": 1915182,
+                        "sha256": "26fcdecc1741966fe47438ce0f61f105420ed4c5156720fc3d7b891b9437d051",
+                        "decodedRgbSha256": "dc1f5e863faba0439c9ca380873488a1caeec95745691a0ba67607c1790f7f23",
                         "lossless": false,
-                        "url": "/benchmarks/169178e2393d508e4c188d0f66acc7a574b3f0ecf8eedbab06073635e23c5bd0/earth-4k-runlevel-v4.imi"
+                        "url": "/benchmarks/26fcdecc1741966fe47438ce0f61f105420ed4c5156720fc3d7b891b9437d051/earth-4k-runlevel-v1.imi"
                   },
                   {
                         "id": "4k-jxl-lossy",
@@ -597,67 +605,67 @@
                   {
                         "id": "st-helens-4k-imi-compact",
                         "codec": "imi-lossless",
-                        "label": "IMI Lossless · Compact (e10)",
+                        "label": "IMI Lossless \u00b7 Compact (e10)",
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 8770174,
-                        "sha256": "1e38e809de30b6ed704e1705e00486675297828b3fc90d7e006afea0b721b28d",
+                        "bytes": 8770336,
+                        "sha256": "d8f9a32e4694376ab6fe542169e31513cd91754a4fb3841ccaf412b285811ac4",
                         "decodedRgbSha256": "a6bebc875fd11c1643ba8373dc15537d00deca2fb0c40e54f4287063629ddd2e",
                         "lossless": true,
-                        "url": "/benchmarks/1e38e809de30b6ed704e1705e00486675297828b3fc90d7e006afea0b721b28d/st-helens-4k-imi-compact-e10.imi"
+                        "url": "/benchmarks/d8f9a32e4694376ab6fe542169e31513cd91754a4fb3841ccaf412b285811ac4/st-helens-4k-imi-compact-e10.imi"
                   },
                   {
                         "id": "st-helens-4k-imi-balanced",
                         "codec": "imi-lossless",
-                        "label": "IMI Lossless · Balanced (e7.5)",
+                        "label": "IMI Lossless \u00b7 Balanced (e7.5)",
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 8852763,
-                        "sha256": "ca9042a8386d8821fd7193a26ba8acf492cc39a67f195a7b8b2371f14b395a63",
+                        "bytes": 9067944,
+                        "sha256": "5d76fe2de44baeff3b963859e56a953471f6d4ecf8cde44d8e9e1d4ce68f797b",
                         "decodedRgbSha256": "a6bebc875fd11c1643ba8373dc15537d00deca2fb0c40e54f4287063629ddd2e",
                         "lossless": true,
-                        "url": "/benchmarks/ca9042a8386d8821fd7193a26ba8acf492cc39a67f195a7b8b2371f14b395a63/st-helens-4k-imi-balanced-e7.5.imi"
+                        "url": "/benchmarks/5d76fe2de44baeff3b963859e56a953471f6d4ecf8cde44d8e9e1d4ce68f797b/st-helens-4k-imi-balanced-e7.5.imi"
                   },
                   {
                         "id": "st-helens-4k-imi-fast-misa",
                         "codec": "imi-lossless",
-                        "label": "IMI Fast-LZ · Fast (misa77)",
+                        "label": "IMI Fast-LZ \u00b7 Fast (misa77)",
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 10041367,
-                        "sha256": "b7da4dd8cf67321f69cccdc4704f3bb38c60ec188f0bcc12d2577cd53d20073e",
+                        "bytes": 10041527,
+                        "sha256": "c215f91dc90f904e009b2c8ad2dee98f5ef4935c93a966f326cf1473f36aa23d",
                         "decodedRgbSha256": "a6bebc875fd11c1643ba8373dc15537d00deca2fb0c40e54f4287063629ddd2e",
                         "lossless": true,
-                        "url": "/benchmarks/b7da4dd8cf67321f69cccdc4704f3bb38c60ec188f0bcc12d2577cd53d20073e/st-helens-4k-imi-fast-misa.imi"
+                        "url": "/benchmarks/c215f91dc90f904e009b2c8ad2dee98f5ef4935c93a966f326cf1473f36aa23d/st-helens-4k-imi-fast-misa.imi"
                   },
                   {
                         "id": "st-helens-4k-imi-fast-minlz",
                         "codec": "imi-lossless",
-                        "label": "IMI Fast-LZ · MinLZ v1.1",
+                        "label": "IMI Fast-LZ \u00b7 MinLZ v1.1",
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 11088093,
-                        "sha256": "99429171d48f99024242f4453677b0c6103adcf03a69ea9149ad3fa552c78586",
+                        "bytes": 11088269,
+                        "sha256": "5bf58beef095fb8967f289841c7e52015acd21df7dba6c77e920e9cad3937448",
                         "decodedRgbSha256": "a6bebc875fd11c1643ba8373dc15537d00deca2fb0c40e54f4287063629ddd2e",
                         "lossless": true,
-                        "url": "/benchmarks/99429171d48f99024242f4453677b0c6103adcf03a69ea9149ad3fa552c78586/st-helens-4k-imi-fast-minlz.imi"
+                        "url": "/benchmarks/5bf58beef095fb8967f289841c7e52015acd21df7dba6c77e920e9cad3937448/st-helens-4k-imi-fast-minlz.imi"
                   },
                   {
                         "id": "st-helens-4k-imi-fastest",
                         "codec": "imi-lossless",
-                        "label": "IMI Fast-LZ · Fastest (misa77)",
+                        "label": "IMI Fast-LZ \u00b7 Fastest (misa77)",
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 13070543,
-                        "sha256": "82e495053bae580c4bc0cec3c4e9f8efb0207cc9ee0c0e2296827dca0cc17d6c",
+                        "bytes": 13070751,
+                        "sha256": "88d87c48a0b547ab79762c56d2d23169beb2f341e01e97914a97314fa3c1d01c",
                         "decodedRgbSha256": "a6bebc875fd11c1643ba8373dc15537d00deca2fb0c40e54f4287063629ddd2e",
                         "lossless": true,
-                        "url": "/benchmarks/82e495053bae580c4bc0cec3c4e9f8efb0207cc9ee0c0e2296827dca0cc17d6c/st-helens-4k-imi-fastest-misa.imi"
+                        "url": "/benchmarks/88d87c48a0b547ab79762c56d2d23169beb2f341e01e97914a97314fa3c1d01c/st-helens-4k-imi-fastest-misa.imi"
                   },
                   {
                         "id": "st-helens-4k-jxl-lossless",
@@ -722,11 +730,11 @@
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 2897854,
-                        "sha256": "2552c0fcec68e0765656cbe77acd48d4054ca8659cff1355fef6d882075639d4",
-                        "decodedRgbSha256": "7897e0877f7023c0e887bb66ac7ec6ed8bb926951c5b671d206fd164ee8a96e3",
+                        "bytes": 2867315,
+                        "sha256": "5e0a5037a368d4b8f13c11dd77e756e8243f2118838d686be344b7e1736c2220",
+                        "decodedRgbSha256": "33ba624ee77a1c784dae1fb15c642fd7743ec933efe23474d91823a9e62d4cb0",
                         "lossless": false,
-                        "url": "/benchmarks/2552c0fcec68e0765656cbe77acd48d4054ca8659cff1355fef6d882075639d4/st-helens-4k-runlevel-v4.imi"
+                        "url": "/benchmarks/5e0a5037a368d4b8f13c11dd77e756e8243f2118838d686be344b7e1736c2220/st-helens-4k-runlevel-v1.imi"
                   },
                   {
                         "id": "st-helens-4k-splithuf",
@@ -735,11 +743,11 @@
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 1984017,
-                        "sha256": "5ca221af4b3ed823e7bfd191946bbb04d8c024015137d708cdfce7d01304790a",
+                        "bytes": 1984014,
+                        "sha256": "6b52671ba74c383336f4ba7a546746812fe91eb01e63586d146406f296e57efb",
                         "decodedRgbSha256": "a8ead6af288b50cf71093e3fe0284209ca28e341994e47dda172240e73915fc8",
                         "lossless": false,
-                        "url": "/benchmarks/5ca221af4b3ed823e7bfd191946bbb04d8c024015137d708cdfce7d01304790a/st-helens-4k-splithuf-qybr.imi"
+                        "url": "/benchmarks/6b52671ba74c383336f4ba7a546746812fe91eb01e63586d146406f296e57efb/st-helens-4k-splithuf-qybr-v1.imi"
                   }
             ]
       },
@@ -752,67 +760,67 @@
                   {
                         "id": "perito-moreno-4k-imi-compact",
                         "codec": "imi-lossless",
-                        "label": "IMI Lossless · Compact (e10)",
+                        "label": "IMI Lossless \u00b7 Compact (e10)",
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 8190439,
-                        "sha256": "809028f4998ef02e8e634f79ee91ffb074e73b064ff59249877b7723d80482a5",
+                        "bytes": 8190713,
+                        "sha256": "7d989d09eae305f7b10448fdacbad81f52e01a191d826a2d984835aa8e298d27",
                         "decodedRgbSha256": "6940bc23a63ebe55c387fa73b566452edba736e7721d92a140ba1664888f5675",
                         "lossless": true,
-                        "url": "/benchmarks/809028f4998ef02e8e634f79ee91ffb074e73b064ff59249877b7723d80482a5/perito-moreno-4k-imi-compact-e10.imi"
+                        "url": "/benchmarks/7d989d09eae305f7b10448fdacbad81f52e01a191d826a2d984835aa8e298d27/perito-moreno-4k-imi-compact-e10.imi"
                   },
                   {
                         "id": "perito-moreno-4k-imi-balanced",
                         "codec": "imi-lossless",
-                        "label": "IMI Lossless · Balanced (e7.5)",
+                        "label": "IMI Lossless \u00b7 Balanced (e7.5)",
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 8248376,
-                        "sha256": "4e47b79f0467cee0595d31c2e1541e9a2e634e09daf80e4075a8292671b22055",
+                        "bytes": 8306526,
+                        "sha256": "031d60feb06396006d6448ad33c84924ea355d2dc8c1ae9d900ba2cde262f734",
                         "decodedRgbSha256": "6940bc23a63ebe55c387fa73b566452edba736e7721d92a140ba1664888f5675",
                         "lossless": true,
-                        "url": "/benchmarks/4e47b79f0467cee0595d31c2e1541e9a2e634e09daf80e4075a8292671b22055/perito-moreno-4k-imi-balanced-e7.5.imi"
+                        "url": "/benchmarks/031d60feb06396006d6448ad33c84924ea355d2dc8c1ae9d900ba2cde262f734/perito-moreno-4k-imi-balanced-e7.5.imi"
                   },
                   {
                         "id": "perito-moreno-4k-imi-fast-misa",
                         "codec": "imi-lossless",
-                        "label": "IMI Fast-LZ · Fast (misa77)",
+                        "label": "IMI Fast-LZ \u00b7 Fast (misa77)",
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 9774066,
-                        "sha256": "f812c7fa025ddae2e789eaf82f12d3e3dbac4b13fa9fd96e7add980a59d28c53",
+                        "bytes": 9774226,
+                        "sha256": "65f0166152cf2f257219cda9d3554390d0d3dfff5654bfeb9927eef93a9e2d40",
                         "decodedRgbSha256": "6940bc23a63ebe55c387fa73b566452edba736e7721d92a140ba1664888f5675",
                         "lossless": true,
-                        "url": "/benchmarks/f812c7fa025ddae2e789eaf82f12d3e3dbac4b13fa9fd96e7add980a59d28c53/perito-moreno-4k-imi-fast-misa.imi"
+                        "url": "/benchmarks/65f0166152cf2f257219cda9d3554390d0d3dfff5654bfeb9927eef93a9e2d40/perito-moreno-4k-imi-fast-misa.imi"
                   },
                   {
                         "id": "perito-moreno-4k-imi-fast-minlz",
                         "codec": "imi-lossless",
-                        "label": "IMI Fast-LZ · MinLZ v1.1",
+                        "label": "IMI Fast-LZ \u00b7 MinLZ v1.1",
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 10387443,
-                        "sha256": "f77d312d7e5d5d0d5384af9d1ba9802875eaab87d3d9c6e479b7d2c4f8d0d142",
+                        "bytes": 10387603,
+                        "sha256": "920fbf3875a93bfc6cf897db2dca231e255e6596de6eec17ca4215a1955619a7",
                         "decodedRgbSha256": "6940bc23a63ebe55c387fa73b566452edba736e7721d92a140ba1664888f5675",
                         "lossless": true,
-                        "url": "/benchmarks/f77d312d7e5d5d0d5384af9d1ba9802875eaab87d3d9c6e479b7d2c4f8d0d142/perito-moreno-4k-imi-fast-minlz.imi"
+                        "url": "/benchmarks/920fbf3875a93bfc6cf897db2dca231e255e6596de6eec17ca4215a1955619a7/perito-moreno-4k-imi-fast-minlz.imi"
                   },
                   {
                         "id": "perito-moreno-4k-imi-fastest",
                         "codec": "imi-lossless",
-                        "label": "IMI Fast-LZ · Fastest (misa77)",
+                        "label": "IMI Fast-LZ \u00b7 Fastest (misa77)",
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 12726072,
-                        "sha256": "0b2186e512d7301330acbed6d4c1878c23e41d5283b4d0168851efd770a9333b",
+                        "bytes": 12726280,
+                        "sha256": "508a868200f1e2719191bd24a98dd9ca74299c399c5c20fb78624f3adf39da69",
                         "decodedRgbSha256": "6940bc23a63ebe55c387fa73b566452edba736e7721d92a140ba1664888f5675",
                         "lossless": true,
-                        "url": "/benchmarks/0b2186e512d7301330acbed6d4c1878c23e41d5283b4d0168851efd770a9333b/perito-moreno-4k-imi-fastest-misa.imi"
+                        "url": "/benchmarks/508a868200f1e2719191bd24a98dd9ca74299c399c5c20fb78624f3adf39da69/perito-moreno-4k-imi-fastest-misa.imi"
                   },
                   {
                         "id": "perito-moreno-4k-jxl-lossless",
@@ -877,11 +885,11 @@
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 1334126,
-                        "sha256": "feaec939ff2235953ca751f1c07c012b134e9767bd904bd0c137c49485ca497f",
-                        "decodedRgbSha256": "3bf34b18aefc18397aa9cf8b4ae8de2093f007d6a1b3c82bd42d0a770b98d8a3",
+                        "bytes": 1300699,
+                        "sha256": "5cedf2a3876782bd08eb57026cf8b94551f6ba2b5ba51d6c7e997a492fb1fe72",
+                        "decodedRgbSha256": "9fd89b1a841430903ab20fe6d233d52ac10f0fc06eb56b2b0b8b0cf25746cf50",
                         "lossless": false,
-                        "url": "/benchmarks/feaec939ff2235953ca751f1c07c012b134e9767bd904bd0c137c49485ca497f/perito-moreno-4k-runlevel-v4.imi"
+                        "url": "/benchmarks/5cedf2a3876782bd08eb57026cf8b94551f6ba2b5ba51d6c7e997a492fb1fe72/perito-moreno-4k-runlevel-v1.imi"
                   },
                   {
                         "id": "perito-moreno-4k-splithuf",
@@ -890,11 +898,11 @@
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 848295,
-                        "sha256": "2a2deaefc8ee175e92af3b46359b88e8600d5880fca73d546ba5a0751f6bce9f",
+                        "bytes": 848292,
+                        "sha256": "2184b087507a83a13e6cb16949de159a2dd9046a6cfc88f2076435bd8ece9814",
                         "decodedRgbSha256": "911e9b227c6b2b1a8058e755bf737b7d9f75da55ad5bbea30ff54f4841404d25",
                         "lossless": false,
-                        "url": "/benchmarks/2a2deaefc8ee175e92af3b46359b88e8600d5880fca73d546ba5a0751f6bce9f/perito-moreno-4k-splithuf-qybr.imi"
+                        "url": "/benchmarks/2184b087507a83a13e6cb16949de159a2dd9046a6cfc88f2076435bd8ece9814/perito-moreno-4k-splithuf-qybr-v1.imi"
                   }
             ]
       },
@@ -907,67 +915,67 @@
                   {
                         "id": "zabriskie-4k-imi-compact",
                         "codec": "imi-lossless",
-                        "label": "IMI Lossless · Compact (e10)",
+                        "label": "IMI Lossless \u00b7 Compact (e10)",
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 9038789,
-                        "sha256": "5cd2ece02cea8a56217bb0fc498f7d408d25e4382c8c7fb7a0f766858e8c8dcc",
+                        "bytes": 9038951,
+                        "sha256": "ea0a63631a8f5458afebd5e0fa27cfaf990808a0142dcc5e2d2a4f533b431165",
                         "decodedRgbSha256": "82d7fd9e6389fa734611fd2feac7790b27ed6107d46a93b4ceef54935729bf3e",
                         "lossless": true,
-                        "url": "/benchmarks/5cd2ece02cea8a56217bb0fc498f7d408d25e4382c8c7fb7a0f766858e8c8dcc/zabriskie-4k-imi-compact-e10.imi"
+                        "url": "/benchmarks/ea0a63631a8f5458afebd5e0fa27cfaf990808a0142dcc5e2d2a4f533b431165/zabriskie-4k-imi-compact-e10.imi"
                   },
                   {
                         "id": "zabriskie-4k-imi-balanced",
                         "codec": "imi-lossless",
-                        "label": "IMI Lossless · Balanced (e7.5)",
+                        "label": "IMI Lossless \u00b7 Balanced (e7.5)",
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 9067222,
-                        "sha256": "6fb3a063a9ded6802497b8a93d85563482dcec3a30e8e88da868b9309d39e861",
+                        "bytes": 9314226,
+                        "sha256": "6ff60ef0f9def8e2da58053760611581796c0f3e3ea662e6ffe44d2e7bfe30b9",
                         "decodedRgbSha256": "82d7fd9e6389fa734611fd2feac7790b27ed6107d46a93b4ceef54935729bf3e",
                         "lossless": true,
-                        "url": "/benchmarks/6fb3a063a9ded6802497b8a93d85563482dcec3a30e8e88da868b9309d39e861/zabriskie-4k-imi-balanced-e7.5.imi"
+                        "url": "/benchmarks/6ff60ef0f9def8e2da58053760611581796c0f3e3ea662e6ffe44d2e7bfe30b9/zabriskie-4k-imi-balanced-e7.5.imi"
                   },
                   {
                         "id": "zabriskie-4k-imi-fast-misa",
                         "codec": "imi-lossless",
-                        "label": "IMI Fast-LZ · Fast (misa77)",
+                        "label": "IMI Fast-LZ \u00b7 Fast (misa77)",
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 10370483,
-                        "sha256": "0e347ffcb3100f3609a7cc85d664a73402a850426cbac18eb6d7998a3b2d5219",
+                        "bytes": 10370643,
+                        "sha256": "c86a07970af402193c2ed5013426a270665070f74ac24a12764a38201b7e3583",
                         "decodedRgbSha256": "82d7fd9e6389fa734611fd2feac7790b27ed6107d46a93b4ceef54935729bf3e",
                         "lossless": true,
-                        "url": "/benchmarks/0e347ffcb3100f3609a7cc85d664a73402a850426cbac18eb6d7998a3b2d5219/zabriskie-4k-imi-fast-misa.imi"
+                        "url": "/benchmarks/c86a07970af402193c2ed5013426a270665070f74ac24a12764a38201b7e3583/zabriskie-4k-imi-fast-misa.imi"
                   },
                   {
                         "id": "zabriskie-4k-imi-fast-minlz",
                         "codec": "imi-lossless",
-                        "label": "IMI Fast-LZ · MinLZ v1.1",
+                        "label": "IMI Fast-LZ \u00b7 MinLZ v1.1",
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 11209705,
-                        "sha256": "ea15efa880399fe7ad4c05d520f633871f19cd9d24f7b3d567114b99d9abfc87",
+                        "bytes": 11209881,
+                        "sha256": "df606bd779742cb306dc4a9bc13fa9098b921bedc90fdbd3ab97ffe73d3b5386",
                         "decodedRgbSha256": "82d7fd9e6389fa734611fd2feac7790b27ed6107d46a93b4ceef54935729bf3e",
                         "lossless": true,
-                        "url": "/benchmarks/ea15efa880399fe7ad4c05d520f633871f19cd9d24f7b3d567114b99d9abfc87/zabriskie-4k-imi-fast-minlz.imi"
+                        "url": "/benchmarks/df606bd779742cb306dc4a9bc13fa9098b921bedc90fdbd3ab97ffe73d3b5386/zabriskie-4k-imi-fast-minlz.imi"
                   },
                   {
                         "id": "zabriskie-4k-imi-fastest",
                         "codec": "imi-lossless",
-                        "label": "IMI Fast-LZ · Fastest (misa77)",
+                        "label": "IMI Fast-LZ \u00b7 Fastest (misa77)",
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 14500222,
-                        "sha256": "949e7cd4b565b5a713c9cf35798be9c8ae2038366eb8880992cda41a96f4af61",
+                        "bytes": 14500446,
+                        "sha256": "80e6989f230426a6fd8b6df5a62b5fd5aac17ff6b4c3b68e792017e725c2eea1",
                         "decodedRgbSha256": "82d7fd9e6389fa734611fd2feac7790b27ed6107d46a93b4ceef54935729bf3e",
                         "lossless": true,
-                        "url": "/benchmarks/949e7cd4b565b5a713c9cf35798be9c8ae2038366eb8880992cda41a96f4af61/zabriskie-4k-imi-fastest-misa.imi"
+                        "url": "/benchmarks/80e6989f230426a6fd8b6df5a62b5fd5aac17ff6b4c3b68e792017e725c2eea1/zabriskie-4k-imi-fastest-misa.imi"
                   },
                   {
                         "id": "zabriskie-4k-jxl-lossless",
@@ -1032,11 +1040,11 @@
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 2382978,
-                        "sha256": "1c67b40b25662ec63b80c60323f7de077a26bbf8b523881f53c07e4e1519aeec",
-                        "decodedRgbSha256": "42d6e706d7ce17022e7366adedb005df3fa470160fb8eadf6beada261adbeb29",
+                        "bytes": 2367600,
+                        "sha256": "1b352f6290193700e5d8f2a0c1776a25292346e4d43bdb9352622d3ed1a7332e",
+                        "decodedRgbSha256": "2e4bca4eae3f0949986bc0497b28f24d7faafe34bbf16026702dbe6011483cbc",
                         "lossless": false,
-                        "url": "/benchmarks/1c67b40b25662ec63b80c60323f7de077a26bbf8b523881f53c07e4e1519aeec/zabriskie-4k-runlevel-v4.imi"
+                        "url": "/benchmarks/1b352f6290193700e5d8f2a0c1776a25292346e4d43bdb9352622d3ed1a7332e/zabriskie-4k-runlevel-v1.imi"
                   },
                   {
                         "id": "zabriskie-4k-splithuf",
@@ -1045,11 +1053,11 @@
                         "sizeLabel": "4K",
                         "width": 3840,
                         "height": 2160,
-                        "bytes": 1653427,
-                        "sha256": "05c3e95fe5a1cc14b6e0dd68b60a040edd64ad4f0c4404545f2f2fb87d1fa7d3",
+                        "bytes": 1653424,
+                        "sha256": "a402e3dc59bcb4412d26f057acf81dc5b4808b7ba590dc1f2dab9c299010f4b1",
                         "decodedRgbSha256": "fd943951932d550b2ac0634e927d203cec5dc2a7d913412205e35c86f14b19c4",
                         "lossless": false,
-                        "url": "/benchmarks/05c3e95fe5a1cc14b6e0dd68b60a040edd64ad4f0c4404545f2f2fb87d1fa7d3/zabriskie-4k-splithuf-qybr.imi"
+                        "url": "/benchmarks/a402e3dc59bcb4412d26f057acf81dc5b4808b7ba590dc1f2dab9c299010f4b1/zabriskie-4k-splithuf-qybr-v1.imi"
                   }
             ]
       },
@@ -1062,67 +1070,67 @@
                   {
                         "id": "earth-8k-imi-compact",
                         "codec": "imi-lossless",
-                        "label": "IMI Lossless · Compact (e10)",
+                        "label": "IMI Lossless \u00b7 Compact (e10)",
                         "sizeLabel": "8K",
                         "width": 7680,
                         "height": 4320,
-                        "bytes": 27358964,
-                        "sha256": "a06ad86567f7f32260de45e623274ca258ef1b1ace2ef9731c471d06e152a26d",
+                        "bytes": 27359414,
+                        "sha256": "9db32ced36907e94e458ed44b7a577eda226ff7c6f2139413b1e9917d416386a",
                         "decodedRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
                         "lossless": true,
-                        "url": "/benchmarks/a06ad86567f7f32260de45e623274ca258ef1b1ace2ef9731c471d06e152a26d/earth-8k-imi-compact-e10.imi"
+                        "url": "/benchmarks/9db32ced36907e94e458ed44b7a577eda226ff7c6f2139413b1e9917d416386a/earth-8k-imi-compact-e10.imi"
                   },
                   {
                         "id": "earth-8k-imi-balanced",
                         "codec": "imi-lossless",
-                        "label": "IMI Lossless · Balanced (e7.5)",
+                        "label": "IMI Lossless \u00b7 Balanced (e7.5)",
                         "sizeLabel": "8K",
                         "width": 7680,
                         "height": 4320,
-                        "bytes": 27558951,
-                        "sha256": "d7d4376c34ae5d007d29051995844f26681d148bed624c67ec332a4662ee2829",
+                        "bytes": 27888307,
+                        "sha256": "57d0ef3d54dc8d9ba33d02caf3f7e443fb3eccc6f57521f5cf21f4f08dbc0336",
                         "decodedRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
                         "lossless": true,
-                        "url": "/benchmarks/d7d4376c34ae5d007d29051995844f26681d148bed624c67ec332a4662ee2829/earth-8k-imi-balanced-e7.5.imi"
+                        "url": "/benchmarks/57d0ef3d54dc8d9ba33d02caf3f7e443fb3eccc6f57521f5cf21f4f08dbc0336/earth-8k-imi-balanced-e7.5.imi"
                   },
                   {
                         "id": "earth-8k-imi-fast-misa",
                         "codec": "imi-lossless",
-                        "label": "IMI Fast-LZ · Fast (misa77)",
+                        "label": "IMI Fast-LZ \u00b7 Fast (misa77)",
                         "sizeLabel": "8K",
                         "width": 7680,
                         "height": 4320,
-                        "bytes": 31586159,
-                        "sha256": "44f4165055c4bea5aaf7632ead91ebaeb4fd15119ab95a3133d40149124a733d",
+                        "bytes": 31586608,
+                        "sha256": "9dab454c37945733d3b7d96ba6f76b8d22a9d88ff3b4479c491d0027cca5708c",
                         "decodedRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
                         "lossless": true,
-                        "url": "/benchmarks/44f4165055c4bea5aaf7632ead91ebaeb4fd15119ab95a3133d40149124a733d/earth-8k-imi-fast-misa.imi"
+                        "url": "/benchmarks/9dab454c37945733d3b7d96ba6f76b8d22a9d88ff3b4479c491d0027cca5708c/earth-8k-imi-fast-misa.imi"
                   },
                   {
                         "id": "earth-8k-imi-fast-minlz",
                         "codec": "imi-lossless",
-                        "label": "IMI Fast-LZ · MinLZ v1.1",
+                        "label": "IMI Fast-LZ \u00b7 MinLZ v1.1",
                         "sizeLabel": "8K",
                         "width": 7680,
                         "height": 4320,
-                        "bytes": 35976292,
-                        "sha256": "27b9bc2d9736d0c0f17d848f82a1226d5d953e461db85b7d871665945112f23a",
+                        "bytes": 35976805,
+                        "sha256": "3ca7a9aacb318edbf6a04ba064c11ef23470bf130ed2282210121b85ecb7aa6d",
                         "decodedRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
                         "lossless": true,
-                        "url": "/benchmarks/27b9bc2d9736d0c0f17d848f82a1226d5d953e461db85b7d871665945112f23a/earth-8k-imi-fast-minlz.imi"
+                        "url": "/benchmarks/3ca7a9aacb318edbf6a04ba064c11ef23470bf130ed2282210121b85ecb7aa6d/earth-8k-imi-fast-minlz.imi"
                   },
                   {
                         "id": "earth-8k-imi-fastest",
                         "codec": "imi-lossless",
-                        "label": "IMI Fast-LZ · Fastest (misa77)",
+                        "label": "IMI Fast-LZ \u00b7 Fastest (misa77)",
                         "sizeLabel": "8K",
                         "width": 7680,
                         "height": 4320,
-                        "bytes": 40607408,
-                        "sha256": "05332b703d39b52752ce72528d0f8aa420e34513cd3e5361652a0aeae3465634",
+                        "bytes": 40607985,
+                        "sha256": "ba77d7cbbdef0cff2eec19d62b8779f3254eb97ff4494386e32e826056237922",
                         "decodedRgbSha256": "5f2b2e75df855e924b53bb19112d899a3ed2cdd16f7ce64d927dc09be0fdc43a",
                         "lossless": true,
-                        "url": "/benchmarks/05332b703d39b52752ce72528d0f8aa420e34513cd3e5361652a0aeae3465634/earth-8k-imi-fastest-misa.imi"
+                        "url": "/benchmarks/ba77d7cbbdef0cff2eec19d62b8779f3254eb97ff4494386e32e826056237922/earth-8k-imi-fastest-misa.imi"
                   },
                   {
                         "id": "earth-8k-jxl-lossless",
@@ -1187,11 +1195,11 @@
                         "sizeLabel": "8K",
                         "width": 7680,
                         "height": 4320,
-                        "bytes": 2383813,
-                        "sha256": "63cc085d35e50294cef6671d8320fe5fc30bc2058ee9de44fd32f5afe9f3f40c",
+                        "bytes": 2383810,
+                        "sha256": "7fbec2eccfe36e3897534f690e4eb1d2b9ea7f035c38236b6fc990fd17090ed5",
                         "decodedRgbSha256": "6861d8b8b00c836bf1fb5385545d7c07d1f0ee0b1307cee6166c95685b13d25b",
                         "lossless": false,
-                        "url": "/benchmarks/63cc085d35e50294cef6671d8320fe5fc30bc2058ee9de44fd32f5afe9f3f40c/imi-lossy-qybr.imi"
+                        "url": "/benchmarks/7fbec2eccfe36e3897534f690e4eb1d2b9ea7f035c38236b6fc990fd17090ed5/imi-lossy-qybr-v1.imi"
                   },
                   {
                         "id": "8k-jxl-lossy",

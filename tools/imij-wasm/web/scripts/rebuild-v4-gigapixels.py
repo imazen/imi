@@ -146,7 +146,7 @@ def publish(path, rep):
         rep.pop(old, None)
     if rep.get("qualityTarget") is not None:
         rep.pop("rois", None)
-    rep.update(contentId=identity, wireVersion=4, encodedBytes=size, multipart=False,
+    rep.update(contentId=identity, wireVersion=1, encodedBytes=size, multipart=False,
                index=dict(format="offsets-v2", url=f"{ORIGIN}/d/{index_id}/index.bin",
                           xxh3=index_id, bytes=len(sidecar)))
     if size <= SPLIT_OVER:

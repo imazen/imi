@@ -10,7 +10,7 @@
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="./index.html"><span class="mark">i</span> IMI <span>FORMAT</span> <small>IMI v4 · archive v2</small></a>
+    <a class="brand" href="./index.html"><span class="mark">i</span> IMI <span>FORMAT</span> <small>IMI v1 · archive v2</small></a>
     <nav class="nav" aria-label="IMI site navigation">
       <a href="./index.html" aria-current="page">IMI Home</a>
       <a href="./why.html">Why IMI?</a>
@@ -50,7 +50,7 @@
       <article class="card">
         <span class="tag">Sortable Corpus &amp; Live Browser Runner</span>
         <h3><a href="./benchmarks.html">Decode &amp; Compression Benchmarks</a></h3>
-        <p>Filter by image class (photos, screenshots, pixel art, 32 scientific arrays, 4K/8K browser WASM), compare IMI decoder-speed modes (Quick, Fastest SplitHuf, RunLevel, 16-lane lossless), and run live browser trials.</p>
+        <p>Filter by image class (photos, screenshots, pixel art, 32 scientific arrays, 4K/8K browser WASM), compare IMI decoder-speed modes (Fast-LZ misa77/MinLZ, QYbr &amp; XYB SplitHuf/RunLevel, 16-lane rANS + Zstd), and run live browser trials.</p>
       </article>
       <article class="card">
         <span class="tag">Color Space Paper &amp; Eval Lab</span>
@@ -63,9 +63,9 @@
         <p>Watch IMI codestreams decode in 3D layer-by-layer (DC base slabs, transform/palette maps, Smart-Bits MSB/LSB byte planes, and rANS streams) across 13 distinct images, or encode your own PNG.</p>
       </article>
       <article class="card">
-        <span class="tag">Compile-Time Proofed Wire Reference</span>
+        <span class="tag">Visual Wire Reference</span>
         <h3><a href="./spec.html">Visual Format Specification</a></h3>
-        <p>Interactive bit-and-byte register diagrams for the 64-byte file header, 40-byte <code>IHDR</code>, record tags, 16-lane rANS streams, <code>unit_ordinals</code>, and <code>imij-set</code> Morton catalogs—verified at test time by <code>spec_proof.rs</code>.</p>
+        <p>Complete frozen v1 wire specification with visual diagrams for the <code>\x89IMI</code> header, spatial tiles, shared byte filters, QYbr &amp; XYB lossy pipelines, 16-lane rANS, scoped integrity checks, and <code>.imijset</code> Morton catalogs.</p>
       </article>
     </section>
 
@@ -79,12 +79,12 @@
       <article class="card">
         <span class="tag">Use IMI (.imi / .imijset) for</span>
         <h3>Intermediate Pipelines, Science &amp; Interactive ROI</h3>
-        <p>IMI supports internal processing pipelines, scientific/detector arrays (photon counts, DEMs, CCD frames), multi-gigapixel tile servers and browser WASM applications. The <a href="./benchmarks.html">retained performance measurements</a> remain tied to their recorded builds; V4 correctness qualification is separate from a throughput measurement.</p>
+        <p>IMI supports internal processing pipelines, scientific/detector arrays (photon counts, DEMs, CCD frames), multi-gigapixel tile servers and browser WASM applications. The <a href="./benchmarks.html">retained performance measurements</a> remain tied to their recorded builds; format correctness qualification is separate from a throughput measurement.</p>
       </article>
     </div>
 
     <h2>Validate files</h2>
-    <p>IMI V4 is the sole image wire format. Strict validation fully decodes every
+    <p>IMI v1 is the frozen image wire format. Strict validation fully decodes every
       recognized image and verifies all declared checksums.</p>
     <pre><code>imij-wasm validate image.imi new-scratch-file
 imij-wasm validate --help</code></pre>

@@ -24,9 +24,9 @@ const partsOk=(rep)=>{const q=rep.parts;return q&&Number.isSafeInteger(q.size)&&
 for(const scene of data.datasets){
  for(const [quality,levels] of Object.entries(scene.representations))for(const level of scene.levels){
   const rep=levels[level.key];
- if(nativeOnly&&rep?.kind!=='native')throw Error(`${scene.id}/${quality}/${level.key}: Explorer requires a native V4 IMI representation`);
+ if(nativeOnly&&rep?.kind!=='native')throw Error(`${scene.id}/${quality}/${level.key}: Explorer requires a native IMI v1 representation`);
  if(rep?.kind==='native'){
-  if(rep.wireVersion!==4||!/^[0-9a-f]{32}$/.test(rep.contentId)||typeof rep.viewId!=='string'||!/^(0|[1-9][0-9]{0,19})$/.test(rep.viewId)||BigInt(rep.viewId)>0xffffffffffffffffn||
+  if(rep.wireVersion!==1||!/^[0-9a-f]{32}$/.test(rep.contentId)||typeof rep.viewId!=='string'||!/^(0|[1-9][0-9]{0,19})$/.test(rep.viewId)||BigInt(rep.viewId)>0xffffffffffffffffn||
      !Number.isSafeInteger(rep.encodedBytes)||rep.encodedBytes<=0||!(rep.parts?partsOk(rep):immutableUrl(rep.url)))throw Error(`${scene.id}/${quality}/${level.key}: invalid immutable native representation`);
   openingSpans(rep);
   const profile=startupProfile(rep);
@@ -38,7 +38,7 @@ for(const scene of data.datasets){
   continue;
  }
   const identity=rep?.index?.format==='offsets-v2'
-    ? rep.wireVersion===4&&/^[0-9a-f]{32}$/.test(rep.contentId)&&/^[0-9a-f]{32}$/.test(rep.index.xxh3)
+    ? rep.wireVersion===1&&/^[0-9a-f]{32}$/.test(rep.contentId)&&/^[0-9a-f]{32}$/.test(rep.index.xxh3)
     : /^[0-9a-f]{64}$/.test(rep?.sha256);
   if(!rep||Number(rep.effort)!==10||!identity||!(rep.parts?partsOk(rep):immutableUrl(rep.url))||!immutableUrl(rep.index?.url))throw Error(`${scene.id}/${quality}/${level.key}: missing, non-effort-10 or non-immutable representation`);
   if(quality!=='lossless'&&!Number.isFinite(Number(rep.qualityTarget)))throw Error(`${scene.id}/${quality}/${level.key}: missing quality target`);

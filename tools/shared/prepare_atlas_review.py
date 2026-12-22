@@ -22,9 +22,9 @@ def prepare(catalog, wasm, output):
         ('Coast photograph — lossless', photo, ['--lossless', '--effort', '2']),
         ('Coast photograph — lossy ANS Q85', photo, ['--lossy', '--quality', '85', '--entropy', 'runlevel']),
         ('Coast photograph — lossy SplitHuf Q85', photo, ['--lossy', '--quality', '85', '--entropy', 'splithuf']),
-        ('Coast photograph — lossy sampled Q85', photo, ['--lossy', '--quality', '85', '--layout-2', 'dct8,both', '--layout-3', 'dct8,both']),
-        ('Coast photograph — lossy small Q85', photo, ['--lossy', '--quality', '85', '--layout-1', 'adaptive4,full']),
-        ('Coast photograph — Quick exact', photo, ['--quick']),
+        ('Coast photograph — lossy adaptive Q85', photo, ['--lossy', '--quality', '85', '--color', 'qybr', '--adaptive-partitions', 'on']),
+        ('Coast photograph — lossy small 4x4 Q85', photo, ['--lossy', '--quality', '85', '--decode-speed', 'compact', '--effort', '7.5', '--small-transforms', 'on']),
+        ('Coast photograph — Fast-LZ misa77', photo, ['--lossless', '--fast-lz', 'compact', '--fast-lz-backend', 'misa77']),
         ('Line plot — lossless', plot, ['--lossless', '--effort', '2']),
         ('Line plot — lossy ANS Q90', plot, ['--lossy', '--quality', '90', '--entropy', 'runlevel']),
     ]
@@ -41,14 +41,14 @@ def prepare(catalog, wasm, output):
         trace = json.loads(run('trace', encoded))
         assert trace['decode'] == 'ok' and not trace['checks']['problems'] and not trace['checks']['unattributed']
         version = next(n['value'] for n in trace['nodes'] if n['label'] == 'header version')
-        assert version.startswith('4 ='), version
+        assert version.startswith('1 ='), version
         rgba = run('decode-rgba', encoded)
         assert len(rgba) == trace['image']['width'] * trace['image']['height'] * 4
-        if '--lossless' in mode or '--quick' in mode:
+        if '--lossless' in mode:
             raw = run('convert-raw', png, common + ['--lossless'])
             expected = b''.join(raw[i:i + 3] + b'\xff' for i in range(0, len(raw), 3))
             assert rgba == expected
-        trace.update(name='V4 · ' + title, review=True,
+        trace.update(name='v1 · ' + title, review=True,
                      source={'name': source['name'], 'crop': 'center 512x512', 'resampled': False},
                      rgba=base64.b64encode(rgba).decode())
         data['files'].append(trace)

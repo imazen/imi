@@ -53,7 +53,7 @@ def stage(packed, output, key, part_size, publication=False):
             **location, "kind": "native", "contentId": manifest["contentId"],
             "encodedBytes": length, "viewId": view["id"], "width": view["width"],
             "height": view["height"], "divisor": divisor, "qualityTarget": manifest["qualityTarget"],
-            "multipart": False, "wireVersion": 4,
+            "multipart": False, "wireVersion": 1,
         }
         if manifest.get("opening"):
             reps[level]["opening"] = manifest["opening"]

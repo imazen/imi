@@ -1,0 +1,83 @@
+{
+  "groups": [
+    {
+      "id": "axolotl-friend",
+      "title": "Axolotl Friend",
+      "category": "Illustration",
+      "blurb": "Playful vector art — showcases Zstd groups, palettes, Fast-LZ, and lossy QYbr/XYB"
+    },
+    {
+      "id": "vibrant-photo",
+      "title": "Vibrant Photo",
+      "category": "Natural Photo",
+      "blurb": "Full frozen v1 wire matrix: rANS/ClusteredRes/Nctx, Zstd, Fast-LZ (misa77 & MinLZ), and QYbr/XYB Lossy"
+    },
+    {
+      "id": "boba-tea",
+      "title": "Boba Tea Cup",
+      "category": "Clipart",
+      "blurb": "Clean curves & flat fills — compare Fast-LZ vs rANS vs QYbr Lossy"
+    },
+    {
+      "id": "ui-desktop",
+      "title": "Desktop UI",
+      "category": "UI Screenshot",
+      "blurb": "Sharp text & flat panels — Zstd filter groups & Fast-LZ shine"
+    },
+    {
+      "id": "sci-plot",
+      "title": "Science Plot",
+      "category": "Line Chart",
+      "blurb": "Aliased plot grid & sharp lines — extreme compression ratios"
+    },
+    {
+      "id": "dither16",
+      "title": "16-Color Dither",
+      "category": "Palette Art",
+      "blurb": "Floyd-Steinberg dither — Template Palettes cut size nearly 3×"
+    },
+    {
+      "id": "bilevel",
+      "title": "Comic Ink (2-color)",
+      "category": "Two-Tone",
+      "blurb": "Two-tone ink — Unified 2-color Template Palette"
+    },
+    {
+      "id": "sparse16",
+      "title": "16-Bit Detector",
+      "category": "Scientific u16",
+      "blurb": "Sparse 16-bit codes — Value-Table Map 9 & Filter 11 Smart Byte Planes"
+    },
+    {
+      "id": "alpha-sprite",
+      "title": "Alpha Sprite",
+      "category": "RGBA Alpha",
+      "blurb": "4-channel RGBA transparency & nested lossless alpha in lossy mode"
+    },
+    {
+      "id": "parallel-64",
+      "title": "64-Unit Tile",
+      "category": "512² Parallel",
+      "blurb": "64 independent units (32×128) — inspect parallel worker timeline"
+    }
+  ],
+  "presets": {
+    "lossless-compact": "Lossless Compact (e10)",
+    "lossless-balanced": "Lossless Balanced (e7.5)",
+    "lossless-nctx": "North-Context rANS",
+    "lossless-zstd": "Zstd Filter Groups",
+    "lossless-nopal": "Lossless (No Palette)",
+    "lossless-novt": "Lossless (No Value Table)",
+    "fastlz-misa": "Fast-LZ misa77 (Compact)",
+    "fastlz-minlz": "Fast-LZ MinLZ v1.1",
+    "fastlz-light": "Fastest (misa77 Light)",
+    "smart-planes-u16": "16-bit Smart Byte Planes (Filter 11)",
+    "lossy-xyb": "Lossy XYB rANS",
+    "lossy-qybr": "Lossy QYbr rANS",
+    "lossy-adaptive": "Lossy Adaptive 16×16/4×4",
+    "lossy-fastest": "Lossy Fastest (QYbr SplitHuf)",
+    "lossless-64units": "Lossless 64-Unit Tile",
+    "fastlz-64units": "Fast-LZ 64-Unit Tile",
+    "lossy-64units": "Lossy 64-Unit Tile"
+  }
+}
