@@ -311,7 +311,6 @@ name = "imij-stream-http"
 version = "0.0.1"
 dependencies = [
  "bytes",
- "enough",
  "http-body-util",
  "hyper",
  "hyper-util",

@@ -15,6 +15,7 @@ use archmage::prelude::*;
 pub(crate) const ROW_NONE: u8 = 0;
 pub(super) const ROW_SUB: u8 = 1;
 pub(super) const ROW_UP: u8 = 2;
+#[allow(dead_code)]
 pub(super) const ROW_GRAD: u8 = 3;
 pub(super) const ROW_MED: u8 = 3;
 

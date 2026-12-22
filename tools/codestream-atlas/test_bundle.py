@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Atlas bundles retain both wire specifications, source links, and grouped lazy-trace mode."""
+from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
@@ -88,8 +89,33 @@ class BundleTests(unittest.TestCase):
         node = shutil.which("node")
         self.assertIsNotNone(node, "Node is required for the Atlas source check")
         html = BUNDLE.with_name("index.html").read_text()
-        scripts = re.findall(r"<script(?:\s[^>]*)?>([\s\S]*?)</script>", html)
-        inline = [script for script in scripts if script.strip()]
+        class InlineScriptCollector(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self._in_script = False
+                self._buf = []
+                self.inline = []
+
+            def handle_starttag(self, tag, attrs):
+                if tag.lower() == "script" and not dict(attrs).get("src"):
+                    self._in_script = True
+                    self._buf = []
+
+            def handle_data(self, data):
+                if self._in_script:
+                    self._buf.append(data)
+
+            def handle_endtag(self, tag):
+                if tag.lower() == "script" and self._in_script:
+                    body = "".join(self._buf)
+                    if body.strip():
+                        self.inline.append(body)
+                    self._in_script = False
+                    self._buf = []
+
+        collector = InlineScriptCollector()
+        collector.feed(html)
+        inline = collector.inline
         self.assertTrue(inline, "viewer has no inline program")
         for source in ["v4-grid.js", "wasi-worker.js"]:
             self.assertIn(f'src="{source}"' if source == "v4-grid.js" else source, html)

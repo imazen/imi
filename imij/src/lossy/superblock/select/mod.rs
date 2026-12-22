@@ -43,6 +43,8 @@ pub(in crate::lossy) use transform::{Enc, Spectra, new_spectra};
 use super::*;
 use crate::lossy::trellis::{LossyTrellis, lane_neighbors, support};
 use coder::{Refs, ring_unit, unit_bits};
+#[cfg(not(feature = "std"))]
+use num_traits::Float as _;
 use transform::MCand;
 
 /// Flatness reference of the ringing weight, in squared first AC steps of

@@ -8,14 +8,22 @@ import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 const [web,url,out,engine='chromium']=process.argv.slice(2);mkdirSync(out,{recursive:false});
 const engines=await import(pathToFileURL(resolve(web,'node_modules/playwright-core/index.mjs')).href);
-const requests=[],events=[];let initial,afterZoom,port,crossPort;
+const requests=[],events=[],allowedSources=new Map();let initial,afterZoom,port,crossPort;
+const registerSource=resolved=>{
+ for(const [id,existing] of allowedSources)if(existing===resolved)return id;
+ const id=String(allowedSources.size);allowedSources.set(id,resolved);return id;
+};
 const handler=async(req,res)=>{
- const path=new URL(req.url,'http://fixture').pathname;
+ const reqUrl=new URL(req.url,'http://fixture');
+ const path=reqUrl.pathname;
  if(path!=='/archive'){
   try{
    if(path==='/image/image.json'){
     const catalog=JSON.parse(readFileSync(resolve(web,'image/image.json'),'utf8'));
-    const proxy=(source,stall=false)=>`http://127.0.0.1:${stall?crossPort:port}/archive?source=${encodeURIComponent(new URL(source,url))}${stall?'&stall=1':''}`;
+    const proxy=(source,stall=false)=>{
+     const id=registerSource(new URL(source,url).href);
+     return `http://127.0.0.1:${stall?crossPort:port}/archive?id=${id}${stall?'&stall=1':''}`;
+    };
     for(const scene of catalog.datasets)for(const [quality,levels] of Object.entries(scene.representations))for(const rep of Object.values(levels)){
      rep.url=proxy(rep.url||rep.file,quality==='lossless');if(rep.index)rep.index.url=proxy(rep.index.url);if(rep.bootstrap)rep.bootstrap.url=proxy(rep.bootstrap.url);
     }
@@ -27,14 +35,15 @@ const handler=async(req,res)=>{
   }catch{res.writeHead(404);res.end();}return;
  }
  if(req.method==='OPTIONS'){res.writeHead(204,{'access-control-allow-origin':'*','access-control-allow-methods':'GET,HEAD,OPTIONS','access-control-allow-headers':'Range,If-Range'});res.end();return;}
- const stalled=new URL(req.url,'http://fixture').searchParams.get('stall')==='1';
+ const stalled=reqUrl.searchParams.get('stall')==='1';
  const record={url:req.url,method:req.method,range:req.headers.range,closed:false,finished:false};if(stalled)requests.push(record);
  const controller=new AbortController();
  res.on('close',()=>{record.closed=true;record.finished=res.writableFinished;controller.abort();});
  try{
-  const target=new URL(req.url,'http://fixture').searchParams.get('source');
+  const target=allowedSources.get(reqUrl.searchParams.get('id'));
+  if(!target){res.writeHead(400).end('unknown fixture source');return;}
   const headers=req.headers.range?{Range:req.headers.range,'If-Range':req.headers['if-range']}:{};
-  const upstream=await fetch(target,{method:req.method,headers,signal:controller.signal});
+  const upstream=await fetch(target,{method:req.method,headers,redirect:'manual',signal:controller.signal});
   res.writeHead(upstream.status,{...Object.fromEntries(upstream.headers),'access-control-allow-origin':'*','access-control-expose-headers':'*'});res.flushHeaders();
   if(req.method==='HEAD'){res.end();return;}
   if(!stalled){await pipeline(Readable.fromWeb(upstream.body),res);return;}
