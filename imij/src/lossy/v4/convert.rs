@@ -468,11 +468,16 @@ pub(in crate::lossy) fn assemble_v4_payload(input: DirectV4Input<'_>) -> Result<
         }
     }
     sources.banks.remove(&0);
+    let tile_rows = if input.exact.is_some() {
+        stripe_count
+    } else {
+        k.max(1).min(stripe_count)
+    };
     let layout = TileLayout::new(
         input.ng as u32,
         stripe_count as u32,
         input.ng as u32,
-        stripe_count as u32,
+        tile_rows as u32,
         TileOrder::Raster,
     )?;
     let mut setup = Vec::new();
@@ -481,7 +486,7 @@ pub(in crate::lossy) fn assemble_v4_payload(input: DirectV4Input<'_>) -> Result<
         input.sb as u64,
         input.gcols as u64,
         input.ng as u64,
-        stripe_count as u64,
+        tile_rows as u64,
         0,
         input.params.entropy as u64,
     ] {
@@ -570,6 +575,9 @@ pub(in crate::lossy) fn assemble_v4_payload(input: DirectV4Input<'_>) -> Result<
         }
         blob(&mut plan, &counts);
     }
+    let total_groups = input.stripe_bytes.len();
+    let tile_groups = input.ng * tile_rows;
+    let mut tile = 0u64;
     writer.begin(0, &plan)?;
     let mut ordinal = 0u64;
     let mut exact_start = 0usize;
@@ -637,8 +645,14 @@ pub(in crate::lossy) fn assemble_v4_payload(input: DirectV4Input<'_>) -> Result<
             exact_start += count;
             ordinal += 1;
         }
+        let next_u = u + 1;
+        if input.exact.is_none() && next_u < total_groups && next_u.is_multiple_of(tile_groups) {
+            writer.end(tile)?;
+            tile += 1;
+            writer.begin(tile, &[])?;
+        }
     }
-    writer.end(0)?;
+    writer.end(tile)?;
     let mut converted = writer.finish()?;
     if sources.banks.contains(&1) {
         converted.extra_features = converted.extra_features.with(crate::Feature::SeedBank1);

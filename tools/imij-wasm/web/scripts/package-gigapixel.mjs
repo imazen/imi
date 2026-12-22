@@ -70,7 +70,7 @@ const archiveBrowser=existsSync(resolve(web,'archive/index.html'));
 if(archiveBrowser)for(const name of ['index.html','archive.css','browser.js','catalog.js','client.js','archive-worker.js'])assets.push([`archive/${name}`,resolve(web,'archive',name)]);
 if(archiveBrowser)for(const name of ['imij.js','imij_bg.wasm'])assets.push([`dist/pkg-archive/${name}`,resolve(pkg,'../pkg-archive',name)]);
 if(archiveBrowser&&existsSync(resolve(web,'archive/range-demand.js')))assets.push(['archive/range-demand.js',resolve(web,'archive/range-demand.js')]);
-for(const name of ['style.css','interaction-recorder.js','compact-trace.js','recorder-panel.js','gallery.js','tile-index.js','viewer.js','worker.js','range-source.js','decode-meter.js','transfer-meter.js','browser-memory.js','session-history.js','http-status.js','http-admission.js','range-broker.js','region-pool.js','decode-worker.js','view-plan.js','view-scheduler.js','overview-cache.js','download-pipeline.js','gestures.js','view-metrics.js','prefetch.js','codec-benchmark.js','codec-benchmark-worker.js','worker-tuner.js','codec-results.js','codec-implementations.js','codec-input.js','codec-imij.js','codec-fixtures.json'])assets.push([`gigapixel/${name}`,resolve(web,'gigapixel',name)]);
+for(const name of ['style.css','interaction-recorder.js','compact-trace.js','recorder-panel.js','gallery.js','tile-index.js','viewer.js','worker.js','range-source.js','decode-meter.js','transfer-meter.js','browser-memory.js','session-history.js','http-status.js','http-admission.js','range-broker.js','region-pool.js','decode-worker.js','view-plan.js','view-scheduler.js','overview-cache.js','download-pipeline.js','gestures.js','view-metrics.js','prefetch.js','codec-benchmark.js','codec-benchmark-worker.js','codec-rayon-worker.js','worker-tuner.js','codec-results.js','codec-implementations.js','codec-input.js','codec-imij.js','codec-fixtures.json'])assets.push([`gigapixel/${name}`,resolve(web,'gigapixel',name)]);
 if(nativeOnly||existsSync(resolve(web,'gigapixel/wasm-package.js')))assets.push(['gigapixel/wasm-package.js',resolve(web,'gigapixel/wasm-package.js')]);
 if(existsSync(resolve(web,'gigapixel/native-pyramid.js')))assets.push(['gigapixel/native-pyramid.js',resolve(web,'gigapixel/native-pyramid.js')]);
 if(existsSync(resolve(web,'gigapixel/native-warmup-worker.js')))assets.push(['gigapixel/native-warmup-worker.js',resolve(web,'gigapixel/native-warmup-worker.js')]);
@@ -80,19 +80,39 @@ for(const name of ['imij.js','imij_bg.wasm'])assets.push([`dist/pkg-simd/${name}
 for(const name of ['imij.js','imij_bg.wasm'])assets.push([`dist/pkg-relaxed/${name}`,resolve(pkg,'../pkg-relaxed',name)]);
 if(nativeOnly)for(const variant of ['simd','relaxed'])for(const name of ['imij.js','imij_bg.wasm'])
  assets.push([`dist/explorer/pkg-${variant}/${name}`,resolve(explorerDist,`pkg-${variant}`,name)]);
-const threadedRoot=resolve(nativeOnly?explorerDist:resolve(pkg,'..'),'pkg-threads');
-const threaded=existsSync(resolve(threadedRoot,'imij_bg.wasm'));
-if(threaded){
- const prefix=`dist/${nativeOnly?'explorer/':''}pkg-threads`;
- for(const name of ['imij.js','imij_bg.wasm'])assets.push([`${prefix}/${name}`,resolve(threadedRoot,name)]);
- for(const name of readdirSync(resolve(threadedRoot,'snippets'),{recursive:true}).sort()){
-  if(name.endsWith('.js'))assets.push([`${prefix}/snippets/${name}`,resolve(threadedRoot,'snippets',name)]);
+const includeThreadPkg=(rootDir,prefix)=>{
+ if(!existsSync(resolve(rootDir,'imij_bg.wasm')))return false;
+ for(const name of ['imij.js','imij_bg.wasm'])assets.push([`${prefix}/${name}`,resolve(rootDir,name)]);
+ for(const name of readdirSync(resolve(rootDir,'snippets'),{recursive:true}).sort()){
+  if(name.endsWith('.js'))assets.push([`${prefix}/snippets/${name}`,resolve(rootDir,'snippets',name)]);
  }
-}
+ return true;
+};
+const threadedRoot=resolve(nativeOnly?explorerDist:resolve(pkg,'..'),'pkg-threads');
+const threaded=includeThreadPkg(threadedRoot,`dist/${nativeOnly?'explorer/':''}pkg-threads`);
+const generalThreads=includeThreadPkg(resolve(pkg,'..','pkg-threads'),'dist/pkg-threads')|includeThreadPkg(resolve(pkg,'..','pkg-relaxed-threads'),'dist/pkg-relaxed-threads');
+// Hard size-explosion bounds: fail staging before deploy if any WASM binary or asset explodes.
+const MiB=1024*1024;
+const WASM_SIZE_BOUNDS={
+ 'dist/explorer/pkg-simd/imij_bg.wasm':2.2*MiB,
+ 'dist/explorer/pkg-relaxed/imij_bg.wasm':2.2*MiB,
+ 'dist/explorer/pkg-threads/imij_bg.wasm':2.6*MiB,
+ 'dist/pkg-simd/imij_bg.wasm':3.0*MiB,
+ 'dist/pkg-relaxed/imij_bg.wasm':3.0*MiB,
+ 'dist/pkg-threads/imij_bg.wasm':3.6*MiB,
+ 'dist/pkg-relaxed-threads/imij_bg.wasm':3.6*MiB,
+ 'dist/pkg-archive/imij_bg.wasm':6.2*MiB,
+};
+const MAX_PAGES_ASSET_BYTES=20*MiB;
 assets.push(['image/image.json',manifest]);
 const assetBytes=(name,path)=>name==='gigapixel/wasm-package.js'
  ?Buffer.from(readFileSync(path,'utf8').replace(/nativeOnly = (?:false|true)/,`nativeOnly = ${nativeOnly}`))
  :name==='image/image.json'?manifestBytes:name==='gigapixel/codec-fixtures.json'?resolvedJson(path):name.startsWith('imi/')?Buffer.from(siteText(siteSource(name,path))):readFileSync(path);
+for(const [name,path] of assets){
+ const bytes=assetBytes(name,path);
+ const limit=WASM_SIZE_BOUNDS[name]??MAX_PAGES_ASSET_BYTES;
+ if(bytes.byteLength>limit)throw Error(`size explosion guard: ${name} is ${(bytes.byteLength/MiB).toFixed(2)} MiB (limit ${(limit/MiB).toFixed(2)} MiB)`);
+}
 const fingerprint=createHash('sha256');fingerprint.update(`origins ${pageOrigin} ${dataOrigin?.origin??''}`);for(const [name,path] of assets){fingerprint.update(name);fingerprint.update(assetBytes(name,path));}
 const version=fingerprint.digest('hex').slice(0,16),prefix=`bundles/${version}`;
 mkdirSync(output,{recursive:false});const files=[];
@@ -180,8 +200,9 @@ writeFileSync(resolve(output,'404.html'),readFileSync(resolve(output,'imi/404.ht
 const gallery={datasets:data.datasets.map(({id,title,width,height,credit,sourceUrl,thumbnail,license,tags,collection})=>({id,title,width,height,credit,sourceUrl,thumbnail,license,tags,collection}))};
 for(const name of [`${prefix}/image/gallery.json`,'image/gallery.json']){writeFileSync(resolve(output,name),JSON.stringify(gallery));files.push(name);}
 // Immutable bundles can be cached; entry HTML is revalidated on navigation.
-const isolation=threaded?'  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: credentialless\n':'';
-writeFileSync(resolve(output,'_headers'),`/bundles/*\n  Cache-Control: public, max-age=31536000, immutable\n${isolation}/gigapixel/*\n  Cache-Control: no-cache\n${isolation}/archive/*\n  Cache-Control: no-cache\n`);
+const isolation=(threaded||generalThreads)?'  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: credentialless\n':'';
+const benchIsolation=generalThreads?`/imi/benchmarks.html\n  Cache-Control: no-cache\n${isolation}/imi/benchmarks\n  Cache-Control: no-cache\n${isolation}`:'';
+writeFileSync(resolve(output,'_headers'),`/bundles/*\n  Cache-Control: public, max-age=31536000, immutable\n${isolation}/gigapixel/*\n  Cache-Control: no-cache\n${isolation}${benchIsolation}/archive/*\n  Cache-Control: no-cache\n`);
 writeFileSync(resolve(output,'_redirects'),'/ /gigapixel/ 302\n');
 writeFileSync(resolve(output,'SHA256SUMS'),files.map(name=>`${createHash('sha256').update(readFileSync(resolve(output,name))).digest('hex')}  ${name}\n`).join(''));
 console.log(`Packaged ${files.length} assets in ${prefix}; retain earlier bundles and legacy root modules on deployment`);

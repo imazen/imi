@@ -689,3 +689,93 @@ fn ordinary_numeric_region_coalesces_selected_neighbors_without_reading_gaps() {
         }
     }
 }
+
+#[test]
+fn lossy_and_lossless_band_ranges_do_not_amplify() {
+    let info = ImageInfo::new(512, 1024, Channels::Rgb, SampleType::U8);
+    let mut pixels = vec![0u8; info.checked_buffer_len().unwrap()];
+    let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+    for y in 0..info.height as usize {
+        for x in 0..info.width as usize {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let n = (seed >> 56) as i32;
+            let i = (y * info.width as usize + x) * 3;
+            let base_r = ((x * 255 / 512) as i32 + ((y * 127 / 1024) as i32)) & 255;
+            let base_g = ((y * 255 / 1024) as i32 + ((x * 63 / 512) as i32)) & 255;
+            let base_b = (((x + y) * 191 / 1536) as i32) & 255;
+            pixels[i] = (base_r + (n & 31) - 16).clamp(0, 255) as u8;
+            pixels[i + 1] = (base_g + ((n >> 2) & 31) - 16).clamp(0, 255) as u8;
+            pixels[i + 2] = (base_b + ((n >> 4) & 31) - 16).clamp(0, 255) as u8;
+        }
+    }
+    let cases = [
+        (
+            "lossy-fastest",
+            ImiEncoderConfig::lossy(75.0)
+                .with_decode_speed(crate::DecodeSpeed::Fastest)
+                .with_effort(7.5),
+        ),
+        (
+            "lossy-balanced",
+            ImiEncoderConfig::lossy(75.0)
+                .with_decode_speed(crate::DecodeSpeed::Balanced)
+                .with_effort(7.5),
+        ),
+        (
+            "lossless-fastest",
+            ImiEncoderConfig::lossless().with_decode_speed(crate::DecodeSpeed::Fastest),
+        ),
+        (
+            "lossless-balanced",
+            ImiEncoderConfig::lossless()
+                .with_decode_speed(crate::DecodeSpeed::Balanced)
+                .with_effort(5.0),
+        ),
+    ];
+    for (name, base_cfg) in cases {
+        for with_csum in [false, true] {
+            let cfg = base_cfg.clone().with_checksum(with_csum).with_threads(4);
+            let file = cfg
+                .encode_samples_raw(crate::ImageRef::packed(&pixels, &info), &Default::default())
+                .unwrap();
+            let expected = crate::v1::decode(&file).unwrap().1;
+            let limits = crate::Limits {
+                verify_checksum: false,
+                ..crate::Limits::DEFAULT
+            };
+            let mut reader =
+                crate::region::RegionReader::open_with_limits(SliceReader::new(&file), &limits)
+                    .unwrap();
+            let mut planned_bytes = 0u64;
+            let mut reconstructed = vec![0u8; expected.len()];
+            let stride = info.row_bytes();
+            let mut y = 0u32;
+            while y < info.height {
+                let h = 128.min(info.height - y);
+                let rect = Rect::new(0, y, info.width, h);
+                let ranges = reader.region_ranges(rect).unwrap();
+                planned_bytes += ranges.iter().map(|r| r.end - r.start).sum::<u64>();
+                reader
+                    .decode_region(
+                        rect,
+                        &mut reconstructed[y as usize * stride..(y + h) as usize * stride],
+                        stride,
+                    )
+                    .unwrap();
+                y += h;
+            }
+            assert_eq!(
+                reconstructed, expected,
+                "{name} csum={with_csum} pixel diff"
+            );
+            let ratio = planned_bytes as f64 / file.len() as f64;
+            assert!(
+                ratio <= 1.20,
+                "{name} csum={with_csum}: band range amplification {ratio:.2}x (planned={planned_bytes}, file={})",
+                file.len()
+            );
+        }
+    }
+}

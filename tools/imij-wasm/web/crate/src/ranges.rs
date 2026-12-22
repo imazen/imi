@@ -214,19 +214,77 @@ impl ReadAt for BrowserSource {
     }
 }
 
+/// Retained per-worker RGBA scratch cap (matches `native_pyramid.rs`).
+#[cfg(feature = "full")]
+const MAX_RETAINED_SCRATCH: usize = 16 << 20;
+
+/// Verify the file's outer `cSUM` table (if present) across the entire byte
+/// slice in a single pass. Returns `true` if a `cSUM` was present and verified,
+/// `false` if the file declares no `cSUM`, or an error if corrupt.
+#[cfg(feature = "full")]
+#[wasm_bindgen(js_name = verifyFileChecksum)]
+pub fn verify_file_checksum(data: &[u8]) -> Result<bool, JsError> {
+    verify_file_checksum_raw(data).map_err(super::js_err)
+}
+
+#[cfg(feature = "full")]
+pub(crate) fn verify_file_checksum_raw(data: &[u8]) -> Result<bool, imij::Error> {
+    let mut limits = imij::Limits::DEFAULT;
+    limits.max_pixels = 120_000_000;
+    limits.max_bytes = (data.len() as u64).max(128 << 20);
+    limits.verify_checksum = true;
+    let mut reader = imij::region::RegionReader::open_with_limits(
+        imij::planes::SliceReader::new(data),
+        &limits,
+    )?;
+    if !reader.has_file_checksum() {
+        return Ok(false);
+    }
+    let skip = reader.file_checksum_chunk();
+    let total = data.len() as u64;
+    let chunk_cap = (1usize << 20).min(data.len().max(1));
+    let mut scratch = super::buffers::filled(chunk_cap, 0)?;
+    let mut spans = Vec::with_capacity(2);
+    match skip {
+        Some(csum) => {
+            if csum.start > 0 {
+                spans.push(0..csum.start);
+            }
+            if csum.end < total {
+                spans.push(csum.end..total);
+            }
+        }
+        None => spans.push(0..total),
+    }
+    for span in spans {
+        let mut at = span.start;
+        while at < span.end {
+            let n = ((span.end - at) as usize).min(scratch.len());
+            reader.read_verified_at(at, &mut scratch[..n])?;
+            at += n as u64;
+        }
+    }
+    Ok(true)
+}
+
 /// One retained indexed RGB8 reader. The caller supplies bounded cached ranges,
 /// not a whole-file buffer; no HTTP or filesystem behavior is hidden in Rust.
 #[cfg(feature = "full")]
 #[wasm_bindgen]
 pub struct RangeImage {
     reader: imij::region::RegionReader<BrowserReadAt>,
+    rgba: Vec<u8>,
 }
 
 #[wasm_bindgen]
 #[cfg(feature = "full")]
 impl RangeImage {
     #[wasm_bindgen(constructor)]
-    pub fn new(length: f64, read: Function) -> Result<RangeImage, JsError> {
+    pub fn new(
+        length: f64,
+        read: Function,
+        verify_checksum: Option<bool>,
+    ) -> Result<RangeImage, JsError> {
         if !length.is_finite()
             || length < 1.0
             || length.fract() != 0.0
@@ -238,7 +296,7 @@ impl RangeImage {
             let mut limits = imij::Limits::DEFAULT;
             limits.max_pixels = 16_777_216;
             limits.max_bytes = 128 << 20;
-            limits.verify_checksum = true;
+            limits.verify_checksum = verify_checksum.unwrap_or(true);
             limits
         };
         let reader = imij::region::RegionReader::open_with_limits(
@@ -250,13 +308,17 @@ impl RangeImage {
         if info.channels() != imij::Channels::Rgb || info.sample() != imij::SampleType::U8 {
             return Err(JsError::new("range viewer requires RGB8"));
         }
-        Ok(Self { reader })
+        Ok(Self {
+            reader,
+            rgba: Vec::new(),
+        })
     }
 
     pub fn info(&self) -> js_sys::Object {
         let out = js_sys::Object::new();
         super::set_info(&out, self.reader.info());
         super::set(&out, "indexed", self.reader.has_unit_table());
+        super::set(&out, "hasFileChecksum", self.reader.has_file_checksum());
         out
     }
 
@@ -280,6 +342,43 @@ impl RangeImage {
             .collect())
     }
 
+    fn decode_rgba_into(
+        &mut self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<usize, JsError> {
+        let rect = region_rect(x, y, width, height)?;
+        let stride = (width as usize)
+            .checked_mul(4)
+            .ok_or_else(|| JsError::new("region RGBA stride overflow"))?;
+        let rgba_len = stride
+            .checked_mul(height as usize)
+            .ok_or_else(|| JsError::new("region RGBA byte extent overflow"))?;
+        if self.rgba.len() < rgba_len {
+            self.rgba
+                .try_reserve_exact(rgba_len - self.rgba.len())
+                .map_err(|_| super::js_err(imij::Error::TooLarge))?;
+            self.rgba.resize(rgba_len, 0);
+        }
+        // Decode RGB8 directly into the RGBA8 stride (row_rgb <= row_rgba)
+        // and expand each row backwards in-place: zero intermediate RGB buffer.
+        let decoded = self
+            .reader
+            .decode_region(rect, &mut self.rgba[..rgba_len], stride);
+        if let Err(err) = decoded {
+            if self.rgba.capacity() > MAX_RETAINED_SCRATCH {
+                self.rgba = Vec::new();
+            }
+            return Err(super::js_err(err));
+        }
+        for row in self.rgba[..rgba_len].chunks_exact_mut(stride) {
+            super::buffers::expand_rgb8_row_to_rgba8_in_place(row, width as usize);
+        }
+        Ok(rgba_len)
+    }
+
     /// Decode the same RGB8 region as opaque RGBA8 code values for presentation.
     /// No CICP/ICC color transform or resampling is applied.
     #[wasm_bindgen(js_name = decodeRegionRgba)]
@@ -290,15 +389,36 @@ impl RangeImage {
         width: u32,
         height: u32,
     ) -> Result<Uint8ClampedArray, JsError> {
-        let pixels = self.region_pixels(x, y, width, height)?;
-        let mut info = self.reader.info().clone();
-        info.set_dimensions(width, height);
-        let rgba = super::to_rgba8(&info, &pixels).map_err(super::js_err)?;
-        let len_u32 =
-            u32::try_from(rgba.len()).map_err(|_| super::js_err(imij::Error::TooLarge))?;
+        let rgba_len = self.decode_rgba_into(x, y, width, height)?;
+        let len_u32 = u32::try_from(rgba_len).map_err(|_| super::js_err(imij::Error::TooLarge))?;
         let out = Uint8ClampedArray::new_with_length(len_u32);
-        out.copy_from(&rgba);
+        out.copy_from(&self.rgba[..rgba_len]);
+        if self.rgba.capacity() > MAX_RETAINED_SCRATCH {
+            self.rgba = Vec::new();
+        }
         Ok(out)
+    }
+
+    /// Decode directly into retained WASM scratch and return the byte offset
+    /// in linear memory so the worker can wrap a zero-copy `Uint8ClampedArray`
+    /// view for `createImageBitmap` without allocating a JS copy.
+    #[wasm_bindgen(js_name = decodeRegionRgbaPtr)]
+    pub fn decode_region_rgba_ptr(
+        &mut self,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> Result<u32, JsError> {
+        let _rgba_len = self.decode_rgba_into(x, y, width, height)?;
+        Ok(self.rgba.as_ptr() as usize as u32)
+    }
+
+    #[wasm_bindgen(js_name = releaseRgbaScratch)]
+    pub fn release_rgba_scratch(&mut self) {
+        if self.rgba.capacity() > MAX_RETAINED_SCRATCH {
+            self.rgba = Vec::new();
+        }
     }
 
     #[wasm_bindgen(js_name = decodeRegion)]
@@ -342,4 +462,38 @@ pub(super) fn region_rect(x: u32, y: u32, width: u32, height: u32) -> Result<Rec
         ));
     }
     Ok(Rect::new(x, y, width, height))
+}
+
+#[cfg(all(test, feature = "full"))]
+mod tests {
+    use super::verify_file_checksum_raw;
+    use imij::{Channels, ImageInfo, ImageRef, ImiEncoderConfig, Metadata, SampleType};
+
+    #[test]
+    fn verify_file_checksum_distinguishes_absent_valid_and_corrupt() {
+        let info = ImageInfo::new(64, 64, Channels::Rgb, SampleType::U8);
+        let px: Vec<u8> = (0..64 * 64 * 3)
+            .map(|i| ((i * 29 + 7) & 255) as u8)
+            .collect();
+        let plain = ImiEncoderConfig::lossless()
+            .with_effort(0.0)
+            .with_checksum(false)
+            .with_threads(1)
+            .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+            .unwrap();
+        assert_eq!(verify_file_checksum_raw(&plain), Ok(false));
+
+        let sealed = ImiEncoderConfig::lossless()
+            .with_effort(0.0)
+            .with_checksum(true)
+            .with_threads(1)
+            .encode_samples(ImageRef::packed(&px, &info), &Metadata::default())
+            .unwrap();
+        assert_eq!(verify_file_checksum_raw(&sealed), Ok(true));
+
+        let mut flipped = sealed.clone();
+        let mid = flipped.len() - 17;
+        flipped[mid] ^= 0x80;
+        assert!(verify_file_checksum_raw(&flipped).is_err());
+    }
 }

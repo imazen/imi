@@ -1,14 +1,14 @@
 import {requestModule} from '../src/compiled-module.js';
 import {explorerWasm,generalWasm,nativeOnly} from './wasm-package.js';
 // One synchronous SIMD decoder per worker. HTTP and shared caches stay in the coordinator.
-import {captureBootstrap,copyRgbRows} from './codec-input.js';
+import {captureBootstrap,copyRgbRows,ProbeMissError} from './codec-input.js';
 import {HttpRangeSource} from './range-source.js';
 const params=new URLSearchParams(location.search);
 const variant=params.get('variant')||'simd';
 const useGeneral=params.get('pkg')==='general';
 const wasmAsset=useGeneral?generalWasm:explorerWasm;
 const threads=variant.includes('threads')?Number(params.get('threads')||1):1;
-let wasm,RangeImage,RangePyramid,decode,decodeSealedTile;const contexts=new Map();
+let wasm,RangeImage,RangePyramid,decode,decodeSealedTile,verifyFileChecksum;const contexts=new Map();
 const littleEndian=new Uint8Array(Uint32Array.of(1).buffer)[0]===1;
 const MAX_SCRATCH_BYTES=16*1024*1024;
 let rgbaScratch=null,rgbaScratch32=null,sourceCanvas=null,sourceContext=null,displayCanvas=null,displayContext=null;
@@ -56,7 +56,7 @@ const ready=(async()=>{
   if(!['simd','relaxed','threads','relaxed-threads'].includes(variant))throw Error('Unknown Explorer package');
   if(variant.includes('threads')&&!crossOriginIsolated)throw Error('Rayon mode requires cross-origin isolation');
   const m=await import(wasmAsset(variant,'imij.js'));
-  RangeImage=m.RangeImage;RangePyramid=m.RangePyramid;decode=m.decode;decodeSealedTile=m.decodeSealedTile;
+  RangeImage=m.RangeImage;RangePyramid=m.RangePyramid;decode=m.decode;decodeSealedTile=m.decodeSealedTile;verifyFileChecksum=m.verifyFileChecksum;
   const module=params.get('compiled-module')==='1'?await requestModule(variant,wasmAsset(variant,'imij_bg.wasm')):undefined;
   const instance=await m.default(module?{module_or_path:module}:undefined);
   if(variant.includes('threads'))await m.initThreadPool(threads);
@@ -68,7 +68,34 @@ async function run({id,job}){
   await ready;
   if(!wasm)throw Error('decoder initialization failed');
   if(nativeOnly&&!useGeneral&&job.kind!=='native'&&job.kind!=='pixels')throw Error('Explorer requires V4 native IMI images');
-  if(job.kind==='index'){const result=captureBootstrap(new Uint8Array(job.encoded),job.sha256,RangeImage,job.regions||[]);postMessage({type:'result',id,...result,encoded:job.encoded,contextKeys:[],worker:location.href,wasmBytes:wasm.memory.buffer.byteLength},[result.bootstrap,job.encoded]);return;}
+  if(job.kind==='index'){
+    if(job.probe){
+      try{
+        const probe={length:job.probe.length,head:new Uint8Array(job.probe.head),tailStart:job.probe.tailStart,tail:new Uint8Array(job.probe.tail)};
+        const result=captureBootstrap(probe,job.sha256,RangeImage,job.regions||[],{verifyChecksum:true});
+        if(result.info?.hasFileChecksum){
+          postMessage({type:'result',id,needFull:true,contextKeys:[],worker:location.href,wasmBytes:wasm.memory.buffer.byteLength});
+          return;
+        }
+        postMessage({type:'result',id,...result,verifiedChecksum:false,contextKeys:[],worker:location.href,wasmBytes:wasm.memory.buffer.byteLength},[result.bootstrap]);
+        return;
+      }catch(e){
+        if(e instanceof ProbeMissError){
+          postMessage({type:'result',id,needFull:true,contextKeys:[],worker:location.href,wasmBytes:wasm.memory.buffer.byteLength});
+          return;
+        }
+        throw e;
+      }
+    }
+    const encoded=new Uint8Array(job.encoded);
+    let verifiedChecksum=false;
+    if(typeof verifyFileChecksum==='function'){
+      verifiedChecksum=!!verifyFileChecksum(encoded);
+    }
+    const result=captureBootstrap(encoded,job.sha256,RangeImage,job.regions||[],verifiedChecksum?{verifyChecksum:false}:{});
+    postMessage({type:'result',id,...result,verifiedChecksum,encoded:job.encoded,contextKeys:[],worker:location.href,wasmBytes:wasm.memory.buffer.byteLength},[result.bootstrap,job.encoded]);
+    return;
+  }
   let rgb,rgba,rgbaView,rgbaReader,missing=[],ms=0;const decodeSpans=[];
   if(job.kind==='pixels'){if(job.rgba)rgba=new Uint8ClampedArray(job.rgba);else rgb=new Uint8Array(job.rgb);}
   else if(job.kind==='tiles'){
@@ -110,7 +137,7 @@ async function run({id,job}){
           ?new RangePyramid(job.length,ctx.source.read,undefined,threads,job.verify)
           :RangePyramid.openProfile(job.codingProfile,job.length,ctx.source.read,undefined,threads,job.verify);
       }else{
-        ctx.reader??=new RangeImage(job.length,ctx.source.read);
+        ctx.reader??=new RangeImage(job.length,ctx.source.read,!job.verifiedChecksum);
       }
       if(job.kind==='native'){
         if(job.displayWidth&&!job.expectedHash&&!job.verify&&typeof ctx.reader.decodeRegionRgba==='function'){
@@ -126,7 +153,16 @@ async function run({id,job}){
           rgb=ctx.reader.decodeRegion(BigInt(job.viewId),job.x,job.y,job.width,job.height);
         }
       }
-      else if(job.output==='rgba')rgba=ctx.reader.decodeRegionRgba(job.x,job.y,job.width,job.height);
+      else if(job.output==='rgba'){
+        const canZeroCopy=job.displayWidth&&job.keepPixels===false&&!job.expectedHash&&!job.verify&&typeof createImageBitmap==='function'&&typeof ctx.reader.decodeRegionRgbaPtr==='function'&&!(typeof SharedArrayBuffer!=='undefined'&&wasm.memory.buffer instanceof SharedArrayBuffer);
+        if(canZeroCopy){
+          const ptr=ctx.reader.decodeRegionRgbaPtr(job.x,job.y,job.width,job.height);
+          rgbaView=new Uint8ClampedArray(wasm.memory.buffer,ptr,job.width*job.height*4);
+          rgbaReader=ctx.reader;
+        }else{
+          rgba=ctx.reader.decodeRegionRgba(job.x,job.y,job.width,job.height);
+        }
+      }
       else rgb=ctx.reader.decodeRegion(job.x,job.y,job.width,job.height);
     }catch(e){if(!ctx.source.pending.size)throw e;missing=[...ctx.source.pending.values()];ctx.source.pending.clear();}finally{ms=performance.now()-started;decodeSpans.push([performance.timeOrigin+started,performance.timeOrigin+performance.now()]);}
     // Retain the checked opening cache, not a second copy of fetched pixel payloads.

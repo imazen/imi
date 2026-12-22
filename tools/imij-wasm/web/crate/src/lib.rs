@@ -310,6 +310,81 @@ pub fn decode_sealed_tile(data: &[u8]) -> Result<js_sys::Object, JsError> {
 #[wasm_bindgen(js_name = decodeRgba)]
 pub fn decode_rgba(data: &[u8], threads: u32) -> Result<js_sys::Object, JsError> {
     let t0 = now_ms();
+    let header = imij::header(data).map_err(js_err)?;
+    if header.info.sample() == imij::SampleType::U8 && header.info.channels() == imij::Channels::Rgb
+    {
+        let w = header.info.width() as usize;
+        let h = header.info.height() as usize;
+        let pixels_u64 = u64::from(header.info.width()) * u64::from(header.info.height());
+        let stride = w
+            .checked_mul(4)
+            .ok_or_else(|| js_err(imij::Error::TooLarge))?;
+        let total = stride
+            .checked_mul(h)
+            .ok_or_else(|| js_err(imij::Error::TooLarge))?;
+        if pixels_u64 > imij::Limits::DEFAULT.max_pixels
+            || total as u64 > imij::Limits::DEFAULT.max_bytes
+        {
+            return Err(js_err(imij::Error::TooLarge));
+        }
+        let len_u32 = u32::try_from(total).map_err(|_| js_err(imij::Error::TooLarge))?;
+        #[cfg(feature = "threads")]
+        if threads > 1 {
+            let mut rgba = buffers::filled(total, 0).map_err(js_err)?;
+            let info = imij::decode_into_threads_with_limits(
+                data,
+                &mut rgba,
+                stride,
+                threads as usize,
+                &imij::Limits::DEFAULT,
+            )
+            .map_err(js_err)?;
+            use rayon::prelude::*;
+            rgba.par_chunks_exact_mut(stride).for_each(|row| {
+                buffers::expand_rgb8_row_to_rgba8_in_place(row, w);
+            });
+            let out = js_sys::Object::new();
+            set_info(&out, &info);
+            let array = js_sys::Uint8ClampedArray::new_with_length(len_u32);
+            array.copy_from(&rgba);
+            set(&out, "rgba", array);
+            set(&out, "threads", threads.max(1));
+            set(&out, "ms", now_ms() - t0);
+            return Ok(out);
+        }
+        return SERIAL_DECODE.with(|cell| {
+            let mut guard = cell.borrow_mut();
+            let ReusableDecode { session, pixels } = &mut *guard;
+            if pixels.len() < total {
+                let need = total - pixels.len();
+                pixels
+                    .try_reserve_exact(need)
+                    .map_err(|_| js_err(imij::Error::TooLarge))?;
+                pixels.resize(total, 0);
+            }
+            session.reset_usage();
+            let res = session
+                .decode_into_threads(data, &mut pixels[..total], stride, 1)
+                .map_err(js_err)
+                .map(|info| {
+                    for row in pixels[..total].chunks_exact_mut(stride) {
+                        buffers::expand_rgb8_row_to_rgba8_in_place(row, w);
+                    }
+                    let out = js_sys::Object::new();
+                    set_info(&out, &info);
+                    let array = js_sys::Uint8ClampedArray::new_with_length(len_u32);
+                    array.copy_from(&pixels[..total]);
+                    set(&out, "rgba", array);
+                    set(&out, "threads", threads.max(1));
+                    set(&out, "ms", now_ms() - t0);
+                    out
+                });
+            if pixels.capacity() > MAX_RETAINED_DECODE_PIXELS {
+                *pixels = Vec::new();
+            }
+            res
+        });
+    }
     with_decoded_pixels(data, threads, |info, pixels| {
         let out = js_sys::Object::new();
         set_info(&out, info);
