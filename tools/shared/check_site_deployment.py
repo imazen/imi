@@ -9,18 +9,35 @@ from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
 
+MAX_SINGLE_FILE_BYTES = 20 * 1024 * 1024  # Cloudflare Pages caps files at 25 MiB.
+MAX_STAGE_TOTAL_BYTES = 250 * 1024 * 1024
+
+
 def manifest_bytes(stage):
     stage = stage.resolve()
     rows = []
+    total_bytes = 0
     for path in sorted(p for p in stage.rglob("*") if p.is_file() and p.name != "SHA256SUMS"):
         name = path.relative_to(stage).as_posix()
         if not path.resolve().is_relative_to(stage) or "\n" in name or "\r" in name:
             raise ValueError(f"cannot publish staged path {name!r}")
+        size = path.stat().st_size
+        if size > MAX_SINGLE_FILE_BYTES:
+            raise ValueError(
+                f"size explosion guard: {name} is {size / (1024 * 1024):.2f} MiB "
+                f"(limit {MAX_SINGLE_FILE_BYTES / (1024 * 1024):.0f} MiB)"
+            )
+        total_bytes += size
         digest = hashlib.sha256()
         with path.open("rb") as stream:
             for chunk in iter(lambda: stream.read(1 << 20), b""):
                 digest.update(chunk)
         rows.append(f"{digest.hexdigest()}  {name}\n")
+    if total_bytes > MAX_STAGE_TOTAL_BYTES:
+        raise ValueError(
+            f"size explosion guard: total staged site is {total_bytes / (1024 * 1024):.1f} MiB "
+            f"(limit {MAX_STAGE_TOTAL_BYTES / (1024 * 1024):.0f} MiB)"
+        )
     if not rows:
         raise ValueError(f"empty site stage: {stage}")
     return "".join(rows).encode()

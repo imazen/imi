@@ -1,5 +1,5 @@
 import {RegionPool} from './region-pool.js';
-import {benchmarkRegions,copyOpaqueRgba} from './codec-input.js';
+import {benchmarkRegions,workerRegions,copyOpaqueRgba} from './codec-input.js';
 const hash=async bytes=>[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(v=>v.toString(16).padStart(2,'0')).join('');
 export async function verifyImi(decoded,fixture){
  if(decoded.verifyPixels){const actual=await decoded.verifyPixels();if(actual!==fixture.decodedRgbSha256)throw Error('IMI native/browser pixel mismatch');return actual;}
@@ -49,10 +49,47 @@ export class ImiDecoder {
  }
  close(){this.closed=true;this.outputs.clear();this.reject(Error('Decoder closed'));this.worker.terminate();for(const p of this.pending.values())p.reject(Error('Decoder closed'));this.pending.clear();}
 }
+export class ImiRayonDecoder {
+ constructor(threads=8,{keepPixels=false}={}){
+  const url=new URL('./codec-rayon-worker.js',import.meta.url);
+  url.searchParams.set('threads',String(threads));
+  this.worker=new Worker(url,{type:'module'});this.pending=new Map();this.outputs=new Map();this.seq=0;this.closed=false;
+  this.threads=threads;this.keepPixels=keepPixels;
+  this.ready=new Promise((resolve,reject)=>{this.resolve=resolve;this.reject=reject;});
+  this.worker.onmessage=async({data})=>{
+   if(data.type==='ready'){this.info=data.info;this.resolve(data.info);return;}
+   if(data.type==='ready-error'){this.reject(Error(data.error));return;}
+   const pending=this.pending.get(data.id);if(!pending){data.bitmap?.close();return;}
+   if(data.error){this.pending.delete(data.id);pending.reject(Error(data.error));return;}
+   if(data.bitmap){
+    if(this.closed||this.pending.get(data.id)!==pending){data.bitmap.close();return;}
+    this.pending.delete(data.id);
+    pending.resolve({bitmap:data.bitmap,workersUsed:data.threads||this.threads,requestedWorkers:this.threads,path:'rayon'});
+    return;
+   }
+   let bitmap;
+   try{
+    bitmap=await createImageBitmap(new ImageData(data.rgba,data.width,data.height),{colorSpaceConversion:'none',premultiplyAlpha:'none'});
+    if(this.closed||this.pending.get(data.id)!==pending){bitmap.close();return;}
+    this.pending.delete(data.id);this.outputs.set(data.id,data.rgba);
+    pending.resolve({bitmap,verifyPixels:()=>this.verify(data.id),workersUsed:data.threads||this.threads,requestedWorkers:this.threads,path:'rayon'});
+   }catch(error){bitmap?.close();this.pending.delete(data.id);pending.reject(error);}
+  };
+  this.worker.onerror=event=>{const error=Error(event.message);this.reject(error);for(const p of this.pending.values())p.reject(error);this.pending.clear();};
+ }
+ decode(bytes){if(this.closed)return Promise.reject(Error('Decoder closed'));const id=++this.seq,copy=bytes.slice(0);return new Promise((resolve,reject)=>{this.pending.set(id,{resolve,reject});this.worker.postMessage({id,bytes:copy,keepPixels:this.keepPixels},[copy]);});}
+ async verify(decodedId){
+  const rgba=this.outputs.get(decodedId);if(!rgba)throw Error('Missing decode verification');this.outputs.delete(decodedId);
+  const rgb=new Uint8Array(rgba.length/4*3);
+  for(let i=0,j=0;i<rgb.length;i+=3,j+=4){if(rgba[j+3]!==255)throw Error('IMI alpha mismatch');rgb[i]=rgba[j];rgb[i+1]=rgba[j+1];rgb[i+2]=rgba[j+2];}
+  return hash(rgb);
+ }
+ close(){this.closed=true;this.outputs.clear();this.reject(Error('Decoder closed'));this.worker.terminate();for(const p of this.pending.values())p.reject(Error('Decoder closed'));this.pending.clear();}
+}
 export class ImiRegionDecoder {
- constructor(workers,{trace=false,variant}={}){
+ constructor(workers,{trace=false,variant,keepPixels=true}={}){
   if(![1,2,4,8,16].includes(workers))throw Error('benchmark worker count');
-  this.pools=Array.from({length:workers},()=>new RegionPool(1,{allowOversubscription:true,variant,pkg:'general'}));this.seq=0;this.workers=workers;this.trace=trace;this.closed=false;this._liveBands=new Set();
+  this.pools=Array.from({length:workers},()=>new RegionPool(1,{allowOversubscription:true,variant,pkg:'general'}));this.seq=0;this.workers=workers;this.trace=trace;this.keepPixels=keepPixels;this.closed=false;this._liveBands=new Set();
   this.ready=Promise.all(this.pools.map(pool=>pool.ready())).then(groups=>{const info=groups.flat();if(info.length!==workers||info.some(r=>!r.ok||r.tier!=='wasm128'))throw Error('benchmark SIMD workers unavailable');return info;});
  }
  _trackBand(bitmap,failed){
@@ -65,17 +102,32 @@ export class ImiRegionDecoder {
   const trace=this.trace?{indexMs:0,rangeCopyMs:0,assemblyMs:0,bitmapMs:0,rangeBytes:0,jobs:[]}:null;
   const before=this.pools.map(pool=>pool.stats().workerDecodedPixels.reduce((n,v)=>n+v,0));
   const indexStarted=performance.now();
-  const regions=benchmarkRegions(fixture.width,fixture.height);
-  const opened=await this.pools[0].region({kind:'index',encoded:bytes.slice(0),sha256:fixture.sha256,regions});
+  const regions=this.keepPixels?benchmarkRegions(fixture.width,fixture.height):workerRegions(fixture.width,fixture.height,this.workers);
+  const PROBE_WINDOW=65536;
+  let opened;
+  if(!this.keepPixels&&bytes.byteLength>PROBE_WINDOW*4){
+   const tailStart=bytes.byteLength-PROBE_WINDOW;
+   opened=await this.pools[0].region({
+    kind:'index',sha256:fixture.sha256,regions,
+    probe:{length:bytes.byteLength,head:bytes.slice(0,PROBE_WINDOW),tailStart,tail:bytes.slice(tailStart)},
+   });
+   if(opened.needFull){
+    opened=await this.pools[0].region({kind:'index',encoded:bytes.slice(0),sha256:fixture.sha256,regions});
+   }
+  }else{
+   opened=await this.pools[0].region({kind:'index',encoded:bytes.slice(0),sha256:fixture.sha256,regions});
+  }
   if(trace)trace.indexMs=performance.now()-indexStarted;
   if(opened.info.width!==fixture.width||opened.info.height!==fixture.height)throw Error('IMI indexed geometry');
   if(opened.plans?.length!==regions.length)throw Error('IMI region plans');
-  const input=new Uint8Array(opened.encoded),key=`${fixture.sha256}:${++this.seq}`;
-  // RGBA bands are bitmaped on the main thread as each arrives (the WebKit
-  // main-thread constraint is preserved); RGB bands still assemble into the
+  const input=new Uint8Array(opened.encoded||bytes),key=`${fixture.sha256}:${++this.seq}`;
+  const verifiedChecksum=!!opened.verifiedChecksum;
+  const workerBitmap=!this.keepPixels;
+  // RGBA bands are bitmaped in workers when keepPixels=false (with main-thread
+  // fallback for WebKit or keepPixels=true); RGB bands still assemble into the
   // shared buffer below and use the single end-of-decode bitmap.
-  const bandBitmaps=this.workers>=4?[]:null,bands=this.workers>=4?[]:null,bandRecs=[];let bandFailed=false;
-  const rgba=this.workers>=4?null:new Uint8ClampedArray(fixture.width*fixture.height*4),rgbaBytes=rgba&&new Uint8Array(rgba.buffer);
+  const bandBitmaps=(this.workers>=4||workerBitmap)?[]:null,bands=(this.workers>=4||workerBitmap)?[]:null,bandRecs=[];let bandFailed=false;
+  const rgba=bandBitmaps?null:new Uint8ClampedArray(fixture.width*fixture.height*4),rgbaBytes=rgba&&new Uint8Array(rgba.buffer);
   let firstBandIssue=0;
   try{
   await Promise.all(regions.map(async (region,index)=>{
@@ -84,8 +136,18 @@ export class ImiRegionDecoder {
     const copyStarted=performance.now();
     const ranges=opened.plans[index].map(r=>({start:r.start,bytes:input.slice(r.start,r.end).buffer}));
     if(trace){trace.rangeCopyMs+=performance.now()-copyStarted;trace.rangeBytes+=ranges.reduce((n,r)=>n+r.bytes.byteLength,0);}
-    const result=await pool.region({kind:'range',output:bandBitmaps?'rgba':'rgb',key,sha256:fixture.sha256,length:input.length,bootstrap:opened.bootstrap,...region,ranges});
-    if(trace)trace.jobs.push({index,worker:index%this.workers,attempt:0,...region,ms:result.ms,spans:result.decodeSpans,complete:!!(result.rgba||result.pixels),missing:result.missing});
+    const job={kind:'range',output:bandBitmaps?'rgba':'rgb',key,sha256:fixture.sha256,length:input.length,bootstrap:opened.bootstrap,verifiedChecksum,...region,ranges};
+    if(workerBitmap){job.displayWidth=region.width;job.displayHeight=region.height;job.keepPixels=false;}
+    const result=await pool.region(job);
+    if(trace)trace.jobs.push({index,worker:index%this.workers,attempt:0,...region,ms:result.ms,spans:result.decodeSpans,complete:!!(result.bitmap||result.rgba||result.pixels),missing:result.missing});
+    if(result.bitmap&&bands){
+     const rec=this._trackBand(result.bitmap,bandFailed);
+     if(!rec)throw Error('Decoder closed');
+     bandRecs.push(rec);
+     bands[index]={x:region.x,y:region.y,width:region.width,height:region.height};
+     bandBitmaps[index]=Promise.resolve({bitmap:result.bitmap,x:region.x,y:region.y,width:region.width,height:region.height});
+     return;
+    }
     if(result.rgba){
      if(result.rgba.length!==region.width*region.height*4||region.x!==0||region.width!==fixture.width)throw Error('RGBA band extent');
      if(bands){
@@ -115,7 +177,7 @@ export class ImiRegionDecoder {
    if(this.closed){for(const b of bitmaps)b.bitmap.close();throw Error('Decoder closed');}
    this._releaseBands(bandRecs);
    if(trace){trace.bitmapTailMs=performance.now()-bitmapStarted;trace.bitmapMs=(trace.bitmapIssueMs||0)+trace.bitmapTailMs;if(firstBandIssue)trace.bitmapSpanMs=performance.now()-firstBandIssue;}
-   return {bitmap:null,bitmaps,bands,presentation:'worker-rgba',requestedWorkers:this.workers,workersUsed,path:'regions',maxInflight:stats.reduce((n,s)=>n+s.maxInflight,0),diagnostics:trace};
+   return {bitmap:null,bitmaps,bands,presentation:workerBitmap?'worker-bitmap':'worker-rgba',requestedWorkers:this.workers,workersUsed,path:'regions',maxInflight:stats.reduce((n,s)=>n+s.maxInflight,0),diagnostics:trace};
   }
   const bitmap=await createImageBitmap(new ImageData(rgba,fixture.width,fixture.height),{colorSpaceConversion:'none',premultiplyAlpha:'none'});
   if(trace)trace.bitmapMs=performance.now()-bitmapStarted;

@@ -19,16 +19,48 @@ export function benchmarkRegions(width,height){
  // Bound each band to128rows; benchmark4K/8K images provide at least16 independent jobs.
  const out=[];for(let y=0;y<height;y+=128)out.push({x:0,y,width,height:Math.min(128,height-y)});return out;
 }
-export function captureBootstrap(encoded,sha256,Reader,regions=[]){
+export function workerRegions(width,height,workers){
+ const base=benchmarkRegions(width,height);
+ if(!Number.isSafeInteger(workers)||workers<1)return base;
+ // Merge contiguous 128-row bands into balanced per-worker jobs (each <= 1024 rows)
+ // so each worker decodes one aligned band without extra round trips or split tiles.
+ const target=Math.min(base.length,Math.max(workers,Math.ceil(height/1024)));
+ if(target>=base.length)return base;
+ const out=[];
+ for(let i=0;i<target;i++){
+  const start=Math.floor(i*base.length/target),end=Math.floor((i+1)*base.length/target);
+  const first=base[start],last=base[end-1];
+  const h=last.y+last.height-first.y;
+  if(h<=1024)out.push({x:0,y:first.y,width,height:h});
+  else for(let j=start;j<end;j++)out.push(base[j]);
+ }
+ return out;
+}
+export class ProbeMissError extends Error {
+ constructor(){super('index probe missed middle byte range');this.name='ProbeMissError';}
+}
+export function captureBootstrap(encoded,sha256,Reader,regions=[],opts={}){
  if(!/^[0-9a-f]{64}$/.test(sha256))throw Error('benchmark image identity');
- const spans=new Map();const reader=new Reader(encoded.length,(offset,length)=>{
-  if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(length)||offset<0||length<0||offset+length>encoded.length)throw Error('benchmark input extent');
-  const bytes=encoded.subarray(offset,offset+length);if(length)spans.set(`${offset}:${length}`,{offset,bytes});return bytes;
- });
+ const sparse=!(encoded instanceof Uint8Array)&&encoded&&Number.isSafeInteger(encoded.length)&&encoded.head instanceof Uint8Array&&encoded.tail instanceof Uint8Array;
+ const totalLength=sparse?encoded.length:encoded.length;
+ const readSlice=(offset,length)=>{
+  if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(length)||offset<0||length<0||offset+length>totalLength)throw Error('benchmark input extent');
+  if(!sparse)return encoded.subarray(offset,offset+length);
+  if(offset+length<=encoded.head.length)return encoded.head.subarray(offset,offset+length);
+  if(offset>=encoded.tailStart)return encoded.tail.subarray(offset-encoded.tailStart,offset-encoded.tailStart+length);
+  throw new ProbeMissError();
+ };
+ const spans=new Map();
+ const read=(offset,length)=>{
+  const bytes=readSlice(offset,length);
+  if(length)spans.set(`${offset}:${length}`,{offset,bytes});
+  return bytes;
+ };
+ const reader=opts.verifyChecksum===undefined?new Reader(totalLength,read):new Reader(totalLength,read,opts.verifyChecksum);
  // Region plans read nothing from an indexed image; spans stay the opening reads.
  let info,plans;try{info=reader.info();plans=regions.map(r=>{const flat=reader.regionRanges(r.x,r.y,r.width,r.height),out=[];for(let i=0;i<flat.length;i+=2)out.push({start:flat[i],end:flat[i+1]});return out;});}finally{reader.free();}
  const size=52+[...spans.values()].reduce((n,s)=>n+12+s.bytes.length,0);if(size>16*1024*1024)throw Error('benchmark opening budget');
- const bytes=new Uint8Array(size),view=new DataView(bytes.buffer);bytes.set(new TextEncoder().encode('IMIRNG01'));view.setBigUint64(8,BigInt(encoded.length),true);
+ const bytes=new Uint8Array(size),view=new DataView(bytes.buffer);bytes.set(new TextEncoder().encode('IMIRNG01'));view.setBigUint64(8,BigInt(totalLength),true);
  bytes.set(Uint8Array.from(sha256.match(/../g),h=>parseInt(h,16)),16);view.setUint32(48,spans.size,true);
  let at=52;for(const s of spans.values()){view.setBigUint64(at,BigInt(s.offset),true);view.setUint32(at+8,s.bytes.length,true);bytes.set(s.bytes,at+12);at+=12+s.bytes.length;}
  return {bootstrap:bytes.buffer,info,plans};
