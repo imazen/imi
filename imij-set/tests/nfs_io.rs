@@ -1,13 +1,11 @@
-//! Tests for NFS-safe atomic file staging, single-FD concurrent `FileSource`,
-//! shared `Reader::clone_shared` index caching, and coalesced multi-blob reads.
+//! Tests for single-FD concurrent `FileSource`, shared `Reader::clone_shared`
+//! index caching, and coalesced multi-blob reads.
 
 use imij::planes::{ReadAt, SliceReader};
-use imij_set::{
-    EntryMetadata, FileSource, IndexPlacement, Limits, Reader, SetError, StagedFile, Summary,
-    Writer,
-};
+use imij_set::{EntryMetadata, FileSource, IndexPlacement, Reader, SetError, Summary, Writer};
 use std::cell::Cell;
-use std::fs;
+use std::fs::{self, File};
+use std::io::BufWriter;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -74,108 +72,6 @@ impl how_far::Stop for StopAfter {
             Ok(())
         }
     }
-}
-
-#[test]
-fn staged_file_publishes_atomically_refuses_clobber_and_cleans_aborted_parts() {
-    let dir = Scratch::new("staged");
-    let target = dir.0.join("dataset.imijset");
-    let stage_dir = dir.0.join("local-stage");
-    fs::create_dir_all(&stage_dir).unwrap();
-
-    // Unpublished drop removes its temporary file cleanly.
-    {
-        let staged = StagedFile::create_new(&target).unwrap();
-        let mut writer = Writer::new(staged)
-            .with_index_placement(IndexPlacement::AtCommit)
-            .unwrap()
-            .with_packed_index(true)
-            .unwrap();
-        writer
-            .insert(1, 5, 0, Summary::default(), &mut &b"hello"[..])
-            .unwrap();
-    }
-    assert!(!target.exists());
-    assert_eq!(
-        fs::read_dir(&dir.0)
-            .unwrap()
-            .filter(|e| e.as_ref().unwrap().file_type().unwrap().is_file())
-            .count(),
-        0,
-        "dropped unpublished StagedFile must remove .part file"
-    );
-
-    // Local staging dir streams to destination and publishes cleanly.
-    let staged = StagedFile::create_new_staged(&target, &stage_dir).unwrap();
-    let mut writer = Writer::new(staged)
-        .with_index_placement(IndexPlacement::AtCommit)
-        .unwrap()
-        .with_packed_index(true)
-        .unwrap();
-    for k in 0..64u64 {
-        let payload = vec![k as u8; 4096];
-        writer
-            .insert(
-                k,
-                payload.len() as u64,
-                0,
-                Summary::default(),
-                &mut payload.as_slice(),
-            )
-            .unwrap();
-    }
-    let (staged, _) = writer.finish().unwrap();
-    staged.publish().unwrap();
-    assert!(target.exists());
-    assert_eq!(
-        fs::read_dir(&stage_dir).unwrap().count(),
-        0,
-        "local staging dir must be empty after publish"
-    );
-
-    // create_new refuses to clobber existing target.
-    assert!(StagedFile::create_new(&target).is_err());
-
-    // replace atomically overwrites with new content.
-    let staged = StagedFile::replace_staged(&target, &stage_dir).unwrap();
-    let mut writer = Writer::new(staged)
-        .with_index_placement(IndexPlacement::AtCommit)
-        .unwrap()
-        .with_packed_index(true)
-        .unwrap();
-    writer
-        .insert(99, 7, 0, Summary::default(), &mut &b"updated"[..])
-        .unwrap();
-    let (staged, _) = writer.finish().unwrap();
-    staged.publish().unwrap();
-
-    let mut reader = Reader::open_file(&target).unwrap();
-    let entry = reader.get(99).unwrap().unwrap();
-    assert_eq!(reader.read_entry_bounded(&entry, 64).unwrap(), b"updated");
-    assert!(reader.get(0).unwrap().is_none());
-
-    // Cancelled publish_with_stop leaves existing target intact and removes staging files.
-    let staged = StagedFile::replace_staged(&target, &stage_dir).unwrap();
-    let mut writer = Writer::new(staged);
-    let big = vec![0x5Au8; 2 * 1024 * 1024];
-    writer
-        .insert(
-            1,
-            big.len() as u64,
-            0,
-            Summary::default(),
-            &mut big.as_slice(),
-        )
-        .unwrap();
-    let (staged, _) = writer.finish().unwrap();
-    let err = staged
-        .publish_with_stop(&StopAfter(AtomicUsize::new(0), 2))
-        .unwrap_err();
-    assert!(matches!(err.error(), SetError::Cancelled));
-    assert_eq!(fs::read_dir(&stage_dir).unwrap().count(), 0);
-    let mut reader = Reader::open_file(&target).unwrap();
-    let entry = reader.get(99).unwrap().unwrap();
-    assert_eq!(reader.read_entry_bounded(&entry, 64).unwrap(), b"updated");
 }
 
 #[test]
@@ -298,8 +194,8 @@ fn read_entries_bounded_coalesces_deduplicates_verifies_and_cancels() {
 fn clone_shared_shares_index_cache_and_reads_concurrently_over_single_file_source() {
     let dir = Scratch::new("shared");
     let path = dir.0.join("shared.imijset");
-    let staged = StagedFile::create_new(&path).unwrap();
-    let mut writer = Writer::new(staged)
+    let file = BufWriter::with_capacity(4 * 1024 * 1024, File::create(&path).unwrap());
+    let mut writer = Writer::new(file)
         .with_index_placement(IndexPlacement::AtCommit)
         .unwrap()
         .with_packed_index(true)
@@ -319,17 +215,14 @@ fn clone_shared_shares_index_cache_and_reads_concurrently_over_single_file_sourc
             )
             .unwrap();
     }
-    let (staged, _) = writer.finish().unwrap();
-    staged.publish().unwrap();
+    let (mut bw, _) = writer.finish().unwrap();
+    std::io::Write::flush(&mut bw).unwrap();
+    drop(bw);
 
     let source = FileSource::open(&path)
         .unwrap()
         .with_concurrency(NonZeroUsize::new(4).unwrap());
-    let mut limits = Limits::default();
-    limits.blob_gap = 64 * 1024;
-    let primary = Reader::open_with_tail(source, 1024 * 1024)
-        .unwrap()
-        .with_limits(limits);
+    let primary = Reader::open_with_tail(source, 1024 * 1024).unwrap();
 
     std::thread::scope(|scope| {
         let mut handles = Vec::new();

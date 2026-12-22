@@ -100,34 +100,4 @@ fn pack_list_and_verify_wide_digests() {
             String::from_utf8_lossy(&damaged.stderr).contains("entry 0: entry checksum mismatch")
         );
     }
-
-    // Verify --stage-dir publishes cleanly and leaves the staging dir empty.
-    let stage = scratch.0.join("stage");
-    fs::create_dir_all(&stage).unwrap();
-    let staged_archive = "staged.imijset";
-    let packed = scratch
-        .command()
-        .args([
-            "pack",
-            "--stage-dir",
-            stage.to_str().unwrap(),
-            staged_archive,
-            "first image.imij",
-            "scores.json",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        packed.status.success(),
-        "{}",
-        String::from_utf8_lossy(&packed.stderr)
-    );
-    assert_eq!(fs::read_dir(&stage).unwrap().count(), 0);
-    let verified = scratch
-        .command()
-        .args(["verify", staged_archive])
-        .output()
-        .unwrap();
-    assert!(verified.status.success());
-    assert_eq!(verified.stdout, b"Verified 2 entries (5 payload bytes).\n");
 }

@@ -55,13 +55,13 @@ disk cache by giving each worker the same directory and limits.
 `Dataset<S>` accepts any `imij::planes::ReadAt` source, including via
 `ZencodecReadAt`. Use `decode` for native sample types and image metadata,
 `copy_entry` for streaming verified encoded bytes to a sink, or `read_rgb8_into`
-for fixed-size packed batches. `NativeSource::file` (or `file_with_concurrency`)
-caches a 1 MiB tail buffer at open and executes multi-range `read_many_at`
-batches in parallel across a thread pool (default 8 threads; in Python, controlled
-by `requests=...`). `BatchReader` opens one primary `Dataset` and shares its
-immutable tail and validated index cache across workers via `clone_shared()`,
-resolving keys with `get_many` and fetching uncached still blobs in coalesced
-offset-sorted waves via `read_entries_bounded`. Each worker decodes with one
+for fixed-size packed batches. `NativeSource::file` (or `file_with_concurrency`) wraps `imij_set::FileSource`
+for single-FD lock-free `pread` and concurrent multi-range `read_many_at`
+(default 8 threads; in Python, controlled by `requests=...`). `BatchReader`
+opens one primary `Dataset` with a 1 MiB tail read and shares its immutable tail
+and validated index cache across workers via `clone_shared()`, resolving keys
+with `get_many` and fetching uncached still blobs in coalesced offset-sorted
+waves via `read_entries_bounded`. Each worker decodes with one
 codec thread and copies previously verified samples from earlier output slots
 within its part of a batch.
 `read_packed_into` matches an expected `ImageInfo`, including the standard

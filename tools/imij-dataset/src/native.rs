@@ -3,9 +3,9 @@ use crate::{
     packed_len, traced,
 };
 use imij::planes::ReadAt;
+use imij_set::FileSource;
 use rayon::prelude::*;
 use std::{
-    fs::File,
     io::{self, Read},
     num::NonZeroUsize,
     path::Path,
@@ -17,63 +17,12 @@ use std::{
 pub struct NativeSource(Arc<Transport>);
 
 enum Transport {
-    File(Local),
+    File(FileSource),
     Http(Http),
 }
 
-const DEFAULT_FILE_CONCURRENCY: usize = 8;
-const FILE_TAIL_BYTES: u64 = imij_set::DEFAULT_FILE_TAIL_BYTES;
+const FILE_TAIL_BYTES: u64 = 1024 * 1024;
 const HTTP_TAIL_BYTES: u64 = 64 * 1024;
-
-struct Local {
-    file: File,
-    len: u64,
-    tail: Vec<u8>,
-    pool: rayon::ThreadPool,
-    #[cfg(not(unix))]
-    cursor: std::sync::Mutex<()>,
-}
-
-impl Local {
-    fn read_file(&self, at: u64, out: &mut [u8]) -> io::Result<()> {
-        if out.is_empty() {
-            return Ok(());
-        }
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::FileExt::read_exact_at(&self.file, out, at)
-        }
-        #[cfg(not(unix))]
-        {
-            use std::io::{Seek, SeekFrom};
-            let _cursor = self
-                .cursor
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            (&self.file).seek(SeekFrom::Start(at))?;
-            (&self.file).read_exact(out)
-        }
-    }
-
-    fn read(&self, at: u64, out: &mut [u8]) -> io::Result<()> {
-        if out.is_empty() {
-            return Ok(());
-        }
-        let end = at
-            .checked_add(out.len() as u64)
-            .filter(|end| *end <= self.len)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "read past EOF"))?;
-        let tail_start = self.len - self.tail.len() as u64;
-        if let Some(start) = at.checked_sub(tail_start)
-            && end <= self.len
-        {
-            let start = start as usize;
-            out.copy_from_slice(&self.tail[start..start + out.len()]);
-            return Ok(());
-        }
-        self.read_file(at, out)
-    }
-}
 
 struct Http {
     url: String,
@@ -92,10 +41,12 @@ fn bad_response() -> io::Error {
 }
 
 impl NativeSource {
-    /// Open a local or network-mounted (e.g. NFS) archive file with a shared
-    /// 1 MiB tail buffer and default 8-way concurrent `read_many_at` fan-out.
+    /// Open a local or network-mounted (e.g. NFS) archive file with single-FD
+    /// lock-free `pread` and 8-way concurrent `read_many_at`.
     pub fn file(path: impl AsRef<Path>) -> Result<Self> {
-        Self::file_with_concurrency(path, NonZeroUsize::new(DEFAULT_FILE_CONCURRENCY).unwrap())
+        Ok(Self(Arc::new(Transport::File(
+            FileSource::open(path).map_err(traced)?,
+        ))))
     }
 
     /// Open a local or network-mounted archive file with explicit concurrent
@@ -104,25 +55,11 @@ impl NativeSource {
         path: impl AsRef<Path>,
         concurrent_requests: NonZeroUsize,
     ) -> Result<Self> {
-        let file = File::open(path).map_err(traced)?;
-        let len = file.metadata().map_err(traced)?.len();
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(concurrent_requests.get())
-            .build()
-            .map_err(traced)?;
-        let mut local = Local {
-            file,
-            len,
-            tail: Vec::new(),
-            pool,
-            #[cfg(not(unix))]
-            cursor: std::sync::Mutex::new(()),
-        };
-        let tail_start = len.saturating_sub(FILE_TAIL_BYTES);
-        let mut tail = vec![0; (len - tail_start) as usize];
-        local.read_file(tail_start, &mut tail).map_err(traced)?;
-        local.tail = tail;
-        Ok(Self(Arc::new(Transport::File(local))))
+        Ok(Self(Arc::new(Transport::File(
+            FileSource::open(path)
+                .map_err(traced)?
+                .with_concurrency(concurrent_requests),
+        ))))
     }
 
     pub(crate) fn preferred_tail_bytes(&self) -> u64 {
@@ -264,30 +201,27 @@ impl Http {
 impl ReadAt for NativeSource {
     fn len(&mut self) -> std::result::Result<u64, imij::Error> {
         match &*self.0 {
-            Transport::File(file) => Ok(file.len),
+            Transport::File(file) => file.clone().len(),
             Transport::Http(source) => Ok(source.len),
         }
     }
 
     fn read_exact_at(&mut self, at: u64, out: &mut [u8]) -> std::result::Result<(), imij::Error> {
         match &*self.0 {
-            Transport::File(file) => file.read(at, out),
-            Transport::Http(source) => source.pool.install(|| source.read(at, out)),
+            Transport::File(file) => file.clone().read_exact_at(at, out),
+            Transport::Http(source) => source
+                .pool
+                .install(|| source.read(at, out))
+                .map_err(|_| imij::Error::Read),
         }
-        .map_err(|_| imij::Error::Read)
     }
 
     fn read_many_at(
         &mut self,
         reqs: &mut [(u64, &mut [u8])],
     ) -> std::result::Result<(), imij::Error> {
-        if reqs.len() <= 1 {
-            for (at, out) in reqs {
-                self.read_exact_at(*at, out)?;
-            }
-            return Ok(());
-        }
         match &*self.0 {
+            Transport::File(file) => file.clone().read_many_at(reqs),
             Transport::Http(source) => source
                 .pool
                 .install(|| {
@@ -295,25 +229,6 @@ impl ReadAt for NativeSource {
                         .try_for_each(|(at, out)| source.read(*at, out))
                 })
                 .map_err(|_| imij::Error::Read),
-            Transport::File(source) => {
-                #[cfg(unix)]
-                {
-                    source
-                        .pool
-                        .install(|| {
-                            reqs.par_iter_mut()
-                                .try_for_each(|(at, out)| source.read(*at, out))
-                        })
-                        .map_err(|_| imij::Error::Read)
-                }
-                #[cfg(not(unix))]
-                {
-                    for (at, out) in reqs {
-                        source.read(*at, out).map_err(|_| imij::Error::Read)?;
-                    }
-                    Ok(())
-                }
-            }
         }
     }
 }

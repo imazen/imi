@@ -86,15 +86,6 @@ pub struct Limits {
     pub max_batch_read_bytes: u64,
     /// Maximum bytes in a merged lookup range. A larger gap never overrides this cap.
     pub max_merged_range_bytes: u64,
-    /// Adjacent blob reads in [`Reader::read_entries_bounded`] separated by at
-    /// most this many bytes are coalesced into one range read (up to
-    /// `max_merged_range_bytes`).
-    pub blob_gap: u64,
-    /// Maximum encoded index bytes retained in the shared index cache (separate
-    /// from the opening tail read).
-    pub max_index_cache_bytes: usize,
-    /// Maximum cached index ranges retained in the shared index cache.
-    pub max_index_cache_ranges: usize,
 }
 impl Default for Limits {
     fn default() -> Self {
@@ -105,9 +96,6 @@ impl Default for Limits {
             max_batch_pages: 1024,
             max_batch_read_bytes: 32 * 1024 * 1024,
             max_merged_range_bytes: 1024 * 1024,
-            blob_gap: 64 * 1024,
-            max_index_cache_bytes: INDEX_CACHE_BYTES,
-            max_index_cache_ranges: INDEX_CACHE_RANGES,
         }
     }
 }
@@ -174,18 +162,12 @@ impl IndexCache {
             self.ranges.push_back(range);
         }
     }
-    fn retain(
-        &mut self,
-        offset: u64,
-        bytes: Vec<u8>,
-        max_bytes: usize,
-        max_ranges: usize,
-    ) -> io::Result<()> {
+    fn retain(&mut self, offset: u64, bytes: Vec<u8>) -> io::Result<()> {
         let len = bytes.len();
-        if max_ranges == 0 || len > max_bytes {
+        if len > INDEX_CACHE_BYTES {
             return Ok(());
         }
-        while self.ranges.len() >= max_ranges || self.bytes + len > max_bytes {
+        while self.ranges.len() >= INDEX_CACHE_RANGES || self.bytes + len > INDEX_CACHE_BYTES {
             let Some(range) = self.ranges.pop_front() else {
                 break;
             };
@@ -210,7 +192,7 @@ impl Reader<crate::FileSource> {
     /// to share this reader across worker threads without reopening the file.
     pub fn open_file(path: impl AsRef<Path>) -> crate::SetResult<Self> {
         let source = crate::FileSource::open(path)?;
-        Self::open_with_tail(source, crate::DEFAULT_FILE_TAIL_BYTES)
+        Self::open_with_tail(source, crate::file_io::DEFAULT_FILE_TAIL_BYTES)
     }
 }
 impl<S: Clone> Reader<S> {
@@ -354,12 +336,7 @@ impl<S: ReadAt> Reader<S> {
         self.index_cache
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .retain(
-                offset,
-                bytes,
-                self.limits.max_index_cache_bytes,
-                self.limits.max_index_cache_ranges,
-            )
+            .retain(offset, bytes)
     }
     #[cfg(test)]
     fn index_cache_len(&self) -> usize {
@@ -1048,11 +1025,10 @@ impl<S: ReadAt> Reader<S> {
     /// Read and verify multiple entries in caller order using offset-sorted,
     /// gap-coalesced [`ReadAt::read_many_at`] range batches.
     ///
-    /// Identical entries in `entries` are fetched and hashed once. Adjacent
-    /// blobs within [`Limits::blob_gap`] are merged up to
-    /// [`Limits::max_merged_range_bytes`] so NFS and HTTP sources receive
-    /// full-size pipelined range requests instead of one small read per blob.
-    /// Every entry digest is verified before any bytes are returned.
+    /// Duplicate entries are fetched and hashed once. Adjacent blobs within
+    /// [`Limits::page_gap`] are merged up to [`Limits::max_merged_range_bytes`]
+    /// so NFS and HTTP sources receive full-size pipelined range requests.
+    /// Every digest is verified before any bytes are returned.
     pub fn read_entries_bounded(
         &mut self,
         entries: &[&Entry],
@@ -1072,10 +1048,9 @@ impl<S: ReadAt> Reader<S> {
         if entries.is_empty() {
             return Ok(Vec::new());
         }
-        // Validate every entry and check the aggregate byte budget before any IO.
-        let mut total_out_bytes: usize = 0;
-        let mut unique: Vec<(u64, u64, crate::Digest, usize)> = Vec::new();
-        let mut slot_to_unique =
+        let mut total_bytes: usize = 0;
+        let mut unique: Vec<(u64, u64, crate::Digest)> = Vec::new();
+        let mut slots =
             reserved(entries.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
         for entry in entries {
             crate::check_stop(stop)?;
@@ -1087,7 +1062,7 @@ impl<S: ReadAt> Reader<S> {
                     "entry exceeds usize"
                 )))
             })?;
-            total_out_bytes = total_out_bytes
+            total_bytes = total_bytes
                 .checked_add(len)
                 .filter(|&sum| sum <= max_total_bytes)
                 .ok_or_else(|| {
@@ -1096,195 +1071,140 @@ impl<S: ReadAt> Reader<S> {
                         "batch entries exceed caller byte limit"
                     )))
                 })?;
-            if let Some(pos) = unique.iter().position(|(off, l, dig, _)| {
-                *off == entry.offset && *l == entry.length && *dig == entry.checksum
-            }) {
-                unique[pos].3 += 1;
-                slot_to_unique.push(pos);
+            let key = (entry.offset, entry.length, entry.checksum);
+            if let Some(pos) = unique.iter().position(|u| *u == key) {
+                slots.push(pos);
             } else {
-                let pos = unique.len();
+                slots.push(unique.len());
                 unique
                     .try_reserve(1)
                     .map_err(|e| whereat::at!(crate::SetError::Io(allocation_error(e))))?;
-                unique.push((entry.offset, entry.length, entry.checksum, 1));
-                slot_to_unique.push(pos);
+                unique.push(key);
             }
         }
 
-        let mut payloads: Vec<Option<Vec<u8>>> =
+        let mut payloads: Vec<Vec<u8>> =
             reserved(unique.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
-        payloads.resize_with(unique.len(), || None);
-
-        // Verify empty blobs immediately and collect non-empty unique spans.
+        payloads.resize_with(unique.len(), Vec::new);
         let mut order: Vec<usize> =
             reserved(unique.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
-        for (idx, &(_, len, digest, _)) in unique.iter().enumerate() {
+        for (idx, &(_, len, digest)) in unique.iter().enumerate() {
             if len == 0 {
-                let hash = Hasher::new(digest.algorithm()).finish();
-                if hash != digest {
+                if Hasher::new(digest.algorithm()).finish() != digest {
                     return Err(whereat::at!(crate::SetError::Io(bad(
                         "entry checksum mismatch"
                     ))));
                 }
-                payloads[idx] = Some(Vec::new());
             } else {
                 order.push(idx);
             }
         }
-        order.sort_unstable_by_key(|&idx| (unique[idx].0, unique[idx].1));
+        order.sort_unstable_by_key(|&i| (unique[i].0, unique[i].1));
 
-        struct BlobRun {
-            start: u64,
-            end: u64,
-            members: Vec<usize>,
-        }
+        let gap = self.limits.page_gap;
         let max_range = self.limits.max_merged_range_bytes;
-        let gap = self.limits.blob_gap;
-        let max_gap_extra = self.limits.max_merged_range_bytes;
         let mut gap_used: u64 = 0;
-        let mut runs: Vec<BlobRun> = Vec::new();
+        let mut runs: Vec<(u64, u64, Vec<usize>)> = Vec::new();
         for idx in order {
-            let (off, len, _, _) = unique[idx];
+            let (off, len, _) = unique[idx];
             let end = add(off, len).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
-            let merged = if let Some(last) = runs.last_mut() {
-                let extra = off.saturating_sub(last.end);
-                let new_end = last.end.max(end);
-                if off <= last.end.saturating_add(gap)
-                    && new_end.saturating_sub(last.start) <= max_range
-                    && gap_used.saturating_add(extra) <= max_gap_extra
+            if let Some(last) = runs.last_mut() {
+                let extra = off.saturating_sub(last.1);
+                let new_end = last.1.max(end);
+                if off <= last.1.saturating_add(gap)
+                    && new_end - last.0 <= max_range
+                    && gap_used.saturating_add(extra) <= max_range
                 {
-                    last.end = new_end;
-                    last.members.push(idx);
-                    gap_used = gap_used.saturating_add(extra);
-                    true
-                } else {
-                    false
+                    last.1 = new_end;
+                    last.2.push(idx);
+                    gap_used += extra;
+                    continue;
                 }
-            } else {
-                false
-            };
-            if !merged {
-                runs.push(BlobRun {
-                    start: off,
-                    end,
-                    members: vec![idx],
-                });
             }
+            runs.push((off, end, vec![idx]));
         }
 
-        // Fetch coalesced spans in waves when cancellation is enabled, or in one
-        // concurrent `read_many_at` batch when unstoppable.
-        let stop_wave_bytes: u64 = 4 * 1024 * 1024;
-        let mut run_idx = 0;
-        while run_idx < runs.len() {
+        let mut bufs: Vec<Vec<u8>> =
+            reserved(runs.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+        for &(start, end, _) in &runs {
             crate::check_stop(stop)?;
-            let wave_start = run_idx;
-            let mut wave_bytes: u64 = 0;
-            while run_idx < runs.len() {
-                let span_len = runs[run_idx].end - runs[run_idx].start;
-                if stop.may_stop()
-                    && run_idx > wave_start
-                    && wave_bytes.saturating_add(span_len) > stop_wave_bytes
-                {
-                    break;
-                }
-                wave_bytes = wave_bytes.saturating_add(span_len);
-                run_idx += 1;
-                if stop.may_stop() && span_len > 1024 * 1024 {
-                    break;
-                }
-            }
-            let wave = &runs[wave_start..run_idx];
-            let mut bufs: Vec<Vec<u8>> =
-                reserved(wave.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
-            for r in wave {
-                crate::check_stop(stop)?;
-                let span_len = usize::try_from(r.end - r.start).map_err(|_| {
-                    whereat::at!(crate::SetError::Io(bad("blob range exceeds usize")))
-                })?;
-                bufs.push(zeroed(span_len).map_err(|e| whereat::at!(crate::SetError::Io(e)))?);
-            }
-            if stop.may_stop() && wave.len() == 1 && (wave[0].end - wave[0].start) > 1024 * 1024 {
-                let r = &wave[0];
-                let buf = &mut bufs[0];
+            let span = usize::try_from(end - start)
+                .map_err(|_| whereat::at!(crate::SetError::Io(bad("blob range exceeds usize"))))?;
+            bufs.push(zeroed(span).map_err(|e| whereat::at!(crate::SetError::Io(e)))?);
+        }
+        if stop.may_stop() {
+            for ((start, _, _), buf) in runs.iter().zip(&mut bufs) {
                 let mut pos = 0usize;
                 while pos < buf.len() {
                     crate::check_stop(stop)?;
                     let n = (buf.len() - pos).min(256 * 1024);
                     self.source
-                        .read_exact_at(r.start + pos as u64, &mut buf[pos..pos + n])
+                        .read_exact_at(*start + pos as u64, &mut buf[pos..pos + n])
                         .map_err(|e| whereat::at!(crate::SetError::Io(source_error(e))))?;
                     pos += n;
                 }
-            } else {
-                let mut requests =
-                    reserved(wave.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
-                requests.extend(
-                    wave.iter()
-                        .zip(&mut bufs)
-                        .map(|(r, b)| (r.start, b.as_mut_slice())),
-                );
-                self.source
-                    .read_many_at(&mut requests)
-                    .map_err(|e| whereat::at!(crate::SetError::Io(source_error(e))))?;
             }
-            crate::check_stop(stop)?;
-            for (r, buf) in wave.iter().zip(bufs) {
-                if r.members.len() == 1 {
-                    let uid = r.members[0];
-                    let (off, len, digest, _) = unique[uid];
-                    if off == r.start && off + len == r.end {
-                        crate::check_stop(stop)?;
-                        let mut hash = Hasher::new(digest.algorithm());
-                        hash.update(&buf);
-                        if hash.finish() != digest {
-                            return Err(whereat::at!(crate::SetError::Io(bad(
-                                "entry checksum mismatch"
-                            ))));
-                        }
-                        payloads[uid] = Some(buf);
-                        continue;
-                    }
+        } else if !runs.is_empty() {
+            let mut reqs =
+                reserved(runs.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+            reqs.extend(
+                runs.iter()
+                    .zip(&mut bufs)
+                    .map(|((s, _, _), b)| (*s, b.as_mut_slice())),
+            );
+            self.source
+                .read_many_at(&mut reqs)
+                .map_err(|e| whereat::at!(crate::SetError::Io(source_error(e))))?;
+        }
+
+        for ((start, end, members), buf) in runs.into_iter().zip(bufs) {
+            if members.len() == 1
+                && unique[members[0]].0 == start
+                && start + unique[members[0]].1 == end
+            {
+                crate::check_stop(stop)?;
+                let digest = unique[members[0]].2;
+                let mut hash = Hasher::new(digest.algorithm());
+                hash.update(&buf);
+                if hash.finish() != digest {
+                    return Err(whereat::at!(crate::SetError::Io(bad(
+                        "entry checksum mismatch"
+                    ))));
                 }
-                for &uid in &r.members {
-                    crate::check_stop(stop)?;
-                    let (off, len, digest, _) = unique[uid];
-                    let rel = usize::try_from(off - r.start)
-                        .map_err(|_| whereat::at!(crate::SetError::Io(bad("blob range offset"))))?;
-                    let blen = usize::try_from(len)
-                        .map_err(|_| whereat::at!(crate::SetError::Io(bad("blob length"))))?;
-                    let slice = &buf[rel..rel + blen];
-                    let mut hash = Hasher::new(digest.algorithm());
-                    hash.update(slice);
-                    if hash.finish() != digest {
-                        return Err(whereat::at!(crate::SetError::Io(bad(
-                            "entry checksum mismatch"
-                        ))));
-                    }
-                    let mut owned =
-                        reserved(blen).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
-                    owned.extend_from_slice(slice);
-                    payloads[uid] = Some(owned);
+                payloads[members[0]] = buf;
+                continue;
+            }
+            for uid in members {
+                crate::check_stop(stop)?;
+                let (off, len, digest) = unique[uid];
+                let rel = (off - start) as usize;
+                let slice = &buf[rel..rel + len as usize];
+                let mut hash = Hasher::new(digest.algorithm());
+                hash.update(slice);
+                if hash.finish() != digest {
+                    return Err(whereat::at!(crate::SetError::Io(bad(
+                        "entry checksum mismatch"
+                    ))));
                 }
+                let mut owned =
+                    reserved(slice.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+                owned.extend_from_slice(slice);
+                payloads[uid] = owned;
             }
         }
 
-        // Assemble results in caller order, moving the payload on the last use.
-        let mut remaining_uses: Vec<usize> = unique.iter().map(|u| u.3).collect();
-        let mut out: Vec<Vec<u8>> =
-            reserved(entries.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
-        for uid in slot_to_unique {
-            remaining_uses[uid] -= 1;
-            let data = if remaining_uses[uid] == 0 {
-                payloads[uid].take().unwrap()
+        let mut uses = vec![0usize; unique.len()];
+        for &u in &slots {
+            uses[u] += 1;
+        }
+        let mut out = reserved(entries.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+        for u in slots {
+            uses[u] -= 1;
+            if uses[u] == 0 {
+                out.push(std::mem::take(&mut payloads[u]));
             } else {
-                let src = payloads[uid].as_ref().unwrap();
-                let mut dup =
-                    reserved(src.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
-                dup.extend_from_slice(src);
-                dup
-            };
-            out.push(data);
+                out.push(payloads[u].clone());
+            }
         }
         Ok(out)
     }

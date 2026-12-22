@@ -31,7 +31,7 @@ mod sequence;
 mod wire;
 mod writer;
 pub use fields::{BlobMetadata, BlobRef, Score};
-pub use file_io::{DEFAULT_FILE_TAIL_BYTES, DEFAULT_WRITE_BUFFER_BYTES, FileSource, StagedFile};
+pub use file_io::FileSource;
 use how_far::ProgressExt;
 pub use how_far::{NoPulse, Pulse, Stop, Unstoppable};
 pub use imij::{Digest, HashAlgorithm};
