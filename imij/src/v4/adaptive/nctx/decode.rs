@@ -59,6 +59,7 @@ struct Layout {
     rows: usize,
     channels_enum: Channels,
     channels: usize,
+    is_f16: bool,
     const_alpha: Option<u16>,
     stride: usize,
     adaptive_allowed: bool,
@@ -135,6 +136,7 @@ pub(crate) fn decode_group_after_select(
         rows,
         channels_enum,
         channels,
+        is_f16: sample == SampleType::F16,
         const_alpha,
         stride,
         adaptive_allowed,
@@ -160,6 +162,7 @@ fn decode<T: Sample>(
         channels_enum,
         stride,
         channels,
+        is_f16,
         const_alpha,
         adaptive_allowed,
         allow_const_slot,
@@ -489,7 +492,7 @@ fn decode<T: Sample>(
                     &widths,
                 );
             }
-            write_row_u16(&planes[..channels], decor, &widths, dst_row);
+            write_row_u16(&planes[..channels], decor, is_f16, &widths, dst_row);
         }
 
         if rgb_coded && channels == 3 {
@@ -571,10 +574,17 @@ fn unpredict_coded_slots_u16<T: Sample>(
     }
 }
 
-fn write_row_u16<T: Sample>(planes: &[Plane<T>], decor: u8, widths: &[u32; LANES], dst: &mut [u8]) {
+fn write_row_u16<T: Sample>(
+    planes: &[Plane<T>],
+    decor: u8,
+    is_f16: bool,
+    widths: &[u32; LANES],
+    dst: &mut [u8],
+) {
     let bps = core::mem::size_of::<T>();
     let n = planes.len();
-    if n == 3
+    if !is_f16
+        && n == 3
         && (decor == 0 || decor == SUB_GREEN)
         && simd::write_rgb16_row(
             [
@@ -589,6 +599,13 @@ fn write_row_u16<T: Sample>(planes: &[Plane<T>], decor: u8, widths: &[u32; LANES
     {
         return;
     }
+    let unorder = |v: T| {
+        if is_f16 {
+            T::from_u16(crate::mapping::f16_order(v.to_u16()))
+        } else {
+            v
+        }
+    };
     let steps = planes[0].current.len();
     let mut offset = 0;
     for (lane, &width) in widths.iter().enumerate() {
@@ -597,7 +614,7 @@ fn write_row_u16<T: Sample>(planes: &[Plane<T>], decor: u8, widths: &[u32; LANES
             let g = planes[0].current[x][lane];
             let px = &mut dst[offset..offset + n * bps];
             if n == 1 {
-                g.write(px);
+                unorder(g).write(px);
             } else {
                 let (r, b) = if decor == SUB_GREEN {
                     (
@@ -607,11 +624,11 @@ fn write_row_u16<T: Sample>(planes: &[Plane<T>], decor: u8, widths: &[u32; LANES
                 } else {
                     (planes[1].current[x][lane], planes[2].current[x][lane])
                 };
-                r.write(px);
-                g.write(&mut px[bps..]);
-                b.write(&mut px[2 * bps..]);
+                unorder(r).write(px);
+                unorder(g).write(&mut px[bps..]);
+                unorder(b).write(&mut px[2 * bps..]);
                 if n == 4 {
-                    planes[3].current[x][lane].write(&mut px[3 * bps..]);
+                    unorder(planes[3].current[x][lane]).write(&mut px[3 * bps..]);
                 }
             }
             offset += n * bps;

@@ -360,9 +360,9 @@ bytes:
      decoder reads LSB-first (`rev = reverse_bits_u16(code) >> (16 - len)`).
 3. **12-lane bit streams (reverse output order):**
    - The remaining bytes after the code-length header end with `22` bytes
-     (`11 × u16 LE`) giving the exact byte lengths `lane_len[0..11]` of lanes
-     `0..11`. Require `sum(lane_len[0..11]) <= remaining.len() - 22`; lane `11`
-     consumes the remaining payload bytes before those 22 size bytes.
+     (`11 × u16 LE`) giving the explicit byte lengths for lanes `0` through `10`
+     (`lane_len[0..=10]`). Require `sum(lane_len[0..=10]) <= remaining.len() - 22`;
+     infer lane `11` as the remaining payload bytes before those 22 size bytes.
    - Each lane `k ∈ 0..12` reads bits LSB-first from its own byte slice
      `lane_buf[k][0..lane_len[k]]` (bit 0 of byte 0 first).
    - Symbols are written into `output` in **reverse order**, round-robin across
