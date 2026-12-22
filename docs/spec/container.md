@@ -406,3 +406,47 @@ plane-pair convention (roles 12 and 13 in the plane directory,
 [Planes and ROI](planes.md)), not a sample type.
 The design, the profile choice and measurements are in
 [Sample types](numeric.md).
+
+## Complete end-to-end byte walkthrough
+
+### Minimal 1×1 Gray U8 Zstd file (129 bytes, pixel `0x42`)
+
+```text
+Offset  Bytes                                             Meaning
+0x00    89 49 4d 49 0d 0a 1a 0a                           Frozen v1 signature
+0x08    08                                                header_len = 8
+0x09    01                                                version = 1
+0x0a    0c                                                present = 0x0C (bit 2 features + bit 3 channels)
+0x0b    80 80 08                                          features = 1 << 17 (zstd_groups)
+0x0e    01                                                channels = 1 (Gray; default coding=0, sample=U8)
+0x0f    01 01                                             width = 1, height = 1
+0x11    44 41 54 41                                       chunk tag = "DATA"
+0x15    6c                                                chunk_len_plus_1 = 108 => DATA payload = 107 bytes
+0x16    0c                                                setup_len = 12 bytes (0x17..0x22)
+0x17    01 40 00                                          tile_cols=1, tile_rows=64, tile_order=0
+0x1a    0c 01 01 00 04 01 01 10                           numeric head: present=0x0C (H_NO_RANS|H_ZSTD_GROUPS),
+                                                          lanes=1, stripe_rows=1, group_cols=0,
+                                                          scoped_checks: scopes=4 (encoded objects), count=1, suite=1 (XXH3-128), width=16, param_len=0
+0x23    02 16 15 ...                                      directory placement = 2 (Front), len=22, 1-tile front uIDX (kind 21)
+0x3b    41 11 00 [16-byte XXH3-128]                       TILE_BEGIN (kind 65, len=17): tile_id=0 + scope-2 digest
+0x4e    3b 1c 00 02                                       UNIT_STRIPE (kind 59, len=28): unit_id=0, selector=0x02 (filter 0 Raw, method 2 Zstd)
+0x52    28 b5 2f fd 20 01 0b 00 00 42                     Zstd single-segment frame (content_size=1, raw block => 0x42)
+0x5c    [16-byte XXH3-128]                                UNIT_STRIPE scope-2 encoded-object digest
+0x6c    43 13 00 31 01 [16-byte XXH3-128]                 TILE_END (kind 67, len=19): tile_id=0, bytes_before_end=49, child_count=1 + digest
+```
+
+Note the two length conventions: the outer `DATA` chunk encodes `len + 1` (`0x6c = 108`
+for a 107-byte bounded payload; `0x00` means an **open** `DATA` chunk extending until a
+sentinel or tail `uIDX`), whereas `setup_len` (`0x0c = 12`) and framed object lengths
+(`kind`, `len`, `body` inside `DATA`) are exact byte lengths without `+ 1`.
+
+### Open `DATA` with tail `uIDX`
+
+When streaming forward without knowing total `DATA` length upfront, write:
+1. `DATA` chunk header with `len_plus_1 = 0x00` (open `DATA`),
+2. `setup_len`, `immutable_setup`, and `directory_placement = 1` (Tail),
+3. All framed objects (`TILE_BEGIN`, units, `TILE_END`, ...) consecutively,
+4. Explicit end-of-DATA marker object `kind = 0, len = 0` (`00 00`),
+5. A bounded `uIDX` chunk (`"uIDX"`, `len_plus_1`, directory entries whose relative
+   offsets are measured from the first byte after `directory_placement`, i.e., byte 0 of
+   the first framed object!).

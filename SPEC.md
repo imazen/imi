@@ -29,7 +29,7 @@ Follow the wire in file order:
 | Coding / payload | Authoritative chapters |
 |---|---|
 | Numeric / lossless (rANS) | [Numeric setup & adaptive models](docs/spec/numeric.md) · [Lossless reconstruction](docs/spec/lossless.md) · [rANS, tokens & seed banks](docs/spec/entropy.md) · [Template palettes](docs/spec/special.md) |
-| Byte-filtered lossless | [Group selector & limits](docs/spec/filters.md) · [Shared filters 0–24](docs/spec/byte-filters.md) · [Zstd frames](docs/spec/zstd.md) · [Byte packing, MinLZ & misa77](docs/spec/byte-pack.md) |
+| Byte-filtered lossless | [Group selector & limits](docs/spec/filters.md) · [Shared filters 0–24](docs/spec/byte-filters.md) · [Zstd frames](docs/spec/zstd.md) · [Byte packing & MinLZ](docs/spec/byte-pack.md) · [misa77 v0.9.0](docs/spec/misa77.md) |
 | Lossy (XYB & QYbr) | [Lossy setup, color & settings](docs/spec/settings.md) · [Quantization, AC entropy & transforms](docs/spec/transforms.md) · [rANS & seed bank 1](docs/spec/entropy.md) |
 | Sequences, planes & science | [Frames & pages](docs/spec/sequences.md) · [Planar images & plane sets](docs/spec/planes.md) · [Science records](docs/spec/science.md) · [Float guarantees](docs/spec/bounds.md) |
 | Integrity & metadata | [cSUM, pSUM & algorithms](docs/spec/integrity.md) · [Counted scoped checks](docs/spec/scopes.md) · [Metadata & attachments](docs/spec/metadata.md) |

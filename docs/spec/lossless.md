@@ -105,6 +105,14 @@ its real precision whether it is MSB-aligned (Shift), bit-replicated
 how 0/max alpha codes as a 1-bit channel. The encoder picks the smallest
 `bits` whose mapping reproduces every sample exactly.
 
+**Const vs depth-0 `Lsb` slots:** `MapMode::Const` (mode `4`, valid only for
+alpha or 64-bit lo words) omits the channel from the slot list completely (so
+an RGBA image with `Const` alpha has **3** coded slots and **3** models, never
+4). By contrast, an ordinary `MapMode::Lsb` (mode `0`) with `bits = 0` IS a
+present coded slot in the slot list and carries a model whose hybrid-integer
+value alphabet has `2^0 = 1` value symbol (symbol `0`) followed by its run
+tokens (`k = 0, m = 0`).
+
 Samples are first mapped to order-preserving unsigned integers (each an
 involution); maps apply to the result `o`:
 
@@ -118,6 +126,21 @@ involution); maps apply to the result `o`:
   kind (u64: `h`; i64: `h ^ 0x8000_0000`; f64: the f32 map on `h`); the lo
   word is coded as is (`o = l`). Float maps 5 and 6 do not apply to either
   word.
+
+> **Baseline vs wide byte-filter float order maps (do not confuse!):**
+> Baseline rANS (`lossless.md`) flips only the low `D - 1` bits of negatives
+> (an involution that keeps the sign bit); wide byte filters 12–13
+> ([byte-filters.md](byte-filters.md#wide-words)) flip all bits of negatives
+> and flip the sign bit of non-negatives (`!v` vs `v ^ MSB`, monotone total
+> order). Compare on IEEE binary32:
+>
+> | Value | Raw `u32` | Baseline rANS `o` | Wide filter 12/13 `ord` |
+> |---|---|---|---|
+> | `-NaN` | `0xFFFF_FFFF` | `0x8000_0000` | `0x0000_0000` |
+> | `-1.0` | `0xBF80_0000` | `0xC07F_FFFF` | `0x407F_FFFF` |
+> | `-0.0` | `0x8000_0000` | `0xFFFF_FFFF` | `0x7FFF_FFFF` |
+> | `+0.0` | `0x0000_0000` | `0x0000_0000` | `0x8000_0000` |
+> | `+1.0` | `0x3F80_0000` | `0x3F80_0000` | `0xBF80_0000` |
 
 The lo word is not order-mapped so that zero low bits stay zero whatever the
 sign: f64 samples widened from f32 code a 3-bit lo word under a Shift map

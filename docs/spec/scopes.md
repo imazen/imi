@@ -65,7 +65,9 @@ the canonical immutable image/coding setup prefix (excluding mutable front
 reservations, directory placement/offsets, locators, padding, and container
 metadata like orientation or ICC):
 
-Build `fields` as canonical uvarints in this exact order:
+Build `fields` as canonical uvarints in this exact order (ending with the
+length varint of `immutable_setup`; `immutable_setup` itself is appended once
+after `fields`, NOT duplicated):
 1. `width`, `height`,
 2. **`coding` (two-valued enum: `0` for numeric/lossless, `1` for ANY lossy image — BOTH XYB and QYbr use `1` here, NOT header byte `2`!)**,
 3. `channel_code`, `sample_code`,
@@ -73,14 +75,21 @@ Build `fields` as canonical uvarints in this exact order:
 5. `alpha_mode` (`0..=3`),
 6. four effective `sig_bits` values in memory-channel order (unused channel slots `0`),
 7. **if lossy (`coding == 1`) only:** `color_code` (`0` = XYB, `1` = QYbr),
-8. **`immutable_setup.len()`** as a uvarint, followed by the **complete
-   `immutable_setup` bytes INCLUDING the `scoped_checks` suffix** (everything
-   inside `setup_len`; placement/reservation stays outside).
+8. **`immutable_setup.len()`** as a canonical uvarint.
 
 For a dependent lossy sequence item, hash the item's own stored header fields
 even when pixel reconstruction inherits canvas color.
 
-Compute the suite-specific setup context from `fields || immutable_setup`:
+Compute the suite-specific setup context over the single concatenation
+**`setup_domain || fields || immutable_setup`**, where `immutable_setup` is the
+complete setup byte slice inside `setup_len` (including its `scoped_checks`
+suffix, excluding outer `setup_len` and directory placement/reservation).
+
+*Minimal example (1×1 Gray U8 sRGB lossless, `immutable_setup = [01, 01, 00, ...]`
+of length `S`):* `fields` is the 15 bytes
+`01 01  00  01 00  01 0D 00 01  00  08 00 00 00  varint(S)`; the XXH3 setup
+context hashes `"IMI/v1/setup\0" || fields || immutable_setup` (13 + 15 + S
+bytes total) with XXH3-128.
 
 | Suite IDs | Setup domain (NUL-terminated) | Setup context hash & width | Final digest algorithm |
 |---|---|---|---|

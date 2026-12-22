@@ -110,9 +110,9 @@ before allocating decompression output:
    and Filter 18's wrapped RGB8 maximum (`1 + max(3*N + ceil(3*h/4), 3*(N + 131), 1 + 768 + ceil(h/4) + N, 3*N + ceil(h/8) + ceil(h*ceil(w/8)/4))`).
 5. Take the largest applicable value and cap it at `L = 2,093,056`.
 
-(Note: a decoder's pre-selector group working estimate may use steps 1, 3, and 4
-before reading the selector, then enforce the selected filter's exact cap up to
-`L` before expanding; `w*h <= 524,288` and `P + h <= L` always apply.)
+All steps above apply directly to the pre-selector working-memory bound `R`
+(matching `expanded_bound` in the reference decoder), and `w*h <= 524,288` and
+`P + h <= L` always apply.
 
 | Enabled family | Working bytes | Work units |
 |---|---|---|
@@ -136,9 +136,9 @@ exhausted caller limits and allocation failure return `TooLarge`.
    Reverse the transform and verify any declared pixel checks.
 
 Invalid selectors, formats, prefixes, body lengths, padding, references,
-checksum mismatches and decompression errors are `Corrupt`. Unsupported
-outer features and unavailable sample types are `Unsupported`.
-Honor cancellation and surface reader failures.
+checksum mismatches, unadmitted nested MinLZ/misa77 block types, and
+decompression errors are `Corrupt`. Unsupported outer features and unavailable
+sample types are `Unsupported`. Honor cancellation and surface reader failures.
 
 #### Conformance vectors
 

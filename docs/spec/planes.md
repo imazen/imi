@@ -2,6 +2,17 @@
 
 [Format guide](../../SPEC.md)
 
+> **Two distinct multi-plane entry points — choose the right one first:**
+> - **Planar images (`HEADER_PLANAR`, record 33, below):** replaces the primary
+>   packed raster with headerless per-plane subpayloads inside `DATA` (e.g.,
+>   4:2:0 YCbCr, subsampled chroma, or mixed-depth planes), forbids outer
+>   `uIDX`, and uses the planar `pSUM` domain `"IMI/v1/pSUM/pl\0\0"`.
+> - **Plane sets (`pREC` / `pIPG` / `pIDX` / `sLOC`, [§1.1](#11-plane-set-composition)):**
+>   keeps an ordinary packed primary image (with front or no unit directory) and
+>   appends independently addressable named auxiliary planes / pyramid views as
+>   complete v1 `.imi` tile records (`pREC`), indexed by a 37-byte trailing
+>   `sLOC` locator.
+
 #### Planar images
 
 A planar image describes each plane separately. Declare feature 21
@@ -105,7 +116,7 @@ for both `Skip` copying and `Inter` prediction input.
 **Planar pixel digest preimage (`pSUM` and `FRAME_REFERENCE`):**
 
 ```text
-domain        16 bytes   ASCII "IMIJ/pSUM/pl/v1\0" (literal "IMIJ" retained)
+domain        16 bytes   ASCII "IMI/v1/pSUM/pl\0\0" (14 ASCII bytes + 2 NULs)
 W, H, ox, oy  4 x u32 LE canvas dimensions and crop origin
 plane_count   u8
 ordinal       u64 LE     zero-based item ordinal

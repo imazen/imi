@@ -306,8 +306,10 @@ and the profile payload:
   `word_count: uvarint`, and `word_count` LE `u16` words.
 - **`P_NCTX_U8` / `P_NCTX_U16`**: for each coded slot (`3` streams when RGBA
   has a zero-bit `Const` alpha): when `allow_const_slot == 1`,
-  `slot_mode: u8` (`0` = constant sample value `u8` for U8 or `u16 LE` for
-  U16/F16, skipping predictors, tables, and rANS stream; `1` = coded;
+  `slot_mode: u8` (`0` = constant **coded slot value** `u8` for U8 or `u16 LE`
+  for U16/F16 — stored in the slot's post-order-map, pre-inverse-decorrelation
+  domain, i.e. before pixel-domain `SubGreen` inverse and before `f16_order`
+  inverse, skipping predictors, tables, and rANS stream; `1` = coded;
   `2..=255` = `Corrupt`). For each coded slot: `ceil((rows - 1) / 2)`
   nibble-packed `Nctx5` predictors for rows `1..rows` (row 0 implicit `P_W`,
   unused high nibble MUST be 0), four inline `freq` tables (`M = 512`, context

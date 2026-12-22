@@ -1550,6 +1550,7 @@ pub(crate) fn decode_subplane_into<C: Fn() -> bool + Sync>(
         orientation: 1,
         features: outer_declared,
         float_guarantees: crate::float_guarantees::EMPTY,
+        planar_float_guarantees: Vec::new(),
         resource_hint: None,
         planar: None,
     };

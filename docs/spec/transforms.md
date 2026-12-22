@@ -257,8 +257,9 @@ tables[0..n]  for each table t in 0..n (alphabet size = 128, M = 1024):
                   (bank kind 0 for t < n_eob, kind 1 for t >= n_eob; key [0,0,0])
                 else (or selector == 0): quantized weights (entropy.md §3.3)
               validation: every nonzero weight in t < n_eob must have symbol
-              in 0..64; every nonzero weight in t >= n_eob must have symbol
-              == 127 (ZRL) or ((s >> 5) <= 3 && (s & 31) < 27). Normalize to M = 1024.
+              in 0..=63 (an EOB zigzag index, inclusive); every nonzero weight
+              in t >= n_eob must have symbol == 127 (ZRL) or
+              ((s >> 5) <= 3 && (s & 31) < 27). Normalize to M = 1024.
 ```
 
 **Context derivation (`NRAW = 1,158`):**
@@ -290,14 +291,16 @@ Repeat steps while any lane has `!done`:
 3. **High extra-bits phase** (ascending `l = 0..active` where live and `nb[l] > 16`):
    `n2 = nb[l] - 16`, `extra[l] |= (x[l] & ((1 << n2) - 1)) << 16`, `x[l] >>= n2`, renormalize.
 4. **Apply** (ascending `l` where live):
-   - If `k == 0`: `eob = sym[l]`. If `ch == 0`, set `luma = eob`. If `eob == 0`,
-     advance channel; else set `k = 1`.
-   - Else if `sym[l] == 127` (`ZRL`): `k += 4`; if `k > eob`, advance channel.
+   - If `k == 0`: `eob = sym[l]` (zigzag index in `0..=63`). If `ch == 0`, set
+     `luma = eob`. If `eob == 0`, advance channel; else set `k = 1`.
+   - Else if `sym[l] == 127` (`ZRL`): `k += 4`; if `k > eob`, advance channel
+     (intentionally branchless channel termination — unlike numeric zero-runs,
+     passing `eob` is NOT an error so SIMD and scalar decoders stay identical).
    - Else: `run = sym[l] >> 5`, `c = sym[l] & 31`, `pos = k + run`. Compute
      `mag = c + 1` if `c < 4`, `5` if `c == 4`, else `5 + (1 << (c - 5)) + (extra[l] >> 1)`;
      `val = -mag` if `(extra[l] & 1) != 0` else `mag`. If `pos <= eob`, write
-     `q[r * bw + bx][ch][ZIGZAG[pos]] = val`. If `pos >= eob`, advance channel;
-     else set `k = pos + 1`.
+     `q[r * bw + bx][ch][ZIGZAG[pos]] = val` (if `pos > eob`, discard the write
+     without erroring). If `pos >= eob`, advance channel; else set `k = pos + 1`.
    - Advancing channel resets `k = 0`, increments `ch`; at `ch == 3` resets
      `ch = 0` and sets `bx += 16`; at `bx >= bw` resets `bx = l` and increments
      `r`; at `r == nby` sets `done = true`.
@@ -347,13 +350,17 @@ sgn:      remaining bytes                   # LSB-first sign bits (1 = negative)
 ```
 
 Each of the three Huffman sections (`sec0`, `sec1`, `sec2`) begins with three
-varints `len0, len1, len2` giving the byte lengths of streams `0..3`, followed
-by the 4 streams concatenated (stream 3 runs to the end of the section). A
-section of `N` symbols divides into 4 contiguous slices of
-`slice_len = max(1, ceil(N / 4))` symbols (the last slice may be shorter or
-empty). Each stream is read LSB-first, looking up the low 9 bits in the active
-table's LUT and shifting right by the entry's length; consuming more bits than
-`stream.len() * 8` is `Corrupt` (unread trailing bits are ignored).
+varints `len0, len1, len2` giving the byte lengths of streams `0..=2` (the
+first three streams), followed by all 4 streams concatenated so stream `3`
+consumes the remaining bytes of the section (`len3 = section_len - prefix_len - len0 - len1 - len2`).
+A section of `N` symbols divides into 4 contiguous slices of
+`slice_len = max(1, ceil(N / 4))` symbols (the trailing slice(s) may be shorter
+or empty). For example, when `N = 2` (`slice_len = 1`), stream 0 decodes
+symbol 0, stream 1 decodes symbol 1, and streams 2 and 3 decode 0 symbols
+(`len2 = 0` and 0 trailing bytes for stream 3). Each stream is read LSB-first,
+looking up the low 9 bits in the active table's LUT and shifting right by the
+entry's length; consuming more bits than `stream.len() * 8` is `Corrupt`
+(unread trailing bits are ignored).
 
 1. **`sec0` (luma counts, `N = nblocks` in block raster order):** each of the 4
    slices runs an independent chain starting at `prev = 0`; each symbol uses

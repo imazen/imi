@@ -50,7 +50,10 @@ every `fRAM` header and nested image header, feature-set coverage,
 and `FRAME_REFERENCE` structural admission. On advancing to each item, readers
 decode the item, verify any nested `cSUM`, verify the `FRAME_REFERENCE` decoded
 raster digest before overwriting output, and verify outer `pSUM` on the
-resulting full canvas/page.
+resulting full canvas/page. Note that structural/framing checks (header syntax,
+fixed lengths, selector admission, and decompressed filter prefix validation)
+remain independently checkable on later items before executing temporal
+predictors against a reference raster.
 
 **Animation (`flags & 1 == 1`).** The canvas has the outer header's size and
 item 0 covers it. Items may use either:

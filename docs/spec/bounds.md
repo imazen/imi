@@ -23,10 +23,10 @@ bit 2 excludes both signs of subnormal. Bits 3–7 are reserved and must be zero
   must equal `channel_count`; an all-zero list is `Corrupt` (omit the record
   instead).
 - **Planar images (`HEADER_PLANAR`):** `excluded` length must equal
-  `plane_count`; every mask byte is validated (`mask & !7 == 0`, and any
-  integer plane MUST have `mask == 0`, else `Corrupt`), while an all-zero list
-  is accepted by the planar parser. Strict planar verifiers should retain and
-  check every declared plane's mask (including plane index `>= 4`).
+  `plane_count`; every mask byte is validated (`mask & !7 == 0`, any integer
+  plane MUST have `mask == 0`, and an all-zero list is `Corrupt` — omit the
+  record instead). Strict planar verifiers retain and check every declared
+  plane's mask (including plane index `>= 4`).
 
 A recognized version with wrong length, reserved bit, or nonzero mask on a
 non-floating sample type is `Corrupt`. Readers skip unknown versions without

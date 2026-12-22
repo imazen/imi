@@ -62,6 +62,14 @@ high-extra phases.
 and the next `len - 1` positions *of this lane* (in lane order, skipping
 positions past the lane width, continuing across rows) are 0.
 
+**Lane geometry & phase trace comparison across all three entropy families:**
+
+| Family | Lane layout | Clipped / hidden positions | Zero runs | Phases per step |
+|---|---|---|---|---|
+| Baseline rANS, `P_NSUM_STD`, `P_CRES_L9` | Contiguous horizontal column strips of width `w_l = ceil((w - l) / L)` (no wrap past `w_l`) | Skipped (decode nothing, do not advance state) | Cross rows within the same lane, skipping past `w_l` | 1. Token (`l = 0..active`) · 2. Low extra `min(nb, 16)` · 3. High extra `nb - 16` (if `nb > 16`) |
+| `P_NCTX_U8`, `P_NCTX_U16` ([numeric.md](numeric.md)) | 16 contiguous strips padded to `steps = ceil(w / 16)` | **Decoded in lockstep** on all 16 lanes (output ignored past `w_l`) | None | 1. Token (`l = 0..16`, `M = 512`) · 2. Extra (`P_NCTX_U16` only, `l = 0..16`) |
+| Lossy RunLevel AC ([transforms.md](transforms.md#282-runlevel-ac-entropy-ac_coder--0)) | Interleaved 8×8 parent columns `bx = l, l+16, l+32, ...` (`active = min(bw, 16)`) | Lane stops once `r == nby` (`!live[l]`) | `ZRL` skips 4 zigzag indices; passing `eob` ends channel | 1. Token (`l = 0..active`) · 2. Low extra `min(nb, 16)` · 3. High extra `nb - 16` |
+
 ### 3.2 Tokens (hybrid integers)
 
 A model has parameters `k` and `m`. For slot depth `n`:

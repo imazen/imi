@@ -4447,14 +4447,14 @@ mod tests {
             );
         }
         // Non-RGB8 execution_cost must not be inflated by RGB8 palette caps
-        // (1-ch U8 still accounts for TempSpan8: 1 + ceil(1/8) + ceil(1/4) = 3).
+        // (1-ch U8 still accounts for Filter 11 BYTE_PLANES_SMART: 1 * (1 + 131) = 132).
         let (gray_bytes, _) = execution_cost(1, 1, 1).unwrap();
         assert_eq!(
             gray_bytes,
-            3 + 2 + MISA77_MAX_DECOMPRESS_SCRATCH.max(MINLZ_FIXED_DECOMPRESS_SCRATCH + 3)
+            132 + 2 + MISA77_MAX_DECOMPRESS_SCRATCH.max(MINLZ_FIXED_DECOMPRESS_SCRATCH + 132)
         );
         let (rgba16_bytes, _) = execution_cost(512, 510, 8).unwrap();
-        let rgba16_raw = 512u128 * 510 * 8 + 510;
+        let rgba16_raw = (512u128 * 510 * 8 + 510).max(8 * (512 * 510 + 131));
         assert!(rgba16_raw <= MAX_FAST_LZ_GROUP_RAW_BYTES as u128);
         assert_eq!(
             rgba16_bytes,
@@ -5306,14 +5306,24 @@ mod tests {
 }
 
 pub(crate) fn expanded_bound(width: u128, rows: u128, bpp: u128) -> u128 {
-    let pixels = width * rows * bpp;
-    let mut raw = pixels + rows;
+    let n = width * rows;
+    let pixels = n * bpp;
+    let mut raw = (pixels + rows).max(bpp * (n + 131));
     if bpp <= 4 {
         let span8_cap = pixels + rows.div_ceil(8) + (rows * width.div_ceil(8)).div_ceil(4);
         raw = raw.max(span8_cap);
         if bpp >= 3 {
-            let palette_cap = width * rows + rows.div_ceil(4) + 1 + 256 * bpp;
+            let palette_cap = n + rows.div_ceil(4) + 1 + 256 * bpp;
             raw = raw.max(palette_cap);
+            if bpp == 4 {
+                let rgb_px = n * 3;
+                let rgb_planar = rgb_px + (rows * 3).div_ceil(4);
+                let rgb_pal = n + rows.div_ceil(4) + 1 + 768;
+                let rgb_span8 = rgb_px + rows.div_ceil(8) + (rows * width.div_ceil(8)).div_ceil(4);
+                let rgb_smart = 3 * (n + 131);
+                let opaque_cap = 1 + rgb_planar.max(rgb_pal).max(rgb_span8).max(rgb_smart);
+                raw = raw.max(opaque_cap);
+            }
         }
     }
     raw.min(MAX_FAST_LZ_GROUP_RAW_BYTES as u128)

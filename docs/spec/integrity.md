@@ -131,9 +131,8 @@ payload cap (the widest algorithm) still apply. Known malformed syntax and misma
 Each digest hashes this fixed 34-byte descriptor followed by the raster:
 
 ```
-domain       16 bytes  ASCII "IMIJ/pSUM/v1" followed by four zero bytes
-                       (literal "IMIJ" retained for domain stability — do NOT
-                       substitute the frozen v1 file signature "\x89IMI")
+domain       16 bytes  ASCII "IMI/v1/pSUM" followed by five zero bytes
+                       (49 4D 49 2F 76 31 2F 70 53 55 4D 00 00 00 00 00)
 width        u32 LE    complete image/canvas width
 height       u32 LE    complete image/canvas height
 channels     u8        header channel-layout wire identity (1.0), not channel count

@@ -728,6 +728,7 @@ documents = {
     "docs/spec/transforms.md": "imi",
     "docs/spec/entropy.md": "imi",
     "docs/spec/byte-pack.md": "pack",
+    "docs/spec/misa77.md": "misa",
     "docs/spec/integrity.md": "imi",
     "docs/spec/scopes.md": "v4",
     "docs/spec/bundle.md": "imi",

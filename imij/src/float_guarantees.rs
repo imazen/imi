@@ -51,14 +51,17 @@ pub(crate) fn parse(
 pub(crate) fn parse_planar(
     record: &[u8],
     planes: &[crate::PlaneSpec],
-) -> Result<[FloatGuarantees; 4], Error> {
+) -> Result<([FloatGuarantees; 4], alloc::vec::Vec<FloatGuarantees>), Error> {
     let (&version, masks) = record
         .split_first()
         .ok_or(Error::Corrupt("empty V4 float guarantee record"))?;
     if version != 1 {
-        return Ok(EMPTY);
+        return Ok((EMPTY, alloc::vec::Vec::new()));
     }
-    if masks.len() != planes.len() || masks.iter().any(|&mask| mask & !7 != 0) {
+    if masks.len() != planes.len()
+        || masks.iter().all(|&mask| mask == 0)
+        || masks.iter().any(|&mask| mask & !7 != 0)
+    {
         return Err(Error::Corrupt("invalid V4 float guarantee"));
     }
     for (p, &mask) in planes.iter().zip(masks) {
@@ -70,7 +73,8 @@ pub(crate) fn parse_planar(
     for (out, &mask) in result.iter_mut().zip(masks) {
         *out = FloatGuarantees(mask);
     }
-    Ok(result)
+    let all = masks.iter().map(|&m| FloatGuarantees(m)).collect();
+    Ok((result, all))
 }
 
 #[cfg(feature = "encode")]
@@ -401,5 +405,31 @@ mod tests {
         }
         assert!(parse(&[1, 1], SampleType::U16, 1).is_err());
         assert_eq!(parse(&[2, 128], SampleType::F16, 1).unwrap(), EMPTY);
+
+        // Planar guarantees enforce all-zero rejection and retain plane 5+ masks.
+        let five_planes = [
+            crate::PlaneSpec::new(crate::PlanarRole::Y, SampleType::U8),
+            crate::PlaneSpec::new(crate::PlanarRole::Cb, SampleType::U8),
+            crate::PlaneSpec::new(crate::PlanarRole::Cr, SampleType::U8),
+            crate::PlaneSpec::new(crate::PlanarRole::Alpha, SampleType::F16),
+            crate::PlaneSpec::new(crate::PlanarRole::Generic(0), SampleType::F32),
+        ];
+        assert!(matches!(
+            parse_planar(&[1, 0, 0, 0, 0, 0], &five_planes),
+            Err(Error::Corrupt(_))
+        ));
+        assert!(matches!(
+            parse_planar(&[1, 1, 0, 0, 0, 0], &five_planes),
+            Err(Error::Corrupt(_))
+        ));
+        let (first4, all) = parse_planar(&[1, 0, 0, 0, 1, 7], &five_planes).unwrap();
+        assert_eq!(first4[3], FloatGuarantees::NO_NAN);
+        assert_eq!(all.len(), 5);
+        assert_eq!(
+            all[4],
+            FloatGuarantees::NO_NAN
+                .union(FloatGuarantees::NO_INFINITY)
+                .union(FloatGuarantees::NO_SUBNORMAL)
+        );
     }
 }
