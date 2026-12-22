@@ -21,15 +21,24 @@ enum Transport {
     Http(Http),
 }
 
+const DEFAULT_FILE_CONCURRENCY: usize = 8;
+const FILE_TAIL_BYTES: u64 = imij_set::DEFAULT_FILE_TAIL_BYTES;
+const HTTP_TAIL_BYTES: u64 = 64 * 1024;
+
 struct Local {
     file: File,
     len: u64,
+    tail: Vec<u8>,
+    pool: rayon::ThreadPool,
     #[cfg(not(unix))]
     cursor: std::sync::Mutex<()>,
 }
 
 impl Local {
-    fn read(&self, at: u64, out: &mut [u8]) -> io::Result<()> {
+    fn read_file(&self, at: u64, out: &mut [u8]) -> io::Result<()> {
+        if out.is_empty() {
+            return Ok(());
+        }
         #[cfg(unix)]
         {
             std::os::unix::fs::FileExt::read_exact_at(&self.file, out, at)
@@ -44,6 +53,25 @@ impl Local {
             (&self.file).seek(SeekFrom::Start(at))?;
             (&self.file).read_exact(out)
         }
+    }
+
+    fn read(&self, at: u64, out: &mut [u8]) -> io::Result<()> {
+        if out.is_empty() {
+            return Ok(());
+        }
+        let end = at
+            .checked_add(out.len() as u64)
+            .filter(|end| *end <= self.len)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "read past EOF"))?;
+        let tail_start = self.len - self.tail.len() as u64;
+        if let Some(start) = at.checked_sub(tail_start)
+            && end <= self.len
+        {
+            let start = start as usize;
+            out.copy_from_slice(&self.tail[start..start + out.len()]);
+            return Ok(());
+        }
+        self.read_file(at, out)
     }
 }
 
@@ -64,15 +92,44 @@ fn bad_response() -> io::Error {
 }
 
 impl NativeSource {
+    /// Open a local or network-mounted (e.g. NFS) archive file with a shared
+    /// 1 MiB tail buffer and default 8-way concurrent `read_many_at` fan-out.
     pub fn file(path: impl AsRef<Path>) -> Result<Self> {
+        Self::file_with_concurrency(path, NonZeroUsize::new(DEFAULT_FILE_CONCURRENCY).unwrap())
+    }
+
+    /// Open a local or network-mounted archive file with explicit concurrent
+    /// `read_many_at` I/O fan-out.
+    pub fn file_with_concurrency(
+        path: impl AsRef<Path>,
+        concurrent_requests: NonZeroUsize,
+    ) -> Result<Self> {
         let file = File::open(path).map_err(traced)?;
         let len = file.metadata().map_err(traced)?.len();
-        Ok(Self(Arc::new(Transport::File(Local {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(concurrent_requests.get())
+            .build()
+            .map_err(traced)?;
+        let mut local = Local {
             file,
             len,
+            tail: Vec::new(),
+            pool,
             #[cfg(not(unix))]
             cursor: std::sync::Mutex::new(()),
-        }))))
+        };
+        let tail_start = len.saturating_sub(FILE_TAIL_BYTES);
+        let mut tail = vec![0; (len - tail_start) as usize];
+        local.read_file(tail_start, &mut tail).map_err(traced)?;
+        local.tail = tail;
+        Ok(Self(Arc::new(Transport::File(local))))
+    }
+
+    pub(crate) fn preferred_tail_bytes(&self) -> u64 {
+        match &*self.0 {
+            Transport::File(_) => FILE_TAIL_BYTES,
+            Transport::Http(_) => HTTP_TAIL_BYTES,
+        }
     }
 
     /// Open a seekable immutable HTTP representation with a strong ETag.
@@ -224,19 +281,40 @@ impl ReadAt for NativeSource {
         &mut self,
         reqs: &mut [(u64, &mut [u8])],
     ) -> std::result::Result<(), imij::Error> {
-        if let Transport::Http(source) = &*self.0 {
-            return source
+        if reqs.len() <= 1 {
+            for (at, out) in reqs {
+                self.read_exact_at(*at, out)?;
+            }
+            return Ok(());
+        }
+        match &*self.0 {
+            Transport::Http(source) => source
                 .pool
                 .install(|| {
                     reqs.par_iter_mut()
                         .try_for_each(|(at, out)| source.read(*at, out))
                 })
-                .map_err(|_| imij::Error::Read);
+                .map_err(|_| imij::Error::Read),
+            Transport::File(source) => {
+                #[cfg(unix)]
+                {
+                    source
+                        .pool
+                        .install(|| {
+                            reqs.par_iter_mut()
+                                .try_for_each(|(at, out)| source.read(*at, out))
+                        })
+                        .map_err(|_| imij::Error::Read)
+                }
+                #[cfg(not(unix))]
+                {
+                    for (at, out) in reqs {
+                        source.read(*at, out).map_err(|_| imij::Error::Read)?;
+                    }
+                    Ok(())
+                }
+            }
         }
-        for (at, out) in reqs {
-            self.read_exact_at(*at, out)?;
-        }
-        Ok(())
     }
 }
 
@@ -256,13 +334,16 @@ impl BatchReader {
     ) -> Result<Self> {
         let mut readers = Vec::new();
         readers.try_reserve_exact(workers.get()).map_err(traced)?;
-        for _ in 0..workers.get() {
-            let reader = Dataset::open(source.clone(), max_encoded, limits)?;
-            readers.push(match &cache {
-                Some(cache) => reader.with_disk_cache(cache.clone()),
-                None => reader,
-            });
+        let tail_bytes = source.preferred_tail_bytes();
+        let primary = Dataset::open_with_tail(source, tail_bytes, max_encoded, limits)?;
+        let primary = match &cache {
+            Some(cache) => primary.with_disk_cache(cache.clone()),
+            None => primary,
+        };
+        for _ in 1..workers.get() {
+            readers.push(primary.clone_shared());
         }
+        readers.push(primary);
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(workers.get())
             .build()

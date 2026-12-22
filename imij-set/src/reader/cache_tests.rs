@@ -136,23 +136,20 @@ fn cached_bytes_still_check_each_requested_node_binding() {
 fn retained_index_capacity_and_range_count_remain_bounded() {
     let bytes = archive();
     let (mut reader, _) = reader(&bytes);
-    for i in 0..64 {
+    for i in 0..(INDEX_CACHE_RANGES as u64 + 16) {
         reader.retain_index(i * 1024, vec![0; 1024]).unwrap();
-        assert!(reader.index_cache.len() <= INDEX_CACHE_RANGES);
+        assert!(reader.index_cache_len() <= INDEX_CACHE_RANGES);
     }
-    for i in 0..8 {
+    for i in 0..((INDEX_CACHE_BYTES / 262_144) as u64 + 4) {
         reader.retain_index(i * 262_144, vec![0; 262_144]).unwrap();
-        assert!(reader.index_cache_bytes <= INDEX_CACHE_BYTES);
-        assert_eq!(
-            reader.index_cache_bytes,
-            reader.index_cache.iter().map(|r| r.bytes.capacity()).sum()
-        );
+        assert!(reader.index_cache_bytes() <= INDEX_CACHE_BYTES);
+        assert_eq!(reader.index_cache_bytes(), reader.index_cache_sum());
     }
-    let before = reader.index_cache_bytes;
+    let before = reader.index_cache_bytes();
     reader
         .retain_index(0, vec![0; INDEX_CACHE_BYTES + 1])
         .unwrap();
-    assert_eq!(reader.index_cache_bytes, before);
+    assert_eq!(reader.index_cache_bytes(), before);
 }
 
 #[test]

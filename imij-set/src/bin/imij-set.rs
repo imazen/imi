@@ -1,11 +1,10 @@
 #![forbid(unsafe_code)]
 
-use imij::planes::SeekReader;
-use imij_set::{EntryMetadata, HashAlgorithm, Reader, Summary, Writer};
+use imij_set::{EntryMetadata, HashAlgorithm, IndexPlacement, Reader, StagedFile, Summary, Writer};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::File;
-use std::io::{self, BufWriter, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -15,14 +14,17 @@ Inspect, verify, and package IMIJ-set archives.
 Usage:
   imij-set list ARCHIVE
   imij-set verify ARCHIVE
-  imij-set pack [--hash ALGORITHM] [--pack-index] [--] NEW_ARCHIVE INPUT...
+  imij-set pack [--hash ALGORITHM] [--pack-index | --no-pack-index]
+                [--interleaved] [--stage-dir DIR] [--] NEW_ARCHIVE INPUT...
 
 list writes a TSV inventory of the latest entries and their complete digests.
 verify checks the archive index and every latest entry's encoded bytes.
 Governed scopes require an application with an audit grant.
-pack keeps input bytes unchanged, uses basenames as entry names, and refuses
-to overwrite an existing archive. Default hash: xxh3-128.
---pack-index enables MinLZ index pages when smaller.
+pack keeps input bytes unchanged, uses basenames as entry names, stages through
+a 4 MiB buffered .part file with fsync + close-before-rename, and refuses to
+overwrite an existing archive. Default: xxh3-128, AtCommit + packed index.
+--interleaved emits index pages between blobs (lower writer RAM).
+--stage-dir DIR writes locally in DIR before streaming sequentially to output.
 
 Algorithms: xxh3-64, xxh3-128, blake3-256, blake3-512, blake3-1024,
             sha256, sha512
@@ -46,6 +48,8 @@ enum Command {
     Pack {
         algorithm: HashAlgorithm,
         pack_index: bool,
+        placement: IndexPlacement,
+        stage_dir: Option<PathBuf>,
         output: PathBuf,
         inputs: Vec<PathBuf>,
     },
@@ -68,7 +72,9 @@ impl Command {
             (Some("pack"), _) => {
                 let mut args = args;
                 let mut algorithm = None;
-                let mut pack_index = false;
+                let mut pack_index = None;
+                let mut placement = IndexPlacement::AtCommit;
+                let mut stage_dir = None;
                 while let Some((flag, rest)) = args.split_first() {
                     match flag.to_str() {
                         Some("--hash") if algorithm.is_none() => {
@@ -83,8 +89,23 @@ impl Command {
                             algorithm = Some(value);
                             args = rest;
                         }
-                        Some("--pack-index") if !pack_index => {
-                            pack_index = true;
+                        Some("--pack-index") if pack_index.is_none() => {
+                            pack_index = Some(true);
+                            args = rest;
+                        }
+                        Some("--no-pack-index") if pack_index.is_none() => {
+                            pack_index = Some(false);
+                            args = rest;
+                        }
+                        Some("--interleaved") if placement == IndexPlacement::AtCommit => {
+                            placement = IndexPlacement::Interleaved;
+                            args = rest;
+                        }
+                        Some("--stage-dir") if stage_dir.is_none() => {
+                            let Some((dir, rest)) = rest.split_first() else {
+                                return Err("--stage-dir requires a directory path".into());
+                            };
+                            stage_dir = Some(PathBuf::from(dir));
                             args = rest;
                         }
                         Some("--") => {
@@ -104,7 +125,9 @@ impl Command {
                 };
                 Ok(Self::Pack {
                     algorithm: algorithm.unwrap_or(HashAlgorithm::DEFAULT),
-                    pack_index,
+                    pack_index: pack_index.unwrap_or(true),
+                    placement,
+                    stage_dir,
                     output: output.into(),
                     inputs: inputs.iter().map(PathBuf::from).collect(),
                 })
@@ -124,6 +147,8 @@ fn path_error(action: &str, path: &Path, error: io::Error) -> io::Error {
 fn pack(
     algorithm: HashAlgorithm,
     pack_index: bool,
+    placement: IndexPlacement,
+    stage_dir: Option<&Path>,
     output: &Path,
     paths: Vec<PathBuf>,
 ) -> io::Result<()> {
@@ -149,9 +174,14 @@ fn pack(
         };
         inputs.push((name.to_owned(), path));
     }
-    let file = File::create_new(output).map_err(|error| path_error("create", output, error))?;
-    let mut writer = Writer::new(BufWriter::new(file))
+    let staged = match stage_dir {
+        Some(dir) => StagedFile::create_new_staged(output, dir),
+        None => StagedFile::create_new(output),
+    }
+    .map_err(|error| path_error("create", output, imij_set::SetError::into_io(error)))?;
+    let mut writer = Writer::new(staged)
         .with_hash_algorithm(algorithm)
+        .and_then(|writer| writer.with_index_placement(placement))
         .and_then(|writer| writer.with_packed_index(pack_index))
         .map_err(imij_set::SetError::into_io)?;
     for (key, (name, path)) in inputs.into_iter().enumerate() {
@@ -178,15 +208,17 @@ fn pack(
             )
             .map_err(|error| path_error("pack", &path, imij_set::SetError::into_io(error)))?;
     }
-    writer
+    let (staged, _) = writer
         .finish()
         .map_err(|error| path_error("commit", output, imij_set::SetError::into_io(error)))?;
+    staged
+        .publish()
+        .map_err(|error| path_error("publish", output, imij_set::SetError::into_io(error)))?;
     Ok(())
 }
 
 fn inspect(path: &Path, verify: bool, out: &mut impl Write) -> io::Result<()> {
-    let file = File::open(path).map_err(|error| path_error("open", path, error))?;
-    let mut reader = Reader::open(SeekReader::new(file))
+    let mut reader = Reader::open_file(path)
         .map_err(|error| path_error("read", path, imij_set::SetError::into_io(error)))?;
     let mut listing = reader.listing().map_err(imij_set::SetError::into_io)?;
     let mut count = 0u64;
@@ -249,9 +281,18 @@ fn main() -> ExitCode {
         Command::Pack {
             algorithm,
             pack_index,
+            placement,
+            stage_dir,
             output,
             inputs,
-        } => pack(algorithm, pack_index, &output, inputs),
+        } => pack(
+            algorithm,
+            pack_index,
+            placement,
+            stage_dir.as_deref(),
+            &output,
+            inputs,
+        ),
     };
     match result.and_then(|()| out.flush()) {
         Ok(()) => ExitCode::SUCCESS,

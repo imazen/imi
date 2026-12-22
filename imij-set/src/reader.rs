@@ -5,7 +5,8 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 use std::io::{self, Write};
 use std::ops::RangeInclusive;
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
 
 #[cfg(test)]
 #[path = "reader/cache_tests.rs"]
@@ -85,6 +86,15 @@ pub struct Limits {
     pub max_batch_read_bytes: u64,
     /// Maximum bytes in a merged lookup range. A larger gap never overrides this cap.
     pub max_merged_range_bytes: u64,
+    /// Adjacent blob reads in [`Reader::read_entries_bounded`] separated by at
+    /// most this many bytes are coalesced into one range read (up to
+    /// `max_merged_range_bytes`).
+    pub blob_gap: u64,
+    /// Maximum encoded index bytes retained in the shared index cache (separate
+    /// from the opening tail read).
+    pub max_index_cache_bytes: usize,
+    /// Maximum cached index ranges retained in the shared index cache.
+    pub max_index_cache_ranges: usize,
 }
 impl Default for Limits {
     fn default() -> Self {
@@ -95,6 +105,9 @@ impl Default for Limits {
             max_batch_pages: 1024,
             max_batch_read_bytes: 32 * 1024 * 1024,
             max_merged_range_bytes: 1024 * 1024,
+            blob_gap: 64 * 1024,
+            max_index_cache_bytes: INDEX_CACHE_BYTES,
+            max_index_cache_ranges: INDEX_CACHE_RANGES,
         }
     }
 }
@@ -104,37 +117,121 @@ impl Default for Limits {
 /// must pin an immutable object version or use conditional reads (for example,
 /// an ETag with If-Match) and fail if it changes; a footer is not a remote lock.
 /// Opening fetches 64 KiB from the tail ([`Reader::open_with_tail`] chooses
-/// more); the top index normally shares it, and with
-/// [`crate::IndexPlacement::AtCommit`] every branch level of a segment up to
-/// about 150,000 entries does.
+/// more, and [`Reader::open_file`] fetches 1 MiB); the top index normally shares
+/// it, and with [`crate::IndexPlacement::AtCommit`] every branch level of a
+/// segment up to about 150,000 entries does.
+///
+/// Use [`Reader::clone_shared`] when `S: Clone` (such as [`crate::FileSource`])
+/// to share the immutable tail and validated index cache across worker threads
+/// with zero additional file opens or tail reads.
 pub struct Reader<S> {
     source: S,
     snapshot: Snapshot,
     owner: Arc<()>,
     audit_receipt: Option<String>,
     tail_start: u64,
-    tail: Vec<u8>,
+    tail: Arc<[u8]>,
     limits: Limits,
-    index_cache: VecDeque<CachedIndex>,
-    index_cache_bytes: usize,
+    index_cache: Arc<Mutex<IndexCache>>,
     unpacker: imij::byte_pack::MinlzUnpacker,
-}
-
-fn cached_index_slice(index_cache: &VecDeque<CachedIndex>, node: Node) -> Option<&[u8]> {
-    index_cache.iter().find_map(|range| {
-        let start = usize::try_from(node.offset.checked_sub(range.offset)?).ok()?;
-        let end = start.checked_add(usize::try_from(node.len).ok()?)?;
-        range.bytes.get(start..end)
-    })
 }
 
 // Retain fetched buffers, including merged batches, without copying raw pages.
 // The opening tail is separate. This bounds encoded capacity, not process RSS.
-const INDEX_CACHE_BYTES: usize = 1024 * 1024;
-const INDEX_CACHE_RANGES: usize = 16;
+const INDEX_CACHE_BYTES: usize = 4 * 1024 * 1024;
+const INDEX_CACHE_RANGES: usize = 64;
 struct CachedIndex {
     offset: u64,
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
+}
+#[derive(Default)]
+struct IndexCache {
+    ranges: VecDeque<CachedIndex>,
+    bytes: usize,
+}
+impl IndexCache {
+    fn get(&self, node: Node) -> Option<(Arc<[u8]>, usize, usize)> {
+        self.ranges.iter().find_map(|range| {
+            let start = usize::try_from(node.offset.checked_sub(range.offset)?).ok()?;
+            let end = start.checked_add(usize::try_from(node.len).ok()?)?;
+            if end <= range.bytes.len() {
+                Some((Arc::clone(&range.bytes), start, end))
+            } else {
+                None
+            }
+        })
+    }
+    fn touch(&mut self, node: Node) {
+        let Some(i) = self.ranges.iter().position(|range| {
+            node.offset >= range.offset
+                && node.offset - range.offset <= range.bytes.len() as u64
+                && node.len <= range.bytes.len() as u64 - (node.offset - range.offset)
+        }) else {
+            return;
+        };
+        if i + 1 != self.ranges.len() {
+            let range = self.ranges.remove(i).unwrap();
+            self.ranges.push_back(range);
+        }
+    }
+    fn retain(
+        &mut self,
+        offset: u64,
+        bytes: Vec<u8>,
+        max_bytes: usize,
+        max_ranges: usize,
+    ) -> io::Result<()> {
+        let len = bytes.len();
+        if max_ranges == 0 || len > max_bytes {
+            return Ok(());
+        }
+        while self.ranges.len() >= max_ranges || self.bytes + len > max_bytes {
+            let Some(range) = self.ranges.pop_front() else {
+                break;
+            };
+            self.bytes -= range.bytes.len();
+        }
+        self.ranges.try_reserve(1).map_err(allocation_error)?;
+        let shared: Arc<[u8]> = Arc::from(bytes);
+        self.bytes += shared.len();
+        self.ranges.push_back(CachedIndex {
+            offset,
+            bytes: shared,
+        });
+        Ok(())
+    }
+}
+impl Reader<crate::FileSource> {
+    /// Open an archive file with a single lock-free `pread` handle and a 1 MiB
+    /// tail read (matching typical NFS `rsize`).
+    ///
+    /// With [`crate::IndexPlacement::AtCommit`], one tail read covers the entire
+    /// branch tree and packed leaves of most datasets. Call [`Self::clone_shared`]
+    /// to share this reader across worker threads without reopening the file.
+    pub fn open_file(path: impl AsRef<Path>) -> crate::SetResult<Self> {
+        let source = crate::FileSource::open(path)?;
+        Self::open_with_tail(source, crate::DEFAULT_FILE_TAIL_BYTES)
+    }
+}
+impl<S: Clone> Reader<S> {
+    /// Create a sibling reader sharing this reader's immutable tail buffer,
+    /// validated index cache, and snapshot ownership with zero extra I/O.
+    ///
+    /// Entries returned by one clone are immediately accepted by every sibling
+    /// clone without re-verifying against the index.
+    pub fn clone_shared(&self) -> Self {
+        Self {
+            source: self.source.clone(),
+            snapshot: self.snapshot.clone(),
+            owner: Arc::clone(&self.owner),
+            audit_receipt: self.audit_receipt.clone(),
+            tail_start: self.tail_start,
+            tail: Arc::clone(&self.tail),
+            limits: self.limits,
+            index_cache: Arc::clone(&self.index_cache),
+            unpacker: imij::byte_pack::MinlzUnpacker::new(),
+        }
+    }
 }
 impl<S: ReadAt> Reader<S> {
     pub fn open(source: S) -> crate::SetResult<Self> {
@@ -166,10 +263,9 @@ impl<S: ReadAt> Reader<S> {
                 owner: Arc::new(()),
                 audit_receipt: None,
                 tail_start: start,
-                tail,
+                tail: Arc::from(tail),
                 limits: Limits::default(),
-                index_cache: VecDeque::new(),
-                index_cache_bytes: 0,
+                index_cache: Arc::new(Mutex::new(IndexCache::default())),
                 unpacker: imij::byte_pack::MinlzUnpacker::new(),
             };
             out.page(&out.snapshot.clone(), out.snapshot.root, out.snapshot.level)?;
@@ -216,11 +312,10 @@ impl<S: ReadAt> Reader<S> {
                             owner: Arc::new(()),
                             audit_receipt: None,
                             tail_start: snapshot.root.offset,
-                            tail: root,
+                            tail: Arc::from(root),
                             snapshot,
                             limits: Limits::default(),
-                            index_cache: VecDeque::new(),
-                            index_cache_bytes: 0,
+                            index_cache: Arc::new(Mutex::new(IndexCache::default())),
                             unpacker,
                         });
                     }
@@ -243,37 +338,53 @@ impl<S: ReadAt> Reader<S> {
     pub fn into_inner(self) -> S {
         self.source
     }
-    fn cached_index(&self, node: Node) -> Option<&[u8]> {
-        cached_index_slice(&self.index_cache, node)
+    fn cached_index(&self, node: Node) -> Option<(Arc<[u8]>, usize, usize)> {
+        self.index_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(node)
     }
     fn touch_index(&mut self, node: Node) {
-        let Some(i) = self.index_cache.iter().position(|range| {
-            node.offset >= range.offset
-                && node.offset - range.offset <= range.bytes.len() as u64
-                && node.len <= range.bytes.len() as u64 - (node.offset - range.offset)
-        }) else {
-            return;
-        };
-        if i + 1 != self.index_cache.len() {
-            let range = self.index_cache.remove(i).unwrap();
-            self.index_cache.push_back(range);
-        }
+        self.index_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .touch(node);
     }
     fn retain_index(&mut self, offset: u64, bytes: Vec<u8>) -> io::Result<()> {
-        let capacity = bytes.capacity();
-        if capacity > INDEX_CACHE_BYTES {
-            return Ok(());
-        }
-        while self.index_cache.len() == INDEX_CACHE_RANGES
-            || self.index_cache_bytes + capacity > INDEX_CACHE_BYTES
-        {
-            let range = self.index_cache.pop_front().unwrap();
-            self.index_cache_bytes -= range.bytes.capacity();
-        }
-        self.index_cache.try_reserve(1).map_err(allocation_error)?;
-        self.index_cache.push_back(CachedIndex { offset, bytes });
-        self.index_cache_bytes += capacity;
-        Ok(())
+        self.index_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(
+                offset,
+                bytes,
+                self.limits.max_index_cache_bytes,
+                self.limits.max_index_cache_ranges,
+            )
+    }
+    #[cfg(test)]
+    fn index_cache_len(&self) -> usize {
+        self.index_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ranges
+            .len()
+    }
+    #[cfg(test)]
+    fn index_cache_bytes(&self) -> usize {
+        self.index_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .bytes
+    }
+    #[cfg(test)]
+    fn index_cache_sum(&self) -> usize {
+        self.index_cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ranges
+            .iter()
+            .map(|r| r.bytes.len())
+            .sum()
     }
     fn page(&mut self, segment: &Snapshot, node: Node, level: u8) -> io::Result<Page> {
         let end = add(node.offset, node.len)?;
@@ -287,9 +398,9 @@ impl<S: ReadAt> Reader<S> {
                 segment.algo,
                 &mut self.unpacker,
             )
-        } else if let Some(bytes) = cached_index_slice(&self.index_cache, node) {
+        } else if let Some((buf, start, end)) = self.cached_index(node) {
             let page = validate_page(
-                bytes,
+                &buf[start..end],
                 node,
                 level,
                 segment.before(),
@@ -591,15 +702,19 @@ impl<S: ReadAt> Reader<S> {
             .ok_or_else(|| bad("batch page limit"))?;
         let before = segment.before();
         let tail_end = add(self.tail_start, self.tail.len() as u64)?;
+        let mut cached = reserved(nodes.len())?;
         let mut want = reserved(nodes.len())?;
         for node in nodes {
             let end = add(node.offset, node.len)?;
             if node.len < 4 || node.len > MAX_PAGE as u64 || end > before {
                 return Err(bad("page bounds"));
             }
-            if !(node.offset >= self.tail_start && end <= tail_end)
-                && self.cached_index(*node).is_none()
-            {
+            if node.offset >= self.tail_start && end <= tail_end {
+                cached.push(None);
+            } else if let Some(hit) = self.cached_index(*node) {
+                cached.push(Some(hit));
+            } else {
+                cached.push(None);
                 if node.len > budget.range_bytes {
                     return Err(bad("merged range limit smaller than page"));
                 }
@@ -641,14 +756,14 @@ impl<S: ReadAt> Reader<S> {
                 .map_err(source_error)?;
         }
         check_batch_stop(stop)?;
-        for node in nodes {
+        for (idx, node) in nodes.iter().enumerate() {
             check_batch_stop(stop)?;
             let end = add(node.offset, node.len)?;
             let bytes = if node.offset >= self.tail_start && end <= tail_end {
                 let o = (node.offset - self.tail_start) as usize;
                 &self.tail[o..o + node.len as usize]
-            } else if let Some(bytes) = cached_index_slice(&self.index_cache, *node) {
-                bytes
+            } else if let Some((buf, start, end)) = &cached[idx] {
+                &buf[*start..*end]
             } else {
                 let i = runs
                     .iter()
@@ -927,6 +1042,250 @@ impl<S: ReadAt> Reader<S> {
         let pulse = how_far::StopOnly::borrowed(stop);
         self.copy_to_with_pulse(entry, &mut out, &pulse)?;
         crate::check_stop(stop)?;
+        Ok(out)
+    }
+
+    /// Read and verify multiple entries in caller order using offset-sorted,
+    /// gap-coalesced [`ReadAt::read_many_at`] range batches.
+    ///
+    /// Identical entries in `entries` are fetched and hashed once. Adjacent
+    /// blobs within [`Limits::blob_gap`] are merged up to
+    /// [`Limits::max_merged_range_bytes`] so NFS and HTTP sources receive
+    /// full-size pipelined range requests instead of one small read per blob.
+    /// Every entry digest is verified before any bytes are returned.
+    pub fn read_entries_bounded(
+        &mut self,
+        entries: &[&Entry],
+        max_total_bytes: usize,
+    ) -> crate::SetResult<Vec<Vec<u8>>> {
+        self.read_entries_bounded_with_stop(entries, max_total_bytes, &how_far::Unstoppable)
+    }
+
+    /// Cooperatively cancellable variant of [`Self::read_entries_bounded`].
+    pub fn read_entries_bounded_with_stop(
+        &mut self,
+        entries: &[&Entry],
+        max_total_bytes: usize,
+        stop: &dyn how_far::Stop,
+    ) -> crate::SetResult<Vec<Vec<u8>>> {
+        crate::check_stop(stop)?;
+        if entries.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Validate every entry and check the aggregate byte budget before any IO.
+        let mut total_out_bytes: usize = 0;
+        let mut unique: Vec<(u64, u64, crate::Digest, usize)> = Vec::new();
+        let mut slot_to_unique =
+            reserved(entries.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+        for entry in entries {
+            crate::check_stop(stop)?;
+            self.check_public_entry(entry)
+                .map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+            let len = usize::try_from(entry.length).map_err(|_| {
+                whereat::at!(crate::SetError::Io(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "entry exceeds usize"
+                )))
+            })?;
+            total_out_bytes = total_out_bytes
+                .checked_add(len)
+                .filter(|&sum| sum <= max_total_bytes)
+                .ok_or_else(|| {
+                    whereat::at!(crate::SetError::Io(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "batch entries exceed caller byte limit"
+                    )))
+                })?;
+            if let Some(pos) = unique.iter().position(|(off, l, dig, _)| {
+                *off == entry.offset && *l == entry.length && *dig == entry.checksum
+            }) {
+                unique[pos].3 += 1;
+                slot_to_unique.push(pos);
+            } else {
+                let pos = unique.len();
+                unique
+                    .try_reserve(1)
+                    .map_err(|e| whereat::at!(crate::SetError::Io(allocation_error(e))))?;
+                unique.push((entry.offset, entry.length, entry.checksum, 1));
+                slot_to_unique.push(pos);
+            }
+        }
+
+        let mut payloads: Vec<Option<Vec<u8>>> =
+            reserved(unique.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+        payloads.resize_with(unique.len(), || None);
+
+        // Verify empty blobs immediately and collect non-empty unique spans.
+        let mut order: Vec<usize> =
+            reserved(unique.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+        for (idx, &(_, len, digest, _)) in unique.iter().enumerate() {
+            if len == 0 {
+                let hash = Hasher::new(digest.algorithm()).finish();
+                if hash != digest {
+                    return Err(whereat::at!(crate::SetError::Io(bad(
+                        "entry checksum mismatch"
+                    ))));
+                }
+                payloads[idx] = Some(Vec::new());
+            } else {
+                order.push(idx);
+            }
+        }
+        order.sort_unstable_by_key(|&idx| (unique[idx].0, unique[idx].1));
+
+        struct BlobRun {
+            start: u64,
+            end: u64,
+            members: Vec<usize>,
+        }
+        let max_range = self.limits.max_merged_range_bytes;
+        let gap = self.limits.blob_gap;
+        let max_gap_extra = self.limits.max_merged_range_bytes;
+        let mut gap_used: u64 = 0;
+        let mut runs: Vec<BlobRun> = Vec::new();
+        for idx in order {
+            let (off, len, _, _) = unique[idx];
+            let end = add(off, len).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+            let merged = if let Some(last) = runs.last_mut() {
+                let extra = off.saturating_sub(last.end);
+                let new_end = last.end.max(end);
+                if off <= last.end.saturating_add(gap)
+                    && new_end.saturating_sub(last.start) <= max_range
+                    && gap_used.saturating_add(extra) <= max_gap_extra
+                {
+                    last.end = new_end;
+                    last.members.push(idx);
+                    gap_used = gap_used.saturating_add(extra);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if !merged {
+                runs.push(BlobRun {
+                    start: off,
+                    end,
+                    members: vec![idx],
+                });
+            }
+        }
+
+        // Fetch coalesced spans in waves when cancellation is enabled, or in one
+        // concurrent `read_many_at` batch when unstoppable.
+        let stop_wave_bytes: u64 = 4 * 1024 * 1024;
+        let mut run_idx = 0;
+        while run_idx < runs.len() {
+            crate::check_stop(stop)?;
+            let wave_start = run_idx;
+            let mut wave_bytes: u64 = 0;
+            while run_idx < runs.len() {
+                let span_len = runs[run_idx].end - runs[run_idx].start;
+                if stop.may_stop()
+                    && run_idx > wave_start
+                    && wave_bytes.saturating_add(span_len) > stop_wave_bytes
+                {
+                    break;
+                }
+                wave_bytes = wave_bytes.saturating_add(span_len);
+                run_idx += 1;
+                if stop.may_stop() && span_len > 1024 * 1024 {
+                    break;
+                }
+            }
+            let wave = &runs[wave_start..run_idx];
+            let mut bufs: Vec<Vec<u8>> =
+                reserved(wave.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+            for r in wave {
+                crate::check_stop(stop)?;
+                let span_len = usize::try_from(r.end - r.start).map_err(|_| {
+                    whereat::at!(crate::SetError::Io(bad("blob range exceeds usize")))
+                })?;
+                bufs.push(zeroed(span_len).map_err(|e| whereat::at!(crate::SetError::Io(e)))?);
+            }
+            if stop.may_stop() && wave.len() == 1 && (wave[0].end - wave[0].start) > 1024 * 1024 {
+                let r = &wave[0];
+                let buf = &mut bufs[0];
+                let mut pos = 0usize;
+                while pos < buf.len() {
+                    crate::check_stop(stop)?;
+                    let n = (buf.len() - pos).min(256 * 1024);
+                    self.source
+                        .read_exact_at(r.start + pos as u64, &mut buf[pos..pos + n])
+                        .map_err(|e| whereat::at!(crate::SetError::Io(source_error(e))))?;
+                    pos += n;
+                }
+            } else {
+                let mut requests =
+                    reserved(wave.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+                requests.extend(
+                    wave.iter()
+                        .zip(&mut bufs)
+                        .map(|(r, b)| (r.start, b.as_mut_slice())),
+                );
+                self.source
+                    .read_many_at(&mut requests)
+                    .map_err(|e| whereat::at!(crate::SetError::Io(source_error(e))))?;
+            }
+            crate::check_stop(stop)?;
+            for (r, buf) in wave.iter().zip(bufs) {
+                if r.members.len() == 1 {
+                    let uid = r.members[0];
+                    let (off, len, digest, _) = unique[uid];
+                    if off == r.start && off + len == r.end {
+                        crate::check_stop(stop)?;
+                        let mut hash = Hasher::new(digest.algorithm());
+                        hash.update(&buf);
+                        if hash.finish() != digest {
+                            return Err(whereat::at!(crate::SetError::Io(bad(
+                                "entry checksum mismatch"
+                            ))));
+                        }
+                        payloads[uid] = Some(buf);
+                        continue;
+                    }
+                }
+                for &uid in &r.members {
+                    crate::check_stop(stop)?;
+                    let (off, len, digest, _) = unique[uid];
+                    let rel = usize::try_from(off - r.start)
+                        .map_err(|_| whereat::at!(crate::SetError::Io(bad("blob range offset"))))?;
+                    let blen = usize::try_from(len)
+                        .map_err(|_| whereat::at!(crate::SetError::Io(bad("blob length"))))?;
+                    let slice = &buf[rel..rel + blen];
+                    let mut hash = Hasher::new(digest.algorithm());
+                    hash.update(slice);
+                    if hash.finish() != digest {
+                        return Err(whereat::at!(crate::SetError::Io(bad(
+                            "entry checksum mismatch"
+                        ))));
+                    }
+                    let mut owned =
+                        reserved(blen).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+                    owned.extend_from_slice(slice);
+                    payloads[uid] = Some(owned);
+                }
+            }
+        }
+
+        // Assemble results in caller order, moving the payload on the last use.
+        let mut remaining_uses: Vec<usize> = unique.iter().map(|u| u.3).collect();
+        let mut out: Vec<Vec<u8>> =
+            reserved(entries.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+        for uid in slot_to_unique {
+            remaining_uses[uid] -= 1;
+            let data = if remaining_uses[uid] == 0 {
+                payloads[uid].take().unwrap()
+            } else {
+                let src = payloads[uid].as_ref().unwrap();
+                let mut dup =
+                    reserved(src.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+                dup.extend_from_slice(src);
+                dup
+            };
+            out.push(data);
+        }
         Ok(out)
     }
 
