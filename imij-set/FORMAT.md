@@ -6,6 +6,8 @@ An IMIJ-set stores whole images and other byte sequences, called **blobs**.
 The index maps numeric keys to blobs. To find one image, start at the end
 of the archive.
 
+![IMIJ-Set v2 archive layout, B-tree index, and extensions](../docs/diagrams/imijset-layout.svg)
+
 1. Read the last 136 bytes. The [commit footer](#commit-footer) locates
    the root [index page](#index-pages) of the newest segment.
 2. At each [branch](#branch-child-descriptors), choose the first child
@@ -75,7 +77,7 @@ The last 136 bytes of a complete generation contain:
 | 1 + 7 | digest algorithm id, then seven zero bytes |
 | 32 | digest slot of the preceding 104 bytes under that algorithm |
 
-The V4 archive runtime contract is the v2 footer (`IMIJSET\x02`, 136 bytes)
+The archive runtime contract is the v2 footer (`IMIJSET\x02`, 136 bytes)
 with canonical big-endian XXH3 digest bytes. Historical v1 archives (80-byte
 `IMIJSET\x01` footers) are retired and fail closed on open and recovery; use
 the standalone `imij-migrate` tooling to migrate them.
@@ -229,8 +231,8 @@ Object-store segments can each use this format without append support. A future
 manifest API must publish immutable object identities through conditional replace;
 it must not emulate append by rewriting a multi-gigabyte object for each entry.
 
-Shared entropy/image seeds are a separate opt-in dependency design, not an
-implicit interpretation of these entries. See ARCHIVE_SEEDS.
+Shared entropy/image seeds are an explicit opt-in dependency ([entropy.md](../docs/spec/entropy.md#seed-tables-2026-10-07)),
+not an implicit interpretation of archive entries.
 
 ## Retired leaf kind 3
 

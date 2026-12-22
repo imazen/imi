@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" role="img" aria-labelledby="title desc">
+  <title id="title">IMI v1 Lossless Group Selector, Methods, and Shared Byte Filters</title>
+  <desc>How the 1-byte lossless group selector dispatches to rANS, Zstd, MinLZ, or misa77 and reverses shared filters including Filter 11 Smart Byte Planes.</desc>
+  <defs>
+    <style>
+      .bg { fill: #0f172a; }
+      .panel { fill: #111827; stroke: #334155; stroke-width: 1.5; rx: 10; }
+      .title { font: 700 16px ui-sans-serif, system-ui, sans-serif; fill: #f1f5f9; }
+      .sub { font: 500 12px ui-sans-serif, system-ui, sans-serif; fill: #94a3b8; }
+      .lbl { font: 700 12px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #f8fafc; }
+      .sz { font: 500 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #cbd5e1; }
+      .sm { font: 500 11px ui-sans-serif, system-ui, sans-serif; fill: #cbd5e1; }
+      .sel-f { fill: #1e1b4b; stroke: #818cf8; stroke-width: 1.5; }
+      .sel-m { fill: #2b1a09; stroke: #f59e0b; stroke-width: 1.5; }
+      .rans { fill: #2a0a30; stroke: #e879f9; stroke-width: 1.5; }
+      .zstd { fill: #0a2433; stroke: #38bdf8; stroke-width: 1.5; }
+      .lz { fill: #09291a; stroke: #34d399; stroke-width: 1.5; }
+      .flt { fill: #1e293b; stroke: #64748b; stroke-width: 1.5; }
+      .smart { fill: #1b2814; stroke: #84cc16; stroke-width: 1.5; }
+      .arr { stroke: #94a3b8; stroke-width: 1.8; fill: none; marker-end: url(#arrow); }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+  <rect class="bg" width="960" height="440" rx="12"/>
+  <text x="24" y="34" class="title">Lossless Group Decoding: One Selector Byte → Method → Shared Byte Filter</text>
+  <text x="24" y="53" class="sub">UNIT_STRIPE (kind 59) = [group_id: varint] + [selector: u8 (when hybrid/filtered)] + [compressed group body]</text>
+
+  <!-- Selector Byte -->
+  <rect class="panel" x="20" y="68" width="920" height="106" rx="10"/>
+  <text x="34" y="88" class="sub">1. ONE-BYTE GROUP SELECTOR  (selector = (filter_id &lt;&lt; 3) | method)</text>
+
+  <rect class="sel-f" x="34" y="100" width="260" height="56" rx="6"/>
+  <text x="164" y="122" text-anchor="middle" class="lbl">Bits 7..3 · Filter ID (0..24)</text>
+  <text x="164" y="142" text-anchor="middle" class="sz">0 when method=0 · shared across methods 2, 3, 4</text>
+
+  <rect class="sel-m" x="302" y="100" width="210" height="56" rx="6"/>
+  <text x="407" y="122" text-anchor="middle" class="lbl">Bits 2..0 · Method (0..7)</text>
+  <text x="407" y="142" text-anchor="middle" class="sz">0=rANS · 2=Zstd · 3=MinLZ · 4=misa77</text>
+
+  <rect class="flt" x="526" y="100" width="398" height="56" rx="6"/>
+  <text x="725" y="121" text-anchor="middle" class="lbl">Examples: same filter, any compressor</text>
+  <text x="725" y="141" text-anchor="middle" class="sz">0x00 = rANS stripe · 0x72 = Filter 14 + Zstd · 0x73 = +MinLZ · 0x74 = +misa77</text>
+
+  <!-- Method Dispatch -->
+  <rect class="panel" x="20" y="186" width="920" height="114" rx="10"/>
+  <text x="34" y="206" class="sub">2. COMPRESSION METHOD DISPATCH (100% independent per group; zero cross-group state)</text>
+
+  <rect class="rans" x="34" y="216" width="216" height="70" rx="6"/>
+  <text x="142" y="236" text-anchor="middle" class="lbl">Method 0 · 16-Lane rANS</text>
+  <text x="142" y="254" text-anchor="middle" class="sz">Baseline · ClusteredRes · Nctx</text>
+  <text x="142" y="270" text-anchor="middle" class="sz">Template Palettes · Map 9 · Near</text>
+
+  <rect class="zstd" x="260" y="216" width="210" height="70" rx="6"/>
+  <text x="365" y="236" text-anchor="middle" class="lbl">Method 2 · Zstd Frame</text>
+  <text x="365" y="254" text-anchor="middle" class="sz">Single-segment RFC 8878</text>
+  <text x="365" y="270" text-anchor="middle" class="sz">Optional shared dict (H_ZSTD_DICT)</text>
+
+  <rect class="lz" x="480" y="216" width="214" height="70" rx="6"/>
+  <text x="587" y="236" text-anchor="middle" class="lbl">Method 3 · MinLZ v1.1</text>
+  <text x="587" y="254" text-anchor="middle" class="sz">One bounded block (0x00 hdr)</text>
+  <text x="587" y="270" text-anchor="middle" class="sz">Literal, Classic, or SIMD stream</text>
+
+  <rect class="lz" x="704" y="216" width="222" height="70" rx="6"/>
+  <text x="815" y="236" text-anchor="middle" class="lbl">Method 4 · misa77 v0.9.0</text>
+  <text x="815" y="254" text-anchor="middle" class="sz">8-byte hdr + one stream</text>
+  <text x="815" y="270" text-anchor="middle" class="sz">Light, Heavy, or Entropy mode</text>
+
+  <!-- Shared Byte Filters + Filter 11 Smart Byte Planes -->
+  <rect class="panel" x="20" y="312" width="920" height="114" rx="10"/>
+  <text x="34" y="332" class="sub">3. SHARED BYTE-FILTER INVERSE (runs after Methods 2, 3, or 4 decompress; all byte/sample arithmetic wraps mod 2^b)</text>
+
+  <rect class="flt" x="34" y="344" width="214" height="68" rx="6"/>
+  <text x="141" y="364" text-anchor="middle" class="lbl">Spatial &amp; SubGreen</text>
+  <text x="141" y="381" text-anchor="middle" class="sz">Raw (0) · Sub/Up/MED (8)</text>
+  <text x="141" y="397" text-anchor="middle" class="sz">SubGreen packed (14) &amp; planar</text>
+
+  <rect class="flt" x="256" y="344" width="184" height="68" rx="6"/>
+  <text x="348" y="364" text-anchor="middle" class="lbl">Palette &amp; Opaque</text>
+  <text x="348" y="381" text-anchor="middle" class="sz">Filter 13: packed palette</text>
+  <text x="348" y="397" text-anchor="middle" class="sz">Opaque RGBA→RGB drop-A</text>
+
+  <rect class="smart" x="448" y="344" width="276" height="68" rx="6"/>
+  <text x="586" y="363" text-anchor="middle" class="lbl">Filter 11 · Smart Byte Planes</text>
+  <text x="586" y="380" text-anchor="middle" class="sz">1-byte header + per-plane tag (const / delta / raw)</text>
+  <text x="586" y="396" text-anchor="middle" class="sz">6 modes: collapses sparse U16/F16/U32/F32 bytes</text>
+
+  <rect class="flt" x="732" y="344" width="194" height="68" rx="6"/>
+  <text x="829" y="364" text-anchor="middle" class="lbl">Inter-Frame Deltas</text>
+  <text x="829" y="381" text-anchor="middle" class="sz">TempSub · TempSubSG</text>
+  <text x="829" y="397" text-anchor="middle" class="sz">Span8 skip/copy/delta rows</text>
+</svg>

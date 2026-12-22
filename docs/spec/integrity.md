@@ -25,17 +25,16 @@ digests      ceil(covered_len / 2^k) x width bytes in algorithm order (1.4.2)
   `2^k`-byte pieces, the last one short. Offsets do not depend on where the
   chunk sits, so it may move between chunks without changing.
 * **Header record.** A file with a `cSUM` chunk carries header record 2
-  (even, ignorable): id 2, then a payload of `k` and the algorithm id
-  (length 2). It tells a streaming reader the piece size and the algorithm
-  before the table arrives and tells a reader that a table must be present:
-  a file with the record and no table (a stripped or truncated trailer), a
-  table without the record, or a table whose `k` or algorithm id differs
-  from the record's is corrupt (whether or not the reader knows the
-  algorithm), as is a record whose `k` is outside 10 ..= 40. Under header
-  version 2 only, a length-1 payload of `k` alone (written before
-  2026-10-25) names no algorithm: it admits a table of algorithm 0 or of an
-  algorithm the reader does not know (skipped, 1.4.2); a table of another
-  known algorithm is corrupt. Older readers skip the record and the chunk.
+  (even, ignorable): id 2, length 2, payload `k` (`10..=40`) followed by the
+  algorithm id. It tells a streaming reader the piece size and algorithm before
+  the table arrives and requires a matching `cSUM` table to be present. Any
+  record 2 with length other than 2 or `k` outside `10..=40`, a file with
+  record 2 and no `cSUM` table, a `cSUM` table without record 2, or a `cSUM`
+  table whose algorithm id differs from record 2's is `Corrupt`. When the
+  algorithm is supported, `k` in `cSUM` must also match record 2's `k` (`Corrupt`
+  otherwise); when the algorithm is unknown, a reader skips the `cSUM` payload
+  immediately after checking presence and algorithm identity (without parsing
+  `width`, `k`, or `covered_len`).
 * **Placement.** Anywhere among the chunks, at most once (a second one is
   corrupt). Writers that hold the file in memory put it just before `DATA`
   (this library does), so a streaming reader can check each piece before it
@@ -53,15 +52,12 @@ digests      ceil(covered_len / 2^k) x width bytes in algorithm order (1.4.2)
   mismatch`). The reference decoder verifies by default
   (`Limits::verify_checksum`; `PlaneSetLimits::with_checksum_verification`);
   turned off, it reads the file as a decoder without checksums would.
-  Verifying, it checks the header record with the header (a malformed
-  record is reported before the chunks are read, whether or not a table
-  follows). When the table comes before the failing bytes, a mismatch
-  explains any other error: when a chunk rule, parsing or decoding fails
-  before the pieces under the bytes read so far were checked, it checks
-  them and reports the mismatch in its place (the `std::io::Read` decoder
-  reads on to the end of the piece; rows it already delivered stay
-  delivered). When the table comes after them, the error stands: a decoder
-  does not read on to the table to explain it.
+  Verifying, it checks header record 2 with the header (a malformed record is
+  reported before chunks are read, whether or not a table follows). For an
+  ordinary whole-slice decode, structural and container-walk errors return
+  directly without triggering an unadmitted checksum rescan (`SPEC_V1.md` §1);
+  streaming/region readers that have already admitted a preceding `cSUM` table
+  verify pieces covering each span as they read it.
   Slice decoders check every piece before the first pixel. A
   multi-threaded decode checks them on its workers: lossy before decoding,
   lossless before each unit the pieces under that unit's bytes, reporting
@@ -81,14 +77,15 @@ digests      ceil(covered_len / 2^k) x width bytes in algorithm order (1.4.2)
   pieces that do not fit with them are hashed through a buffer within the
   limit (at most 1 MiB), so a file's piece size never makes a small region
   read or allocate more than its limit.
-* **Nested files.** Frames and pages after the first, previews and gain
-  map images are complete files and may carry a `cSUM` chunk (and header
-  record) of their own; this library's writers put none in them, and the
-  outer file's table covers their bytes. A decoder that verifies checks the
-  table of every complete file it parses, whether or not the outer file has
-  one (the reference `FrameDecoder` checks a frame's or page's own table
-  when it reaches it); one that does not verify skips nested and outer
-  tables alike. Plane tiles admit only `DATA`, so they carry none.
+* **Nested files.** Frames and pages after the first, previews, gain-map
+  images, and full nested plane-set tile files (`pREC`) are complete `.imi`
+  files and may carry a `cSUM` chunk (and header record 2) and `pSUM` before
+  `DATA` (and optional `uIDX` after `DATA`). This library's sequence writers
+  omit nested `cSUM` so the outer table covers them, while native plane-set
+  tiles may retain `cSUM`/`pSUM`/`uIDX` ([planes.md](planes.md#13-paged-native-records-and-forward-publication)).
+  A decoder that verifies checks the table of every complete file it parses;
+  headerless planar subpayloads (`HEADER_PLANAR` record 33) have no outer chunk
+  framing and carry no nested `cSUM`/`pSUM`.
 * **Named planes.** In a plane set the chunk sits in the primary, before
   its `DATA` chunk, and covers the whole plane set. The records, the `pIDX`
   index and the `sLOC` locator keep their layout (records from the
@@ -135,6 +132,8 @@ Each digest hashes this fixed 34-byte descriptor followed by the raster:
 
 ```
 domain       16 bytes  ASCII "IMIJ/pSUM/v1" followed by four zero bytes
+                       (literal "IMIJ" retained for domain stability — do NOT
+                       substitute the frozen v1 file signature "\x89IMI")
 width        u32 LE    complete image/canvas width
 height       u32 LE    complete image/canvas height
 channels     u8        header channel-layout wire identity (1.0), not channel count
@@ -194,14 +193,18 @@ Algorithm reference: [xxHash](https://github.com/Cyan4973/xxHash).
 
 ### 1.4.2 Digest algorithms
 
-Every table that stores digests names its algorithm with one byte. A reader
-verifies the algorithms it knows and skips (never reports as verified) a table
-whose algorithm it does not. Image digest tables carry 8 to 128 result
-bytes. XXH3 values use the upstream xxHash canonical big-endian representation
-(`XXH64_canonicalFromHash` / `XXH128_canonicalFromHash`: `high64` big-endian in
-bytes `0..8`, `low64` big-endian in bytes `8..16`). Cryptographic hashes are
-stored in algorithm output order. Fixed archive slots retain their 32-byte
-layout and support only full results that fit that layout.
+Every table that stores digests names its algorithm with one byte. In `.imi`
+image chunks (`cSUM`, `pSUM`), a reader verifies algorithms it knows and skips
+(never reports as verified) an unknown algorithm. (In `.imijset` archives, a
+footer reader requires a supported algorithm; fixed 32-byte slots store the
+leading `min(width, 32)` bytes with checked zero padding on shorter digests,
+variable-width columns store full digests, and `IMIJSEQ\x05` stores suffixes
+beyond 32 bytes; see [imij-set/FORMAT.md](../../imij-set/FORMAT.md).)
+Image digest tables carry 8 to 128 result bytes. XXH3 values use the upstream
+xxHash canonical big-endian representation (`XXH64_canonicalFromHash` /
+`XXH128_canonicalFromHash`: `high64` big-endian in bytes `0..8`, `low64`
+big-endian in bytes `8..16`). Cryptographic hashes are stored in algorithm
+output order.
 
 | id | algorithm | width |
 |---|---|---|
@@ -213,8 +216,8 @@ layout and support only full results that fit that layout.
 | 5 | Unkeyed BLAKE3 XOF, first 64 bytes | 64 |
 | 6 | Unkeyed BLAKE3 XOF, first 128 bytes | 128 |
 
-Optional BLAKE3 and SHA-2 support is selected by build features. V4
-[counted scoped checks](scopes.md#61-counted-scoped-checks) share these exact
+Optional BLAKE3 and SHA-2 support is selected by build features.
+[Counted scoped checks](scopes.md#61-counted-scoped-checks) share these exact
 algorithm IDs (`0..=6`) directly. A field that defines a truncated copy compares
 the declared prefix of the correct algorithm result over the same preimage. In
 particular, BLAKE3-256 is the first 32 bytes of either longer unkeyed BLAKE3

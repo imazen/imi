@@ -75,20 +75,22 @@ duplicates, invalid UTF-8, unknown types, trailing bytes and invalid lengths.
 | 4 | Finite IEEE binary64, little endian |
 | 5 | One byte, 0 or 1 |
 
-The archive and image version 1 limits are 16,384 bytes per body,
-64 attributes, 128 bytes per key and 4,096 bytes per filename.
-The archive omits the version byte. Validate these limits after expanding
-any local string dictionary. Packed pages still have their own size limits.
+**Limits.** Archive leaf column 8 omits the version byte and enforces fixed
+archive limits: `16,384` bytes per body, `64` attributes, `128` bytes per key,
+and `4,096` bytes per filename (validated after any expansion; packed pages also
+have their own 65,536-byte limit). Image `kVAL` chunks do **not** impose those
+archive caps; see [Image attributes](#image-attributes) below.
 
 ## Image attributes
 
 `kVAL` may appear on an ordinary image or a sequence item. A payload starts
 with version byte `1`, followed by the typed map. Limits are governed by the
-caller's `SecurityProfile` / `MetadataLimits` (the reference image API defaults
-to 16 MiB including the version byte). Aggregate decode and validation limits
-still apply. Pixel readers can ignore the chunk. Attribute readers reject
-duplicates and malformed bodies and return `Unsupported` for any version other
-than `1`.
+caller's `SecurityProfile` / `MetadataLimits` chunk and string budgets (the
+reference image API defaults to 16 MiB including the version byte, with
+attribute count bounded by remaining bytes — e.g. a 129-byte key is valid in
+an image `kVAL`). Aggregate decode and validation limits still apply. Pixel
+readers can ignore the chunk. Attribute readers reject duplicates and malformed
+bodies and return `Unsupported` for any version other than `1`.
 
 A positional reader can skip individual values by length or select an
 `sMDT` record by schema and instance before reading its packed body.
@@ -163,8 +165,20 @@ defined here:
 Other ids are application-defined. Decode the body using
 [byte pack methods 0 or 2](byte-pack.md) and the caller's metadata
 limits. The application interprets the decoded body according to its schema.
-The separate [`mCMP` wrapper](metadata.md) permits only
-the original chunk identities `iCCP`, `eXIf` and `xMPp`.
+
+### Compressed metadata wrapper (`mCMP`)
+
+An `mCMP` chunk carries a compressed `iCCP`, `eXIf`, or `xMPp` payload with no
+inner chunk length or version byte:
+
+```text
+original_tag   4 bytes   ASCII "iCCP", "eXIf", or "xMPp" (others Corrupt)
+packed_body    rest      one byte-pack record using method 0 (raw) or 2 (Zstd)
+```
+
+Singleton uniqueness applies across BOTH raw and `mCMP`-wrapped forms (e.g. a
+file with both `iCCP` and `mCMP("iCCP", ...)` is `Corrupt`). Validate the
+expanded size and Zstd window against caller `MetadataLimits` before allocating.
 
 The opt-in deterministic CBOR event reader accepts one [RFC 8949 core
 deterministic](https://www.rfc-editor.org/rfc/rfc8949.html#section-4.2.1) value.
@@ -192,6 +206,5 @@ to later items. Resolving defaults is independent of the reference graph.
 
 Readers can skip the entire payload during a metadata or pixel browse.
 When requested, the defaults resolver admits its selected payload against
-a caller byte bound and applies the outer integrity policy. Writers emit
-these defaults with V4. Active rendering defaults would require explicitly
-gated, separately specified semantics.
+a caller byte bound and applies the outer integrity policy. Active rendering
+defaults would require explicitly gated, separately specified semantics.

@@ -34,7 +34,7 @@ DIAGRAM_CONTAINER = r"""
     <div class="wire-field b-sig" style="flex:0 0 120px">
       <span class="f-label">Signature</span>
       <span class="f-size">8 bytes</span>
-      <code class="f-hex">49 4D 49 4A 0D 0A 87 0A</code>
+      <code class="f-hex">89 49 4D 49 0D 0A 1A 0A</code>
     </div>
     <div class="wire-field b-len" style="flex:0 0 80px">
       <span class="f-label">header_len</span>
@@ -46,7 +46,7 @@ DIAGRAM_CONTAINER = r"""
         <div class="wire-field b-meta" style="flex:0 0 42px">
           <span class="f-label">ver</span>
           <span class="f-size">u8</span>
-          <span class="f-val">= 4</span>
+          <span class="f-val">= 1</span>
         </div>
         <div class="wire-field b-feat" style="flex:0 0 56px">
           <span class="f-label">present</span>
@@ -84,7 +84,7 @@ DIAGRAM_CONTAINER = r"""
           <span class="f-size">pixel payload</span>
         </div>
         <div class="wire-field b-meta" style="flex:0 0 auto">
-          <span class="f-label">gDIR</span>
+          <span class="f-label">uIDX</span>
         </div>
       </div>
     </div>
@@ -93,7 +93,7 @@ DIAGRAM_CONTAINER = r"""
 """
 
 DIAGRAM_HEADER = r"""
-<div class="atlas-note" style="margin:12px 0 16px">The <code>present</code> bitmask says which fields are written. A clear bit means the field takes its immutable default &mdash; <strong>0 bytes on the wire</strong>. An 8-bit sRGB RGB lossless V4 header is just 4 bytes: <code>04 00 W H</code>.</div>
+<div class="atlas-note" style="margin:12px 0 16px">The <code>present</code> bitmask says which fields are written. A clear bit means the field takes its immutable default &mdash; <strong>0 bytes on the wire</strong>. An 8-bit sRGB RGB lossless IMI v1 header is just 4 bytes: <code>01 00 W H</code>.</div>
 <div class="field-table" style="margin:0 0 24px">
   <div class="ft-row ft-header">
     <span class="ft-bit">Bit</span>
@@ -107,7 +107,7 @@ DIAGRAM_HEADER = r"""
     <span class="ft-name"><code>version</code></span>
     <span class="ft-type">u8</span>
     <span class="ft-default">always</span>
-    <span class="ft-desc">Always <strong>4</strong> (V4-only wire format; any other version returns <code>Unsupported</code>)</span>
+    <span class="ft-desc">Always <strong>1</strong> (frozen IMI v1; any other version returns <code>Unsupported</code>)</span>
   </div>
   <div class="ft-row">
     <span class="ft-bit">&mdash;</span>
@@ -280,17 +280,17 @@ DIAGRAM_CHUNKS = r"""
     <div class="cc-item cc-anc"><code>cORD</code> <span>Spatial / spectral coordinates</span></div>
     <div class="cc-item cc-anc"><code>sMDT</code> <span>Structured CBOR/JSON metadata</span></div>
     <div class="cc-item cc-anc"><code>kVAL</code> <span>Typed key-value attributes</span></div>
-    <div class="cc-item cc-crit"><code>gDIR</code> <span>V4 front/tail spatial tile &amp; group directory</span></div>
+    <div class="cc-item cc-anc"><code>uIDX</code> <span>Trailing spatial tile &amp; group directory (final chunk)</span></div>
   </div>
 </div>
 """
 
 DIAGRAM_LOSSLESS = r"""
 <div class="wire-box b-data-outer" style="margin:16px 0 20px">
-  <div class="wire-label">DATA Chunk &mdash; V4 Numeric / Lossless Groups</div>
+  <div class="wire-label">DATA Chunk &mdash; IMI v1 Numeric / Lossless Groups</div>
   <div class="wire-row" style="flex-wrap:wrap; gap:6px">
     <div class="wire-box b-head" style="flex:1 1 100%">
-      <div class="wire-label">V4 Setup &amp; Directory Placement</div>
+      <div class="wire-label">Setup &amp; Directory Placement</div>
       <div class="wire-row">
         <div class="wire-field b-meta" style="flex:0 0 auto">
           <span class="f-label">tile geometry</span>
@@ -453,7 +453,7 @@ DIAGRAM_IMIJSET = r"""
   </div>
 </div>
 <div class="detail-box" style="margin:0 0 16px;padding:10px 16px">
-  <strong style="color:#4ade80">XXH3-128</strong> integrity: the footer checks its own fields with an accidental-corruption checksum and names the root page digest. Pages and blobs are checked as they are read; opening the archive does not verify every descendant. Version 2 footers are 136 bytes; version 1 footers (80 bytes, XXH3-64) remain readable.
+  <strong style="color:#4ade80">XXH3-128</strong> integrity: the footer checks its own fields with an accidental-corruption checksum and names the root page digest. Pages and blobs are checked as they are read; opening the archive does not verify every descendant. Version 2 footers (<code>IMIJSET\x02</code>, 136 bytes) are the active format; historical version 1 footers (<code>IMIJSET\x01</code>, 80 bytes) are retired and fail closed.
 </div>
 <div class="wire-box b-morton" style="margin:0 0 24px">
   <div class="wire-label">Key 0: Pyramid Catalog (IMIJPAT\x01)</div>
@@ -506,8 +506,8 @@ PACK_DIAGRAMS = {
 
 V4_HEADING_DIAGRAMS = {
     "v4-1-version-boundary-and-unchanged-parts": wire("Image interpretation",
-        (("sig", "IMI signature", "container"), ("meta", "Version 4 header", "samples + required features"),
-         ("geom", "V4 DATA", "settings + ordered objects"))),
+        (("sig", "IMI signature", "89 49 4D 49 0D 0A 1A 0A"), ("meta", "Version 1 header", "samples + required features"),
+         ("geom", "DATA payload", "setup + placement + ordered objects"))),
     "v4-1-1-plane-set-composition": wire("Plane composition",
         (("data", "Primary IMI", "native image"), ("data", "pREC + pIPG", "paged plane records"),
          ("meta", "pIDX", "plane directory"), ("len", "sLOC", "footer locates pIDX"))),
@@ -527,9 +527,9 @@ V4_HEADING_DIAGRAMS = {
         (("geom", "Geometry", "group size and layout"), ("feat", "Numeric settings", "representation + coding"),
          ("data", "Independent groups", "ordered samples"))),
     "v4-2-2-lossy-setup": wire("Lossy setup records and dequantization",
-        (("meta", "Typed setup records", "sorted IDs · 13 explicit tables"),
-         ("feat", "Record 15 retired", "bit 9 and record 15 fail closed as Unsupported"),
-         ("data", "Dequantize coefficients", "direct q * step before inverse transform"))),
+        (("meta", "Lossy setup", "geometry, coder, quantizer, control, DC, settings, banks, planes"),
+         ("feat", "Matrices 0 and 1", "XYB (0) or QYbr (1) with deterministic nonlinear distance law"),
+         ("data", "Dequantize coefficients", "direct q * step * AAN before inverse transform"))),
     "v4-3-one-settings-grammar": wire("Settings resolution",
         (("meta", "Payload defaults", "base"), ("meta", "Reusable setting", "selected by ID"),
          ("feat", "Group overrides", "local"), ("feat", "Cell overrides", "local"))),
@@ -548,8 +548,8 @@ V4_HEADING_DIAGRAMS = {
     "v4-5-2-work-admission": wire("Work admission",
         (("len", "Stored extent", "checked arithmetic"), ("geom", "Derived output", "admit space + work"),
          ("data", "Group decode", "cancellation checkpoints"))),
-    "v4-6-one-index-schema-including-model-definitions": wire("V4 directory",
-        (("feat", "Placement", "none / front / tail"), ("meta", "Image directory", "object + tile identities"),
+    "v4-6-one-index-schema-including-model-definitions": wire("Image directory",
+        (("feat", "Placement", "0 none / 1 tail / 2 front"), ("meta", "Image directory", "object + tile identities"),
          ("len", "Offset + extent", "points to physical records"), ("data", "Fetch", "reconcile object framing"))),
     "v4-6-1-counted-scoped-checks": wire("Counted scoped checks",
         (("meta", "Check declarations", "scope (group/tile/object/encoded-tile) + HashAlgorithm"), ("len", "Counted results", "bounded envelope"),
@@ -780,6 +780,11 @@ def render_markdown(path):
             for child in token.children:
                 if child.type == "link_open":
                     child.attrSet("href", source_link(path, child.attrGet("href")))
+                elif child.type == "image":
+                    src = child.attrGet("src") or ""
+                    if not src.startswith(("https://", "http://")):
+                        resolved = posixpath.normpath(posixpath.join(posixpath.dirname(path), src))
+                        child.meta["svg_path"] = resolved
         elif token.type == "heading_open":
             anchor = token.attrGet("id")
             level = int(token.tag[1])
@@ -797,7 +802,39 @@ def close_heading(renderer, tokens, idx, options, env):
             f'</{tokens[idx].tag}>\n' + tokens[idx].meta["after"])
 
 
+svg_counter = 0
+
+
+def render_image(renderer, tokens, idx, options, env):
+    global svg_counter
+    token = tokens[idx]
+    svg_rel = token.meta.get("svg_path", "")
+    alt = token.content or ""
+    if svg_rel.endswith(".svg"):
+        svg_file = root / svg_rel
+        if svg_file.is_file():
+            svg_counter += 1
+            prefix = f"svg-{slugify(svg_file.stem)}-{svg_counter}-"
+            raw = svg_file.read_text(encoding="utf-8")
+            raw = re.sub(r"<\?xml[^>]*\?>\s*", "", raw).strip()
+            raw = re.sub(r'\bid="([^"]+)"', lambda m: f'id="{prefix}{m.group(1)}"', raw)
+            raw = re.sub(r'url\(#([^)]+)\)', lambda m: f'url(#{prefix}{m.group(1)})', raw)
+            raw = re.sub(
+                r'\baria-labelledby="([^"]+)"',
+                lambda m: 'aria-labelledby="' + " ".join(prefix + tok for tok in m.group(1).split()) + '"',
+                raw,
+            )
+            return (
+                f'<figure class="spec-svg-diagram" aria-label="{html.escape(alt)}">'
+                f'{raw}'
+                f'<figcaption>{html.escape(alt)}</figcaption>'
+                f'</figure>'
+            )
+    return renderer.renderToken(tokens, idx, options, env)
+
+
 md.add_render_rule("heading_close", close_heading)
+md.add_render_rule("image", render_image)
 md.add_render_rule("softbreak", lambda *_: " ")
 md.add_render_rule("table_open", lambda *_: '<div class="table-wrap"><table>\n')
 md.add_render_rule("table_close", lambda *_: '</table></div>\n')
@@ -937,16 +974,16 @@ def link_terms(rendered, prefix=""):
     return "".join(parts)
 
 V4_WIRE = '''
-<section id="v4-overview" aria-label="V4 wire overview">
+<section id="v4-overview" aria-label="IMI v1 wire overview">
   <h2>How an image is laid out</h2>
   <p>Read the <a href="#imi-1-0-header">header</a> to get the dimensions and
   <a href="#imi-0-1-features">required features</a>. Inside DATA, read the
   <a href="#v4-2-payload-setup">setup</a> before the first spatial tile.
   Each tile contains groups of work that can run in parallel.</p>
-  <div class="wire-box b-file"><span class="wire-label">V4 file</span>
+  <div class="wire-box b-file"><span class="wire-label">IMI v1 file</span>
     <div class="wire-row">
-      <div class="wire-field b-sig"><span class="f-label">Signature + header length</span></div>
-      <div class="wire-field b-meta"><span class="f-label">Header: version 4</span><span>sample type, features, dimensions</span></div>
+      <div class="wire-field b-sig"><span class="f-label">Signature + header length</span><span>89 49 4D 49 0D 0A 1A 0A</span></div>
+      <div class="wire-field b-meta"><span class="f-label">Header: version 1</span><span>sample type, features, dimensions</span></div>
     </div>
     <div class="wire-box"><span class="wire-label">DATA</span>
       <div class="wire-field b-meta"><span class="f-label">Setup + directory placement</span><span>coding geometry, tile layout/order, defaults, banks, integrity policy</span></div>
@@ -985,7 +1022,7 @@ WIRE_EXAMPLES_HTML = r"""
     <span class="proof-badge">WIRE CHECKS</span>
     <div>
       <strong>Selected wire rules checked against the implementation</strong>
-      <p>The registry and wire tests check assigned IDs, signature, and header fields. These checks are not a proof of the entire specification. <a href="../imi/validation.html">Strict V4 validation</a> fully decodes every recognized image and verifies every declared checksum; missing checksums remain absent.</p>
+      <p>The registry and wire tests check assigned IDs, signature, and header fields. These checks are not a proof of the entire specification. <a href="../imi/validation.html">Strict IMI v1 validation</a> fully decodes every recognized image and verifies every declared checksum; missing checksums remain absent.</p>
     </div>
   </div>
 
@@ -1004,16 +1041,16 @@ WIRE_EXAMPLES_HTML = r"""
           <div class="wire-row">
             <div class="wire-field b-sig"><span class="f-label">sig</span><span class="f-size">8B</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
-            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=1</span></div>
             <div class="wire-field b-feat"><span class="f-label">present=0</span></div>
             <div class="wire-field b-geom"><span class="f-label">W</span></div>
             <div class="wire-field b-geom"><span class="f-label">H</span></div>
-            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: V4 lossless rANS groups</span></div>
+            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: IMI v1 lossless rANS groups</span></div>
           </div>
         </div>
       </div>
-      <div class="ex-hex"><code>49 4D 49 4A 0D 0A 87 0A <em>04</em> 04 00 <em>W H</em> &middot; DATA ...</code></div>
-      <p class="ex-note">present=0x00: all defaults (version=4, coding=lossless, sample=u8, channels=RGB, cicp=sRGB).</p>
+      <div class="ex-hex"><code>89 49 4D 49 0D 0A 1A 0A <em>04</em> 01 00 <em>W H</em> &middot; DATA ...</code></div>
+      <p class="ex-note">present=0x00: all defaults (version=1, coding=lossless, sample=u8, channels=RGB, cicp=sRGB).</p>
     </div>
 
     <div class="example-card">
@@ -1027,7 +1064,7 @@ WIRE_EXAMPLES_HTML = r"""
           <div class="wire-row">
             <div class="wire-field b-sig"><span class="f-label">sig</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
-            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=1</span></div>
             <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">fast_lz (19)</span></div>
             <div class="wire-field b-geom"><span class="f-label">W H</span></div>
             <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: filter + misa77/MinLZ</span></div>
@@ -1048,7 +1085,7 @@ WIRE_EXAMPLES_HTML = r"""
           <div class="wire-row">
             <div class="wire-field b-sig"><span class="f-label">sig</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
-            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=1</span></div>
             <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">16+17+18</span></div>
             <div class="wire-field b-geom"><span class="f-label">W H</span></div>
             <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: rANS + Zstd</span></div>
@@ -1069,7 +1106,7 @@ WIRE_EXAMPLES_HTML = r"""
           <div class="wire-row">
             <div class="wire-field b-sig"><span class="f-label">sig</span><span class="f-size">8B</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
-            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=1</span></div>
             <div class="wire-field b-feat"><span class="f-label">present=0x0A</span></div>
             <div class="wire-field b-pix"><span class="f-label">sample=1</span><span class="f-size">u16</span></div>
             <div class="wire-field b-pix"><span class="f-label">chan=4</span><span class="f-size">RGBA</span></div>
@@ -1093,15 +1130,15 @@ WIRE_EXAMPLES_HTML = r"""
           <div class="wire-row">
             <div class="wire-field b-sig"><span class="f-label">sig</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
-            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=1</span></div>
             <div class="wire-field b-feat"><span class="f-label">present=0x01</span></div>
             <div class="wire-field b-cod"><span class="f-label">coding=2</span><span class="f-size">QYbr</span></div>
             <div class="wire-field b-geom"><span class="f-label">W H</span></div>
-            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: <a href="#imi-2-8-lossy-quantization-and-matrices-0-and-1" class="wire-link" style="color:#bbf7d0">lossy head</a> + DC/AC units</span></div>
+            <div class="wire-field b-data" style="flex:1"><span class="f-label">DATA: <a href="#imi-2-8-lossy-quantization-and-matrices-0-and-1" class="wire-link" style="color:#bbf7d0">lossy setup</a> + DC/AC units</span></div>
           </div>
         </div>
       </div>
-      <p class="ex-note">present bit 0 only (coding=QYbr). <code>lossy</code> feature is implied by coding, not in mask.</p>
+      <p class="ex-note">present bit 0 only (coding=QYbr). <code>lossy</code> feature (bit 9) is implied by coding, not in mask.</p>
     </div>
 
     <div class="example-card">
@@ -1115,7 +1152,7 @@ WIRE_EXAMPLES_HTML = r"""
           <div class="wire-row">
             <div class="wire-field b-sig"><span class="f-label">sig</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
-            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=1</span></div>
             <div class="wire-field b-feat"><span class="f-label">present=0x4A</span></div>
             <div class="wire-field b-pix"><span class="f-label">sample=5</span><span class="f-size">f32</span></div>
             <div class="wire-field b-pix"><span class="f-label">chan=1</span><span class="f-size">Gray</span></div>
@@ -1125,7 +1162,7 @@ WIRE_EXAMPLES_HTML = r"""
           </div>
         </div>
       </div>
-      <p class="ex-note">present bits 1+3+6 (sample=f32, channels=Gray, cicp=PQ). <code>samples_32</code> implied by f32.</p>
+      <p class="ex-note">present bits 1+3+6 (sample=f32, channels=Gray, cicp=PQ). <code>samples_32</code> (bit 8) implied by f32.</p>
     </div>
 
     <div class="example-card">
@@ -1139,7 +1176,7 @@ WIRE_EXAMPLES_HTML = r"""
           <div class="wire-row">
             <div class="wire-field b-sig"><span class="f-label">sig</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
-            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=1</span></div>
             <div class="wire-field b-feat"><span class="f-label">present=0x0E</span></div>
             <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">pixel_models</span></div>
             <div class="wire-field b-pix"><span class="f-label">sample=2</span><span class="f-size">f16</span></div>
@@ -1149,7 +1186,7 @@ WIRE_EXAMPLES_HTML = r"""
           </div>
         </div>
       </div>
-      <p class="ex-note">Channels 5-10 require feature <code>pixel_models</code> (bit 21) in the <a href="#imi-0-1-features">feature mask</a>.</p>
+      <p class="ex-note">Channels 5-10 require feature <code>pixel_models</code> (bit 12) in the <a href="#imi-0-1-features">feature mask</a>.</p>
     </div>
 
     <div class="example-card">
@@ -1163,7 +1200,7 @@ WIRE_EXAMPLES_HTML = r"""
           <div class="wire-row">
             <div class="wire-field b-sig"><span class="f-label">sig</span></div>
             <div class="wire-field b-len"><span class="f-label">hdr_len</span></div>
-            <div class="wire-field b-meta"><span class="f-label">ver=4</span></div>
+            <div class="wire-field b-meta"><span class="f-label">ver=1</span></div>
             <div class="wire-field b-feat"><span class="f-label">present=0x06</span></div>
             <div class="wire-field b-feat"><span class="f-label">features</span><span class="f-size">wide_samples</span></div>
             <div class="wire-field b-pix"><span class="f-label">sample=9</span><span class="f-size">i64</span></div>
@@ -1172,7 +1209,7 @@ WIRE_EXAMPLES_HTML = r"""
           </div>
         </div>
       </div>
-      <p class="ex-note">64-bit samples coded as two 32-bit words (<a href="#imi-2-1-channel-maps">§2.1</a>). <code>wide_samples</code> + <code>samples_32</code> required.</p>
+      <p class="ex-note">64-bit samples coded as two 32-bit words (<a href="#imi-2-1-channel-maps">§2.1</a>). <code>wide_samples</code> (bit 3) + implied <code>samples_32</code> (bit 8).</p>
     </div>
   </div>
 
@@ -1224,6 +1261,27 @@ page = f"""<!doctype html>
 
 
     .table-wrap {{ overflow-x: auto; }}
+    .spec-svg-diagram {{
+      margin: 16px 0 22px;
+      padding: 10px;
+      background: #0d1320;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      max-width: 100%;
+      overflow-x: auto;
+    }}
+    .spec-svg-diagram svg {{
+      max-width: 100%;
+      height: auto;
+      display: block;
+      margin: 0 auto;
+    }}
+    .spec-svg-diagram figcaption {{
+      margin-top: 8px;
+      font: 500 12.5px/1.4 var(--sans);
+      color: var(--muted);
+      text-align: center;
+    }}
 
     /* ─── Proof Banner ─── */
     .proof-banner {{
@@ -1712,7 +1770,7 @@ page = f"""<!doctype html>
 </head>
 <body>
   <header class="topbar">
-    <a class="brand" href="../imi/index.html"><span class="mark">i</span> IMI <span>FORMAT</span> <small>IMI v4 · archive v2</small></a>
+    <a class="brand" href="../imi/index.html"><span class="mark">i</span> IMI <span>FORMAT</span> <small>IMI v1 · archive v2</small></a>
     <nav class="nav" aria-label="IMI site navigation">
       <a href="../imi/index.html">IMI Home</a>
       <a href="../imi/why.html">Why IMI?</a>
@@ -1727,7 +1785,7 @@ page = f"""<!doctype html>
 
   <main id="reader" class="container">
     <section class="hero">
-      <p class="eyebrow">Format reference · IMI v4 · IMIJ-set v2</p>
+      <p class="eyebrow">Format reference · IMI v1 · IMIJ-set v2</p>
       <h1>IMI images and archives</h1>
       <p class="lede">An <strong>.imi</strong> image starts with a header.
         An <strong>.imijset</strong> archive stores many files and puts its index location at the end.

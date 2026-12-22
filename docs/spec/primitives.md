@@ -35,7 +35,7 @@ simpler decoders.
 | id | name | declared when | gates |
 |---|---|---|---|
 | 0 | `seed_bank_1` | a table blob uses bank-1 seed selectors | the [bank list](settings.md#22-lossy-setup) and the selector bit in its table blobs |
-| 1 | `exact_blocks` | the lossy payload has exact blocks | `block_control = 2`, block code 1 |
+| 1 | `exact_blocks` | the lossy payload has exact blocks | `block_control = 1`, DC control code 1 |
 | 2 | `signed_samples` | `sample` is 6 (i8) or 7 (i16) | those sample types |
 | 3 | `wide_samples` | `sample` is 8-10 (u64, i64, f64) | those sample types |
 | 4 | `near_lossless` | a lossless payload carries bounds | lossless head record 19 (2.6) |
@@ -43,19 +43,19 @@ simpler decoders.
 | 6 | `offset_map` | a coded channel uses map mode 7 | that map mode (32- and 64-bit samples only) |
 | 7 | `superblocks` | the lossy payload uses superblocks | partition settings and merged block reconstruction (2.9) |
 | 8 | `samples_32` | implied by `sample` 3-5 and 8-10; declared for an i32 DC image (`dc_storage = 1`) and for frames or pages that need it | 32-bit sample coding: the 32-bit sample maps (2.1), `ctx_shift` (3.1/3.3), the second extra-bits pull (3.1), 32-bit arithmetic |
-| 9 | `lossy` | implied by `coding` 1 or 2; declared for frames or pages that are lossy when the outer header's `coding` is 0 | the lossy payload (2.8, docs/LOSSY.md) |
+| 9 | `lossy` | implied by `coding` 1 or 2; declared for frames or pages that are lossy when the outer header's `coding` is 0 | the [lossy setup](settings.md#22-lossy-setup) and [transforms](transforms.md#28-lossy-quantization-and-matrices-0-and-1) |
 | 10 | `small_transforms` | the lossy payload codes color planes as four 4x4 transforms | plane plans, joint partition map and 4x4 reconstruction (2.11) |
 | 11 | `alpha_interpretation` | alpha mode 2 or 3 | explicit opaque alpha or undefined stored padding (1.0) |
 | 12 | `pixel_models` | channel layouts 5–10 | native CMYK, Oklab, Scalar and Perceptual storage and slot order (1.0, 2.2) |
 | 13 | `template_palettes` | a lossless payload has template palette stripes (including 1-bit / 2-color binary stripes) | lossless head record 35 and stripe layout bytes 0x81, 0x83, 0x84 (2.14) |
 | 14 | `value_tables` | a coded channel uses map mode 9 | that map mode and its table (2.1) |
 | 15 | `adaptive_color` | a lossless payload has adaptive pixel-color stripes | stripe layout byte 4 and its per-lane weight bitstream (2.4.1) |
-| 16 | `adaptive_models` | a V4 lossless payload uses the unified V4 Adaptive Model Table | V4 lossless head presence bit 5 and `AdaptiveModelTable` for baseline groups |
-| 17 | `zstd_groups` | a V4 lossless payload uses bounded single-segment Zstd filter groups | V4 lossless head presence bit 3 and [method 2](filters.md) |
-| 18 | `zstd_dict` | a V4 lossless payload carries a shared Zstd context blob | V4 lossless head presence bit 4 and its flagged dictionary blob |
-| 19 | `fast_lz` | a V4 lossless payload uses bounded MinLZ or misa77 groups | V4 lossless head presence bit 6 and [methods 3 and 4](filters.md) |
+| 16 | `adaptive_models` | a lossless payload uses the unified `AdaptiveModelTable` | lossless head presence bit 5 and `AdaptiveModelTable` for baseline groups |
+| 17 | `zstd_groups` | a lossless payload uses bounded single-segment Zstd filter groups | lossless head presence bit 3 and [method 2](filters.md) |
+| 18 | `zstd_dict` | a lossless payload carries a shared Zstd context blob | lossless head presence bit 4 and its flagged dictionary blob |
+| 19 | `fast_lz` | a lossless payload uses bounded MinLZ or misa77 groups | lossless head presence bit 6 and [methods 3 and 4](filters.md) |
 | 20 | `parametric_cicp` | header record 31 or plane directory record 103 carries parametric CICP color parameters | critical header record 31 (`HEADER_PARAMETRIC_CICP`), `gMAP` bit 2, and plane directory record 103 |
-| 21 | `planar` | header record 33 declares a native multi-plane V4 image with Option A `DATA` framing | critical header record 33 (`HEADER_PLANAR`) and Option A per-plane `DATA` framing |
+| 21 | `planar` | header record 33 declares a native multi-plane image with per-plane `DATA` framing | critical header record 33 (`HEADER_PLANAR`) and per-plane `DATA` framing |
 
 * **Gated syntax requires its feature.** In a file whose feature set lacks
   a feature, its gated syntax is `Corrupt`; a decoder without the feature
@@ -82,12 +82,12 @@ simpler decoders.
   feature id and gates it, so an older decoder fails at the header. Readers
   keep reporting such unknown syntax as `Unsupported` where they meet it
   (0.3); a file that follows this rule fails at the header first.
-* Feature ids are dense (`0..=21`, zero gaps) pre-freeze and frozen once
-  shipped; a changed meaning gets a new id. Ids 0-6 fit in one mask byte,
-  7-13 in two, 14-20 in three, 21-27 in four; the mask has no length limit
-  (1.0), so ids never run out. `samples_32` and `lossy` sit in a mask only
-  for lossy files above quality 100 and for documents with frames or pages.
-* Quantization matrices: V4 defines two normative matrices with no extra
+* Feature ids are dense (`0..=21`, zero gaps) and frozen in v1; a changed
+  meaning gets a new id. Ids 0-6 fit in one mask byte, 7-13 in two, 14-20 in
+  three, 21-27 in four; the mask has no length limit (1.0), so ids never run
+  out. `samples_32` and `lossy` sit in a mask only for lossy files above quality
+  100 and for documents with frames or pages.
+* Quantization matrices: IMI v1 defines two normative matrices with no extra
   feature gate: matrix `0` (XYB default) and matrix `1` (QYbr default, with
   jpegli's nonlinear distance law and 7.0 chroma cap, multipliers `1.0, 1.4,
   1.4`).
@@ -95,7 +95,7 @@ simpler decoders.
 ### 0.2 Profiles
 
 Capability admission is expressed directly through header [`Features`](#01-features)
-and the four [V4 coding profiles](../../SPEC_V1.md#v4-coding-profiles)
+and the four [coding profiles](../../SPEC_V1.md#coding-profiles)
 (`narrow-still`, `fixed-8x8-photo`, `exact-numeric`, `complete-v4`). There is
 no separate wire profile enum or `Header::profiles` accessor.
 
@@ -123,10 +123,12 @@ coding. The reference decoder implements that feature in `extended` builds.
 
 An enumerated field is **open** when a later version may define more of its
 values, and **closed** when this document lists them all. An unknown value
-of an open field is `Unsupported`; of a closed field, `Corrupt`. A reader
-decides this where the field is, and every open field sits in the header, a
-payload head or a container record that is read before any pixel is
-decoded, so `Unsupported` never comes partway through a payload.
+of an open field is `Unsupported`; of a closed field, `Corrupt`. Declared
+capabilities (feature bits and open outer-header fields) are admitted at the
+header before reading payloads, while open payload/record/profile fields (such
+as an unknown odd header or head record, an unknown model bank or role, or an
+unsupported adaptive family mix inside a group) return `Unsupported` where
+encountered, including when opening or decoding a crop.
 
 | field | kind |
 |---|---|
@@ -164,32 +166,36 @@ record        := id varint, len varint, payload (len bytes)
   a payload head's by its `records_len`, a frame's by its record-list
   length, the plane directory by its chunk. Every head stays self-delimiting
   for streaming writers and readers.
-* Record ids have one meaning across all lists in version 3.
-  Allocate new ids from the registry below, including its reservations;
-  never reuse an id for another meaning. The unit records
-  after a payload head (2.7) use the same framing with their own ordering
-  rule: only the expected side record is skipped; other even ids are corrupt.
+* Record ids have one meaning across all lists in frozen v1. Allocate new ids
+  from the registry below, including its reservations; never reuse an id for
+  another meaning. In the framed `DATA` object stream (`SPEC_V1.md` §6), any
+  well-framed even object id is ignorable (its bytes remain counted in tile byte
+  counts, child counts, directory lengths, and scoped checks, and it uses the
+  global ignorable ordinal; placement follows `numeric.md`). Historical side
+  record ids `70–78` are retained in the registry for ID reservation only; no
+  specific side-to-main pairing is required. Historical head ids `5`, `9`, `11`,
+  `21`, and `23` are similarly retained in the registry and are NOT placed in
+  v1 lossy setup.
 
-**Record and tag registry.** Every record list (the outer header, payload heads,
-V4 `DATA` framed objects, the plane directory and frame records) uses one id
+**Record and tag registry.** Every record list (the outer header, numeric heads,
+`DATA` framed objects, the plane directory and frame records) uses one id
 space: an id has one meaning everywhere. Each category has its own range, so
 related ids stay together and every id is one varint byte: 1-49 header and
-payload head records, 50-69 unit main and V4 `DATA` records, 70-89 unit side
-records (a main record's side record is its id plus 19), 90-109 plane directory
-entries, 110-127 frame records. Allocate every new record or tag id from this
-registry, in its category's range, without reusing an assigned value. Ids 1,
-3, 15, and 17 remain retired and may not be reassigned.
-Feature bit positions have their own namespace (0.1), unique among themselves.
-The compile-time registry in `imij/src/registry.rs` checks all assignments,
-record parity and the category ranges, and its conformance test compares this
-table and the feature table against `imij/src/registry.rs`. Assignments
-99 and 101 define V4 paged record authority and native image views
-([SPEC_V4 sections 1.2–1.3](planes.md#12-native-image-views)).
+payload head records, 50-69 `DATA` framed object records, 70-89 historical side
+records, 90-109 plane directory entries, 110-127 frame records. Allocate every
+new record or tag id from this registry, in its category's range, without
+reusing an assigned value. Ids 1, 3, 15, and 17 remain retired and may not be
+reassigned. Feature bit positions have their own namespace (0.1), unique among
+themselves. The compile-time registry in `imij/src/registry.rs` checks all
+assignments, record parity and the category ranges, and its conformance test
+compares this table and the feature table against `imij/src/registry.rs`.
+Assignments 99 and 101 define paged record authority and native image views
+([Planes and views](planes.md#12-native-image-views)).
 
 | id | lists | meaning | critical or ignorable | feature | constant |
 |---|---|---|---|---|---|
 | 2 | header | file checksum announcement | ignorable | none | HEADER_CHECKSUM |
-| 6 | header | V4 float sample guarantees | ignorable | none | HEADER_FLOAT_GUARANTEES |
+| 6 | header | float sample guarantees | ignorable | none | HEADER_FLOAT_GUARANTEES |
 | 8 | header | metadata resource hint | ignorable | none | HEADER_RESOURCE_HINT |
 | 31 | header | parametric CICP color extension | critical | parametric_cicp | HEADER_PARAMETRIC_CICP |
 | 33 | header | planar image layout | critical | planar | HEADER_PLANAR |
@@ -208,9 +214,9 @@ table and the feature table against `imij/src/registry.rs`. Assignments
 | 55 | unit records | AC stripe | critical | lossy | UNIT_AC |
 | 57 | unit records | exact image stripes | critical | exact_blocks | UNIT_EXACT |
 | 59 | unit records | lossless stripe | critical | none | UNIT_STRIPE |
-| 63 | V4 DATA only | immutable model definition | critical | V4 | MODEL_DEFINITION |
-| 65 | V4 DATA only | spatial tile begin | critical | V4 | TILE_BEGIN |
-| 67 | V4 DATA only | spatial tile end | critical | V4 | TILE_END |
+| 63 | DATA only | immutable model definition | critical | none | MODEL_DEFINITION |
+| 65 | DATA only | spatial tile begin | critical | none | TILE_BEGIN |
+| 67 | DATA only | spatial tile end | critical | none | TILE_END |
 | 70 | unit side records | DC side record | ignorable | none | UNIT_DC_SIDE |
 | 72 | unit side records | alpha side record | ignorable | none | UNIT_ALPHA_SIDE |
 | 74 | unit side records | AC side record | ignorable | none | UNIT_AC_SIDE |

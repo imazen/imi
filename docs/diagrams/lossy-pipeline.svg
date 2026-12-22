@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 430" role="img" aria-labelledby="title desc">
+  <title id="title">IMI v1 Lossy Decode Pipeline (XYB and QYbr)</title>
+  <desc>End-to-end lossy decode pipeline from nested DC, block control, AQ, and AC entropy through dequantization, adaptive IDCT, and non-FMA XYB or QYbr color inverse.</desc>
+  <defs>
+    <style>
+      .bg { fill: #0f172a; }
+      .panel { fill: #111827; stroke: #334155; stroke-width: 1.5; rx: 10; }
+      .title { font: 700 16px ui-sans-serif, system-ui, sans-serif; fill: #f1f5f9; }
+      .sub { font: 500 12px ui-sans-serif, system-ui, sans-serif; fill: #94a3b8; }
+      .lbl { font: 700 12px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #f8fafc; }
+      .sz { font: 500 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #cbd5e1; }
+      .dc { fill: #0c2238; stroke: #3b82f6; stroke-width: 1.5; }
+      .ac { fill: #2b1a09; stroke: #f59e0b; stroke-width: 1.5; }
+      .dq { fill: #231136; stroke: #a78bfa; stroke-width: 1.5; }
+      .idct { fill: #1e1b4b; stroke: #818cf8; stroke-width: 1.5; }
+      .qybr { fill: #09291a; stroke: #34d399; stroke-width: 1.5; }
+      .xyb { fill: #1a2332; stroke: #38bdf8; stroke-width: 1.5; }
+      .ovl { fill: #2c101b; stroke: #f43f5e; stroke-width: 1.5; }
+      .arr { stroke: #94a3b8; stroke-width: 1.8; fill: none; marker-end: url(#arrow); }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+  <rect class="bg" width="960" height="430" rx="12"/>
+  <text x="24" y="34" class="title">Lossy Decode Pipeline: DC + AC Entropy → Dequant → Adaptive IDCT → QYbr / XYB Inverse</text>
+  <text x="24" y="53" class="sub">Bit-identical IEEE binary32 non-FMA arithmetic across x86 AVX-512/AVX2, ARM64 NEON, WASM128, and scalar</text>
+
+  <!-- Stage 1: Unit Streams -->
+  <rect class="panel" x="20" y="68" width="920" height="106" rx="10"/>
+  <text x="34" y="88" class="sub">1. PARALLEL LOSSY UNIT STREAMS (all decoded from DATA tile objects)</text>
+
+  <rect class="dc" x="34" y="98" width="232" height="62" rx="6"/>
+  <text x="150" y="118" text-anchor="middle" class="lbl">UNIT_DC (kind 51)</text>
+  <text x="150" y="135" text-anchor="middle" class="sz">Nested lossless 16-lane rANS</text>
+  <text x="150" y="150" text-anchor="middle" class="sz">DC planes + optional block control / AQ</text>
+
+  <rect class="ac" x="278" y="98" width="276" height="62" rx="6"/>
+  <text x="416" y="118" text-anchor="middle" class="lbl">UNIT_AC (kind 55)</text>
+  <text x="416" y="135" text-anchor="middle" class="sz">0: RunLevel 16-lane rANS (smaller)</text>
+  <text x="416" y="150" text-anchor="middle" class="sz">1: SplitHuf 4-stream Huffman (fastest)</text>
+
+  <rect class="ovl" x="566" y="98" width="174" height="62" rx="6"/>
+  <text x="653" y="118" text-anchor="middle" class="lbl">UNIT_ALPHA (53)</text>
+  <text x="653" y="135" text-anchor="middle" class="sz">Nested lossless alpha</text>
+  <text x="653" y="150" text-anchor="middle" class="sz">(RGBA / GrayA / OklabA)</text>
+
+  <rect class="ovl" x="752" y="98" width="174" height="62" rx="6"/>
+  <text x="839" y="118" text-anchor="middle" class="lbl">UNIT_EXACT (57)</text>
+  <text x="839" y="135" text-anchor="middle" class="sz">Lossless pixel overlay</text>
+  <text x="839" y="150" text-anchor="middle" class="sz">for exact_blocks cells</text>
+
+  <!-- Stage 2: Dequant + IDCT -->
+  <rect class="panel" x="20" y="186" width="920" height="106" rx="10"/>
+  <text x="34" y="206" class="sub">2. DEQUANTIZATION &amp; SCALED INVERSE DCT (explicit per-block transform plans)</text>
+
+  <rect class="dq" x="34" y="216" width="290" height="62" rx="6"/>
+  <text x="179" y="236" text-anchor="middle" class="lbl">Quantization Matrices 0 &amp; 1</text>
+  <text x="179" y="253" text-anchor="middle" class="sz">Matrix 0 (XYB): half-exp nonlinear law</text>
+  <text x="179" y="268" text-anchor="middle" class="sz">Matrix 1 (QYbr): cap-7 chroma + full exp</text>
+
+  <path class="arr" d="M 328 247 L 354 247"/>
+
+  <rect class="idct" x="360" y="216" width="276" height="62" rx="6"/>
+  <text x="498" y="236" text-anchor="middle" class="lbl">Dequantize × AAN Scale</text>
+  <text x="498" y="253" text-anchor="middle" class="sz">d[i] = step[i] * AAN[u]*AAN[v]*0.125</text>
+  <text x="498" y="268" text-anchor="middle" class="sz">coeff = q * d[i] * (aq_code / 64)</text>
+
+  <path class="arr" d="M 640 247 L 666 247"/>
+
+  <rect class="idct" x="672" y="216" width="254" height="62" rx="6"/>
+  <text x="799" y="236" text-anchor="middle" class="lbl">Non-FMA Inverse DCT</text>
+  <text x="799" y="253" text-anchor="middle" class="sz">Columns first, then rows (exact order)</text>
+  <text x="799" y="268" text-anchor="middle" class="sz">8×8 · 4×4 · 16×8 · 8×16 · 16×16</text>
+
+  <!-- Stage 3: Color Inverse -->
+  <rect class="panel" x="20" y="304" width="920" height="110" rx="10"/>
+  <text x="34" y="324" class="sub">3. COLOR SPACE INVERSE &amp; ROUND-TO-NEAREST-EVEN OUTPUT (selected by header coding byte: 1 = XYB, 2 = QYbr)</text>
+
+  <rect class="xyb" x="34" y="334" width="436" height="66" rx="6"/>
+  <text x="252" y="353" text-anchor="middle" class="lbl">coding = 1 · XYB (Opsin Linear-Light)</text>
+  <text x="252" y="370" text-anchor="middle" class="sz">Factored 4-mul cube inverse → linear RGB (no FMA)</text>
+  <text x="252" y="387" text-anchor="middle" class="sz">sRGB: table-free u8_dsqrt_d4 / u16_dsqrt_d6 · PQ/HLG: 5,633-entry LUT</text>
+
+  <rect class="qybr" x="486" y="334" width="440" height="66" rx="6"/>
+  <text x="706" y="353" text-anchor="middle" class="lbl">coding = 2 · QYbr (Constant-Luminance Quadratic)</text>
+  <text x="706" y="370" text-anchor="middle" class="sz">0-sqrt polynomial in (g1, g2, k0, k2, alpha); default sRGB = 0 wire bytes</text>
+  <text x="706" y="387" text-anchor="middle" class="sz">q = k0*rg² + k2*by² → s_gam = s_cl - q*(1 - (α/full)*s_cl) → R,G,B</text>
+</svg>

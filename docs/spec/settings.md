@@ -4,6 +4,8 @@
 
 ### 2.2 Lossy setup
 
+![IMI v1 lossy decode pipeline for XYB and QYbr](../diagrams/lossy-pipeline.svg)
+
 The lossy setup contains this sequence:
 
 | Field | Meaning |
@@ -34,11 +36,12 @@ bit 2 floor:f32, bit 3 three channel multipliers:f32.
 Bit 4 (`1 << 4`) carries explicit `QYbr` parameters (`g1, g2, k0, k2, alpha`: five
 little-endian `f32`, 20 bytes) and is valid only for `coding == 2` (`QYbr`);
 when bit 4 is clear on `QYbr`, the default sRGB/BT.709 parameter set applies.
-Defaults, bounds, matrix code points and operation order follow [the quantization rules](transforms.md#28-lossy-quantization-and-matrices-0-and-1)
-and [LOSSY.md](transforms.md). Higher presence bits (bit 5 and up) are Unsupported.
+Defaults, bounds, matrix code points and operation order follow
+[the quantization rules](transforms.md#28-lossy-quantization-and-matrices-0-and-1).
+Higher presence bits (bit 5 and up) are Unsupported.
 Color scales are always derived from the color space and sample type. There is
-no setup extension-record blob, packed seed field, global restart field or
-AC-table blob in this setup.
+no setup extension-record blob, packed seed field, global restart field,
+separate AQ map, or AC-table blob in this setup.
 
 #### Unified Lossy Color Space Matrix
 
@@ -50,7 +53,7 @@ small-transform, entropy, and alpha pipeline; they differ only in the header
 |---|---|---|
 | Domain | Linear-light cube-root opsin `(Y, X, B−Y)` | Quadratic CL opponent `(Y_cl, By, Rg)` |
 | Admitted samples | `U8`, `U16`, `U32`, `F16`, `F32` (full & custom sig-bits) | `U8`, `U16`, `U32` (full & custom sig-bits) |
-| Transfer requirement (integers) | Known CICP transfer (`tc` 1/4/5/6/8/13/14/15/16/18 or `ParametricCicp::Gamma`) | None (works on code values for any CICP / `UNSPECIFIED`) |
+| Transfer requirement (integers) | Known CICP transfer (`tc` 1/4/5/6/8/13/14/15/16/18 or `ParametricCicp::Gamma`), `full_range = 1`, `MC = 0` | None on full-depth U8/U16; `full_range = 1, MC = 0` for U32 or custom `sig_bits` |
 | Default wire matrix (bit 0 clear) | `0` (jpegli XYB, half-strength distance law) | `1` (chroma-capped jpegli distance law) |
 | Default DC step codes (`dc / 64`) | `[48, 48, 48]` | `[32, 32, 32]` |
 | Default channel multipliers | `[1.0, 1.15, 1.6]` | `[1.0, 1.4, 1.4]` |
@@ -60,29 +63,39 @@ small-transform, entropy, and alpha pipeline; they differ only in the header
 | Effort 9–10 AC trellis + DC RDO | Enabled | Enabled |
 | Default `DecodeSpeed` tier | `Compact`, `Balanced`, `Fast` (+ float `Fastest`) | `Fastest` (unsigned integers) and `Auto` on unknown-transfer integers |
 
-#### sRGB XYB power reconstruction
+#### Color admission, XYB reconstruction, and transfer functions
 
-For XYB (`coding == 1`) with unsigned integer samples (U8, U16, or U32, full or
-custom significant bits), decoders require a known CICP transfer (unknown
-transfer is Corrupt; `Auto` encoders select `QYbr` instead, and explicit `Xyb`
-returns `Unsupported`):
-- Full-range RGB sRGB transfer (`transfer_characteristics == 13`,
-  `matrix_coefficients == 0`, `full_range == 1`, any `color_primaries`
-  including sRGB/BT.709, Display P3, BT.2020, Unspecified, or
-  `ParametricCicp` custom primaries with no custom gamma override) **unconditionally**
-  uses the table-free `SrgbPower` reconstruction below (`0 B` transfer table).
-- Linear-light (`transfer_characteristics == 8`) uses the direct table-free
-  linear inverse (`0 B` transfer table).
-- BT.709 (`tc = 1/6/14/15`), Gamma 2.2 (`tc = 4`), Gamma 2.8 (`tc = 5`),
-  PQ (`tc = 16`), HLG (`tc = 18`), `ParametricCicp::Gamma` (`tc = 2`), and
-  limited-range or non-identity-matrix sRGB use the `Transfer` table in
-  `imij/src/lossy/transfer.rs` (`22.5 KiB`).
+**Color admission (checked during setup before decoding pixels; return `Corrupt` on violation):**
+- **XYB (`coding == 1`)** admits `U8`, `U16`, `U32`, `F16`, and `F32`.
+  - Float samples (`F16`, `F32`) output linear light directly with no transfer
+    table and no CICP transfer restriction.
+  - Packed unsigned integer XYB (`U8`, `U16`, `U32`, full or custom `sig_bits`)
+    MUST declare a known CICP transfer (`tc ∈ {1, 4, 5, 6, 8, 13, 14, 15, 16, 18}`,
+    or `tc == 2` with `ParametricCicp::custom_gamma`), **`full_range == 1`**,
+    AND **`matrix_coefficients == 0`**. Any other range, matrix, or unknown
+    transfer is `Corrupt`.
+- **QYbr (`coding == 2`)** admits `U8`, `U16`, and `U32` only (`F16`/`F32` are
+  `Corrupt`). No known CICP transfer is required.
+- **Custom significant bits or `U32`** on EITHER `XYB` or `QYbr` require
+  `full_range == 1` AND `matrix_coefficients == 0` (`Corrupt` otherwise).
+- **Planar lossy subplanes** apply the above checks against the derived subplane
+  synthetic CICP ([planes.md](planes.md#planar-images)).
 
-For `SrgbPower`, use the following binary32 operations for each output pixel.
-Decimal constants round to binary32. Round each arithmetic operation to
-nearest-even, including square root, and do not contract multiply and add.
-`Y`, `X`, `Z` are the reconstructed Y, X, B−Y planes in coded units.
-`iy`, `ix`, `iz` are their reciprocal scales.
+**XYB transfer dispatch (unsigned integer XYB):**
+- **`SrgbPower` (`0 B` table):** `tc == 13` (no `ParametricCicp::custom_gamma`),
+  any `color_primaries` (including sRGB/BT.709, Display P3, BT.2020, Unspecified,
+  or custom primaries). `Transfer::Srgb` **never** allocates a lookup table.
+- **`Linear` (`0 B` table):** `tc == 8` (no `ParametricCicp::custom_gamma`).
+- **Table-backed (`22.5 KiB` LUT):** `Bt709` (`tc ∈ {1, 6, 14, 15}`),
+  `Gamma22` (`tc == 4`), `Gamma28` (`tc == 5`), `Pq` (`tc == 16`),
+  `Hlg` (`tc == 18`), and `ParametricCicp::Gamma(g)` (`tc == 2`).
+
+**Factored XYB opsin inverse (shared by `SrgbPower`, `Linear`, table-backed, `F16`, and `F32`):**
+Use the following binary32 operations for each output pixel. Decimal constants
+round to nearest binary32. Round each arithmetic operation to nearest-even
+(including `sqrt`) with NO fused multiply-add contraction. `Y`, `X`, `Z` are
+the reconstructed `Y`, `X`, `B−Y` planes in coded units, and `iy = 1/300`,
+`ix = 1/2400`, `iz = 1/300` are their binary32 reciprocal scales (`1.0 / scale[c]`).
 
 ```text
 cube(t) = (clamp(t, -64, 64) * clamp(t, -64, 64)) * clamp(t, -64, 64)
@@ -98,7 +111,19 @@ g = rg - (3.2541473 * u)
 b = (q + (1.9459282 * v)) - (3.6588512 * u)
 ```
 
-For each linear component `c`, let `a = clamp(c, 0, 1)`.
+- **Float outputs (`F32`, `F16`):** do NOT clamp `(r, g, b)`. `F32` writes the
+  raw binary32 bits little-endian; `F16` converts each component via
+  round-to-nearest-even (`f32_to_f16_rne`: `exp == 0xFF` → `sign | 0x7C00 | (0x200 if man != 0 else 0)`;
+  unbiased `e = exp - 127 + 15 >= 31` → `sign | 0x7C00`; `e < -10` → `sign`;
+  `-10 <= e <= 0` → shift `(man | 0x80_0000)` right by `14 - e` with RNE;
+  normal → `(e << 10) | (man >> 13)` with RNE on low 13 bits `man & 0x1FFF`).
+- **`Linear` integer outputs (`tc == 8`):** clamp each `c` to `[0.0, 1.0]`.
+  For full or custom `U8`/`U16` with channel maximum `max_c`, compute
+  `rne_pos(clamp(c * max_c, 0.0, max_c))` where `rne_pos(v) = (v + 8388608.0) - 8388608.0`
+  in binary32. For `U32`, compute `unit_to_u32(f64(c), max_c)` (clamp `unit` to
+  `[0.0, 1.0]`, returning `0` on NaN; multiply `value = unit * f64(max_c)`,
+  round to nearest `u32` ties-to-even).
+- **`SrgbPower` (`tc == 13`):** for each component `c`, let `a = clamp(c, 0, 1)`:
 
 For U8 samples (`u8_dsqrt_d4`), if `a < 0.0031308` the code value is
 `a * 3294.6`. Otherwise, evaluate this degree-4 Estrin polynomial in
@@ -112,7 +137,7 @@ p23 = 286.274 + (-85.544365 * t)
 code = (p01 + (p23 * s)) + (20.736712 * a)
 ```
 
-Round `code` to nearest-even and saturate to 0 through 255.
+Round `code` with `rne_pos(clamp(code, 0.0, 255.0))` to `u8`.
 
 For U16 samples (`u16_dsqrt_d6`), if `a < 0.0031308` the code value is
 `a * 846712.2`. Otherwise, evaluate this degree-6 Estrin polynomial in
@@ -129,17 +154,58 @@ p46 = p45 + (4469.2793 * s)
 code = p03 + (p46 * a)
 ```
 
-Round `code` to nearest-even and saturate to 0 through 65535.
+Round `code` with `rne_pos(clamp(code, 0.0, 65535.0))` to `u16`.
 
 For custom significant-bit U8/U16 and U32 samples using `SrgbPower`, evaluate
-`u16_dsqrt_d6` without rounding or clamping `code` to an integer.
+`u16_dsqrt_d6` without rounding or clamping `code` to an integer:
 - For custom significant-bit U8/U16 with channel maximum `max_c`, compute the
   binary32 factor `f_c = f32(max_c) / 65535.0`, multiply `code * f_c` in
   binary32, clamp to `[0, f32(max_c)]`, and round once with `rne_pos`.
-- For U32 with channel maximum `max_c`, widen `code` to binary64, compute
-  `u = clamp(f64(code) / 65535.0, 0.0, 1.0)`, multiply by `f64(max_c)`, and
-  round once half-to-even (`unit_to_u32`). The normative source file is
-  `imij/src/lossy/xyb_power.rs` in the [normative bundle](bundle.md).
+- For U32 with channel maximum `max_c`, widen `code` to binary64 and apply
+  `unit_to_u32(f64(code) / 65535.0, max_c)`.
+
+**Table-backed XYB transfers (`Bt709`, `Gamma22`, `Gamma28`, `Gamma(g)`, `Pq`, `Hlg`):**
+Evaluate the linear-to-code OETF `encode(l)` in IEEE binary64 using the
+deterministic `ln`/`exp`/`pow` program of [transforms.md](transforms.md#281-matrix-0-and-matrix-1-deterministic-distance-dependent-tables)
+and IEEE binary64 `sqrt`, clamping `l` to `[0.0, linear_max]` first and
+clamping the output to `[0.0, 1.0]`:
+
+| Transfer | `linear_max` | `encode(l)` in IEEE `f64` (`l` clamped to `[0, linear_max]`) |
+|---|---|---|
+| `Bt709` (`tc` 1/6/14/15) | `1.0` | `4.5 * l` if `l < 0.018053968510807`, else `1.09929682680944 * pow(l, 0.45) - (1.09929682680944 - 1.0)` |
+| `Gamma22` (`tc` 4) | `1.0` | `pow(l, 1.0 / 2.2)` |
+| `Gamma28` (`tc` 5) | `1.0` | `pow(l, 1.0 / 2.8)` |
+| `Gamma(g)` (`tc` 2 + param) | `1.0` | `pow(l, 1.0 / f64(g))` |
+| `Pq` (`tc` 16) | `49.25` | `y = l * (10000.0 / 49.25) / 10000.0`; if `y <= 0` return `pow(c1, m2)`, else `yp = pow(y, m1)`, `pow((c1 + c2*yp) / (1.0 + c3*yp), m2)` with `m1 = 0.1593017578125`, `m2 = 78.84375`, `c1 = 0.8359375`, `c2 = 18.8515625`, `c3 = 18.6875` |
+| `Hlg` (`tc` 18) | `3.78125` | `e = l / 3.78125`; if `e <= 1.0 / 12.0` return `sqrt(3.0 * e)`, else `0.17883277 * ln(12.0 * e - 0.28466892) + 0.55991073` |
+
+Notice `49.25` (PQ) and `3.78125` (HLG) are fixed codec constants independent
+of display metadata (`dWHI`/`mDCv`/`cLLI`).
+
+*Normative 5,633-entry lookup table:* For `i = 0..=5632` (`TABLE_BASE = (127 - 38) << 7 = 11392`,
+`TABLE_N = 44 << 7 = 5632`), let `x = f32::from_bits(((TABLE_BASE + i) as u32) << 16) as f64`.
+For `i == 0` on pure-gamma transfers (`Gamma22`, `Gamma28`, `Gamma(g)`), force
+`table[0] = 0.0f32`; otherwise `table[i] = (encode(x) * 65535.0) as f32`. The
+XXH3-128 hashes of the PQ and HLG tables are pinned in [bundle.md](bundle.md).
+
+*Normative lookup & quantization:* For linear binary32 component `l`:
+```text
+b    = clamp(l, 0.0, f32(linear_max)).to_bits() as i32
+idx  = clamp((b >> 16) - 11392, 0, 5631)
+frac = f32(b & 0xFFFF) * (1.0 / 65536.0)
+u16f = table[idx] + (table[idx + 1] - table[idx]) * frac    // binary32, no FMA
+```
+- Full `U16`: `rne_pos(clamp(u16f, 0.0, 65535.0)) as u16`.
+- `U8` (or custom `sig_bits` `U8`/`U16` with channel max `max_c`):
+  `rne_pos(clamp(u16f * (f32(max_c) / 65535.0), 0.0, f32(max_c)))`.
+- `U32`: `unit_to_u32(f64(u16f) / 65535.0, max_c)`.
+
+**Gray & Alpha packing (both XYB and QYbr):** Every lossy image (including
+`Gray` and `GrayAlpha`) reconstructs all three `(R, G, B)` components at the
+target sample type. `Gray` and `GrayAlpha` select the **green (`G`, index 1)**
+component and discard `R` and `B`. If the header layout includes alpha
+(`GrayAlpha` or `RGBA`), interleave the separately decoded lossless alpha
+sample after the color sample(s) verbatim.
 
 #### `QYbr` quadratic constant-luminance opponent color (`coding == 2`)
 
@@ -195,22 +261,24 @@ declared U32 channel maximum (ties to even). The normative source file is
 Exact blocks and alpha retain their existing reconstruction. Checks over
 decoded pixels use the selected reconstruction.
 
-Plane roles are 0 DC, 1 AC, 2 alpha, 3 exact. Numeric descriptors exist for DC,
-for alpha when the image has alpha, and for exact when selected. Each contains
-`role, lanes`, with lanes 1..16; its sample/channel interpretation is derived
-from the image and block-control declaration. DC has three color channels plus
-the existing control channel when required. Alpha retains source sample bits.
-The exact descriptor additionally contains positive `packed_block_width` and
-`exact_rows`, with `exact_rows` a multiple of eight pixels. Per-group block
-counts occur in each spatial tile's begin declaration; each packed stripe has
-its own framed unit and optional directory entry.
-Packing is shared within that tile, not across tiles. No nested full-image
-header follows these declarations.
+**Numeric plane descriptors & synthetic `ImageInfo`:**
+Plane roles are `0 DC`, `1 AC`, `2 alpha`, `3 exact`. Setup lists numeric
+descriptors in strictly increasing role order (`0`, optional `2` when the image
+has alpha, optional `3` when `block_control == 1`). Each descriptor contains
+`role: uvarint`, `lanes: uvarint` (`1..=16`; note `lanes` is a varint here,
+unlike the `u8` in a standalone numeric head), plus for `role == 3` (`exact`)
+positive `packed_block_width: uvarint` and `exact_rows: uvarint` (a positive
+multiple of 8). Their synthetic `ImageInfo` for decoding numeric definitions
+(record 63) and units is:
 
-This setup has no nested DC stripe height, DC column width or repeated image
-dimensions. Numeric model definitions contain interpretation and probabilities,
-not another geometry declaration. Alpha rectangles follow AC units; exact
-rectangles follow their tile's packing declaration; DC rectangles follow coverage.
+| Role | Dimensions | Channels | Sample type | Notes |
+|---|---|---|---|---|
+| `0 DC` | `ceil(w/8) × ceil(h/8)` (per unit: clipped tile-local `dc_span` block rows × group block cols) | `RGB` (`block_control == 0`) or `RGBA` (`block_control ∈ {1, 2}`) | `U16` (`dc_storage == 0`) or `I32` (`dc_storage == 1`) | Normal numeric slot order `[G, R, B (, control)]`. For `U16`, subtract `32768` from the 3 color channels only (NOT from the 4th control channel). Clamp all 3 color DCs to `[-2^22, 2^22]`. Read control channel unmodified (`0 = coded`, `1 = bypass`; any other value is `Corrupt`). |
+| `2 alpha` | Same `w × h` as image (per unit: clipped AC group pixel rect) | `Gray` | Source `sample` | Inherits source last-channel `sig_bits`. |
+| `3 exact` | Per tile: `(8 * packed_block_width) × (8 * ceil(sum(counts) / packed_block_width))` | `RGB` | `U8` | Per-group block counts come from `TILE_BEGIN` (kind 65); packed stripes have height `exact_rows` (clipped at bottom of tile's packed image). Shared within the tile only. |
+
+No nested full-image header follows these declarations. Numeric model
+definitions (record 63) carry maps and tables without repeating geometry.
 
 ## 3. One settings grammar
 

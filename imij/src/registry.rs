@@ -66,7 +66,7 @@ feature_ids! {
 
 record_ids! {
     HEADER_CHECKSUM = 2, "header", "file checksum announcement", "ignorable", "none";
-    HEADER_FLOAT_GUARANTEES = 6, "header", "V4 float sample guarantees", "ignorable", "none";
+    HEADER_FLOAT_GUARANTEES = 6, "header", "float sample guarantees", "ignorable", "none";
     HEADER_RESOURCE_HINT = 8, "header", "metadata resource hint", "ignorable", "none";
     HEADER_PARAMETRIC_CICP = 31, "header", "parametric CICP color extension", "critical", "parametric_cicp";
     HEADER_PLANAR = 33, "header", "planar image layout", "critical", "planar";
@@ -85,9 +85,9 @@ record_ids! {
     UNIT_AC = 55, "unit records", "AC stripe", "critical", "lossy";
     UNIT_EXACT = 57, "unit records", "exact image stripes", "critical", "exact_blocks";
     UNIT_STRIPE = 59, "unit records", "lossless stripe", "critical", "none";
-    MODEL_DEFINITION = 63, "V4 DATA only", "immutable model definition", "critical", "V4";
-    TILE_BEGIN = 65, "V4 DATA only", "spatial tile begin", "critical", "V4";
-    TILE_END = 67, "V4 DATA only", "spatial tile end", "critical", "V4";
+    MODEL_DEFINITION = 63, "DATA only", "immutable model definition", "critical", "none";
+    TILE_BEGIN = 65, "DATA only", "spatial tile begin", "critical", "none";
+    TILE_END = 67, "DATA only", "spatial tile end", "critical", "none";
     UNIT_DC_SIDE = 70, "unit side records", "DC side record", "ignorable", "none";
     UNIT_ALPHA_SIDE = 72, "unit side records", "alpha side record", "ignorable", "none";
     UNIT_AC_SIDE = 74, "unit side records", "AC side record", "ignorable", "none";
@@ -164,7 +164,7 @@ const _: () = {
     i = 0;
     while i < RECORDS.len() {
         let e = RECORDS[i];
-        let (lo, hi) = if same(e.lists, "unit records") || same(e.lists, "V4 DATA only") {
+        let (lo, hi) = if same(e.lists, "unit records") || same(e.lists, "DATA only") {
             (50, 69)
         } else if same(e.lists, "unit side records") {
             (70, 89)

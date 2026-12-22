@@ -22,41 +22,31 @@ record-63 model switching is introduced for standalone numeric images; its main
 records remain kind 59 with mandatory `unit_id` followed directly by the
 selected group coder or stripe entropy.
 
-Writer policy is independent of this grammar. Completed ordinary numeric
-images use one coding-group column per spatial tile and a front directory.
-A tile contains one native stripe, or enough shorter stripes for a nominal
-height of at least 64 pixel rows, clipped at the image edge. This bounds fetch
-granularity without a marker pair per tiny source stripe. Large-image crops
-avoid the previous image-sized tile policy and directory EOF probe. Explicit spatial writers retain caller-selected multi-group tiles and
-order; forward-only writers retain their publication and index strategy. Old
-valid V4 tile layouts and tail directories remain readable. Re-upgrading an
-already-V4 file retains its bytes rather than silently retuning its layout.
+Writer tile policy is non-normative (see [encoder guidance](encoder.md)).
+Legacy head records `10` and `12` are `Corrupt`, and `37` is an unknown odd
+record (`Unsupported`). Directory placement is common to all payloads and is
+not a numeric model record. Numeric root models belong to setup rather than
+separate directory entries. A numeric directory's main entries use role 0 and
+follow each tile's complete group schedule. Ignorable even objects may occur
+before/between tiles or between their children, without advancing that
+schedule; their ordinal is global among ignorable objects.
 
-Legacy index/reservation/ordinal head records 10, 12 and 37 are invalid.
-Directory placement is common to all payloads and is not a numeric model record. Numeric root models belong to
-setup rather than separate directory entries. A numeric directory's main
-entries use role 0 and follow each tile's complete group schedule. Ignorable
-even objects may occur before/between tiles or between their children, without
-advancing that schedule; their ordinal is global among ignorable objects.
-
-The semantic setup is the four spatial/integrity values and complete immutable
-numeric head above; its outer length and following placement are not part of
-those bytes. Directory/padding bytes have separate index/input/work admission
-rather than inflating the semantic header budget. Explicit numeric outer-file,
-forward-directory, ordinary entry points and indexed-tile adapters are
-implemented; their qualification is tracked in the implementation coverage.
+The semantic setup is the three spatial integers, the complete immutable
+numeric head, and any `scoped_checks` suffix; its outer length and following
+placement are not part of those bytes. Directory/padding bytes have separate
+index/input/work admission rather than inflating the semantic header budget.
 
 #### 2.1.1 Unified Adaptive rANS Models (Feature 16: `adaptive_models`)
 
-In V4 standalone numeric setup (header version 4), the numeric head's presence
-bitfield selects the available coders and shared dictionary.
+In standalone numeric setup, the numeric head's presence bitfield selects the
+available coders and shared dictionary.
 
 | Presence bit | Mask | Feature bit | Meaning |
 |---|---|---|---|
 | 2 (`H_NO_RANS`) | `0x04` | — | Removes rANS (requires bit 3 or 6, `lanes = 1`, omits maps and models). |
 | 3 (`H_ZSTD_GROUPS`) | `0x08` | 17 (`zstd_groups`) | Enables Zstd filter groups (method 2). |
 | 4 (`H_ZSTD_DICT`) | `0x10` | 18 (`zstd_dict`) | Shared Zstd dictionary setup record. |
-| 5 (`H_ADAPTIVE_MODELS`) | `0x20` | 16 (`adaptive_models`) | Replaces root slot models with the V4 `AdaptiveModelTable` below. |
+| 5 (`H_ADAPTIVE_MODELS`) | `0x20` | 16 (`adaptive_models`) | Replaces root slot models with the `AdaptiveModelTable` below. |
 | 6 (`H_FAST_LZ`) | `0x40` | 19 (`fast_lz`) | Enables MinLZ and misa77 (methods 3 and 4). |
 
 Presence bit 5 (`H_ADAPTIVE_MODELS`) is invalid in nested numeric heads.
@@ -174,40 +164,42 @@ flag combination in a future revision requires a new feature bit.
 
 | Profile | `ctx_model` | `log_m` | `nctx` | `pred_set` | `table_scope` | Flags & tokens | Admitted sample layouts & `inter` |
 |---|---|---|---|---|---|---|---|
-| `P_NSUM_STD` | `NeighbourSum (0)` | `10` | `4` | `Base7 (0)` | `SetupImmutable (0)` | `allow_runs=1`, `direct_u8=0`, `per_slot_predictors=0`, `TokenCfg::v1(k, m, max_depth)` | All coded depths `1..=32` (including 64-bit hi/lo split); `inter` **supported**. |
-| `P_CRES_L9` | `ClusteredRes (1)` | `9` | `16` | `Mod10 (1)` | `SetupImmutable (0)` | `allow_runs=1`, `cross_channel=(color_slots>=3)`, `direct_u8=0`, `per_slot_predictors=1`, `k∈{3,4,5}, m=2, rk=k, rm=2`; `ctx_shift=0` (U8) or `ctx_shift∈0..=15` (U16/F16; `16..=24` **Unsupported**) | Exact identity U8, U16, or F16 Gray/RGB/RGBA (including `MapMode::Const` alpha with 3 coded slots; `U32`/`F32`/wider **Unsupported**); `inter` **Unsupported**. |
-| `P_NCTX_U8` | `NorthOnly (2)` | `9` | `4` | `Nctx5 (2)` | `InlinePerGroup (1)` | `allow_runs=0`, `cross_channel=0`, `direct_u8=1`, `per_slot_predictors=1`, `thresh_mode=0`; admits `allow_const_slot ∈ {0, 1}` | Exact identity U8 Gray/RGB/RGBA; `inter` **Unsupported**. |
-| `P_NCTX_U16` | `NorthOnly (2)` | `9` | `4` | `Nctx5 (2)` | `InlinePerGroup (1)` | `allow_runs=0`, `cross_channel=0`, `direct_u8=0`, `per_slot_predictors=1`, `k=4, m=2` (64 tokens), `thresh_mode=0`; admits `allow_const_slot ∈ {0, 1}` | Exact identity U16/F16 Gray/RGB/RGBA (`U32`/`F32`/wider **Unsupported**); `inter` **Unsupported**. |
+| `P_NSUM_STD` | `NeighbourSum (0)` | `10` | `4` | `Base7 (0)` | `SetupImmutable (0)` | `allow_runs=1`, `direct_u8=0`, `per_slot_predictors=0`; header `(k, m, rk, rm)` validated against `max_depth` (`kv = min(max(k, m), max_depth)`, `rk = max(kv, m)`, `rm = m`); each slot then derives its own clamped scheme `TokenCfg(k, m, slot_bits)`, `ctx_shift = 0` for `slot_bits <= 16`, `cross = cross_channel && (1 <= s < color_slots)`, and reads all **4** exact frequency tables even if `ctx_map` omits some | All coded depths `1..=32` (including 64-bit hi/lo split); `inter` **supported** (subject to the same inter eligibility gate as baseline: forbids reference predictors for palette, adaptive color, 64-bit wide, and bounded stripes). |
+| `P_CRES_L9` | `ClusteredRes (1)` | `9` | `16` | `Mod10 (1)` | `SetupImmutable (0)` | `allow_runs=1`, `cross_channel=(color_slots>=3)`, `direct_u8=0`, `per_slot_predictors=1`, `k∈{3,4,5}, m=2, rk=k, rm=2`; `ctx_shift=0` (U8) or `ctx_shift∈0..=15` (U16/F16; `16..=24` **Unsupported**) | Exact identity U8, U16, or F16 Gray/RGB/RGBA, including RGBA with 3 full identity color slots and a zero-bit `MapMode::Const` alpha in range (`0..=255` or `0..=65535`, 3 coded streams); `U32`/`F32`/wider **Unsupported**; `inter` **Unsupported**. |
+| `P_NCTX_U8` | `NorthOnly (2)` | `9` | `4` | `Nctx5 (2)` | `InlinePerGroup (1)` | `allow_runs=0`, `cross_channel=0`, `direct_u8=1`, `per_slot_predictors=1`, `thresh_mode=0`; admits `allow_const_slot ∈ {0, 1}` | Exact identity U8 Gray/RGB/RGBA, reusing the same layout predicate as `P_CRES_L9` (including RGBA with 3 full identity color slots and a zero-bit `MapMode::Const` alpha in `0..=255`, reading 3 streams independent of inline `slot_mode`); `inter` **Unsupported**. |
+| `P_NCTX_U16` | `NorthOnly (2)` | `9` | `4` | `Nctx5 (2)` | `InlinePerGroup (1)` | `allow_runs=0`, `cross_channel=0`, `direct_u8=0`, `per_slot_predictors=1`, `k=4, m=2` (64 tokens), `thresh_mode=0`; admits `allow_const_slot ∈ {0, 1}` | Exact identity U16/F16 Gray/RGB/RGBA, reusing the same layout predicate as `P_CRES_L9` (including zero-bit `MapMode::Const` alpha in `0..=65535`, reading 3 streams independent of inline `slot_mode`); `U32`/`F32`/wider **Unsupported**; `inter` **Unsupported**. |
 
-##### Unified canonical predictor numbering & `ClusteredRes` context derivation
+##### Unified canonical predictor numbering, `ClusteredRes` & `NorthOnly` contexts
 
-All profiles share one canonical predictor ID table (`0..=9`), evaluated in
-unsigned `D`-bit wrapping arithmetic (`D ∈ {8, 16}` for `Mod10`/`Nctx5`;
-with lane-local borders `W = N, NW = N` at `lx = 0`, `NE = N` at `lx + 1 = w_l`,
-and row 0 using `P_W` with `W = 0` at `lx = 0`):
+All profiles share one canonical predictor ID table (`0..=9`) for `D`-bit
+unsigned samples (`D ∈ {8, 16}` for `Mod10`/`Nctx5`; lane-local borders
+`W = N, NW = N` at `lx = 0`, `NE = N` at `lx + 1 = w_l`, and row 0 using `P_W`
+with `W = 0` at `lx = 0`):
 
-- `0 = W`, `1 = N`, `2 = AvgWN = (W + N) >> 1`, `3 = MED`, `4 = Grad = W + N - NW`,
-  `5 = Paeth`, `6 = AvgWNe = (W + NE) >> 1`,
-- `7 = ClampedGradMod = W + clamp(dn - dnw, min(0, dn, dne), max(0, dn, dne))`
-  where `dn, dnw, dne` are signed `D`-bit differences from `W` (`dn - dnw`
-  saturating in `i8`/`i16`),
-- `8 = AvgNNeMod = N + ((NE - N) as signed >> 1)`,
-- `9 = Planar3Mod = W + (((3 * dn - 2 * dnw + 2) >> 2) truncated to D bits)`
-  evaluated in `i32` with `dn = (N - W) as i8/i16`, `dnw = (NW - W) as i8/i16`.
+- `0 = W`, `1 = N`,
+- `2 = AvgWN = (u32(W) + u32(N)) >> 1` (**widened sum before halving** — e.g. averaging `255` and `255` gives `255`, never wraps before shift),
+- `3 = MED`, `4 = Grad = (W + N - NW) mod 2^D`, `5 = Paeth`,
+- `6 = AvgWNe = (u32(W) + u32(NE)) >> 1` (**widened sum before halving**),
+- `7 = ClampedGradMod = (W + clamp(dn - dnw, min(0, dn, dne), max(0, dn, dne))) mod 2^D`
+  where `dn = (N - W) as signed_D`, `dnw = (NW - W) as signed_D`, `dne = (NE - W) as signed_D`,
+  and `dn - dnw` saturates in `i8` (for `D = 8`) or `i16` (for `D = 16`),
+- `8 = AvgNNeMod = (N + (((NE - N) as signed_D) >> 1)) mod 2^D` (arithmetic shift),
+- `9 = Planar3Mod = (W + (((3 * i32(dn) - 2 * i32(dnw) + 2) >> 2) truncated to D bits)) mod 2^D`.
 
 `Base7` admits `0..=6` (and reuses `7 = Ref`, `8 = RefW`, `9 = RefN`
-exclusively when `inter == true` on `P_NSUM_STD`); `Mod10` admits `0..=9`;
-`Nctx5` admits `{0, 1, 2, 3, 7}` directly without remapping. Any predictor ID
-outside the model's admitted set is `Corrupt`.
+exclusively when `inter == true` on an inter-eligible `P_NSUM_STD` stripe);
+`Mod10` admits `0..=9`; `Nctx5` admits `{0, 1, 2, 3, 7}` directly without
+remapping. Any predictor ID outside the model's admitted set is `Corrupt`.
 
-For `P_CRES_L9`, each decoded zigzag residual `u` (`0..=255` on
-U8, `0..=65535` on U16/F16) is stored in the per-lane 8-bit `Grid3Res` residual
+For **`P_CRES_L9`**, each decoded zigzag residual `u` (`0..=255` on U8,
+`0..=65535` on U16/F16) is stored in the per-lane 8-bit `Grid3Res` residual
 history as `res_ctx8(u, ctx_shift) = min(u >> ctx_shift, 255)` (identity on U8
 where `ctx_shift == 0`). Zero-run tokens emit `run_len` exact zeros (`u = 0`,
 `res_ctx8 = 0`). At lane step `(lx, dy)` with neighbor history codes
 `uw` (`0` if `lx == 0`), `un` (`0` if `dy == 0`), `unw` (`un` if `lx == 0`,
-`0` if `dy == 0`), `une` (`un` if `lx + 1 == w_l`, `0` if `dy == 0`), and
-slot-0 history `u_cr` (when `cross_channel` and slot `s ∈ {1, 2}`):
+`0` if `dy == 0`), `une` (`un` if `lx + 1 == w_l`, `0` if `dy == 0`, using each
+short lane's own `w_l`), and slot-0 history `u_cr` (when `cross_channel` and
+slot `s ∈ {1, 2}`):
 
 ```text
 base_sum = (uw + un) if (lx>0 && dy>0) else (2*uw) if lx>0 else (2*un) if dy>0 else 0
@@ -217,6 +209,65 @@ cr_bit   = (u_cr > 2) if (cross_channel && s in {1, 2}) else (unw + une > uw + u
 raw_ctx  = (act8 << 3) | (cr_bit << 2) | ((uw & 1) << 1) | (un & 1)   // 0..=63
 ctx      = ctx_map[raw_ctx]                                           // 0..nctx
 ```
+
+For **`P_NCTX_U8` and `P_NCTX_U16`** (NorthOnly), enforce the group geometry
+bounds first: `group_width <= 32,768` AND
+`ceil(group_width / 16) * 16 * rows * stored_channels <= 2,097,152` (counted
+using `stored_channels` even when alpha is `MapMode::Const`; violations are
+`Corrupt`). Let `steps = ceil(group_width / 16)`.
+
+- **Padded 16-lane lockstep override:** Unlike baseline rANS, `P_NCTX_*` decodes
+  EVERY padded step `x = 0..steps` on ALL **16 lanes** `l = 0..16`, including
+  hidden positions past a lane's width `w_l` and completely empty lanes! For
+  example, a width-17 row has `steps = 2` (32 lane positions: lanes `0..=7` have
+  `w_l = 2`, lane `8` has `w_l = 1`, lanes `9..=15` have `w_l = 0`), so all 15
+  hidden positions still decode symbols and advance rANS states in lockstep.
+- **Per-step decode order:** First run the token phase across all 16 lanes
+  `l = 0..16` (table lookup at `ctx[x][l]`, `M = 512`, `log_m = 9`, renormalize
+  from LE16 words when `< 65536`); for `P_NCTX_U16`, next run the extra-bits
+  phase across all 16 lanes `l = 0..16` using the 64-token `(k=4, m=2)` hybrid
+  integer scheme (`t < 16 => base = t, nb = 0`; else `q = t - 16`,
+  `msb = 4 + (q >> 2)`, `nb = msb - 2`, `base = (4 | (q & 3)) << nb`, taking
+  `extra = state & ((1 << nb) - 1)`, `state >>= nb`, renormalize,
+  `val = base + extra`).
+- **Residual semantics override:**
+  - `P_NCTX_U8`: decoded 8-bit symbol `r` is a **direct wrapping residual**
+    (NO unzigzag: `v = (pred + r) mod 256`; symbol `1` adds `+1`, symbol `255`
+    adds `-1`).
+  - `P_NCTX_U16`: decoded 16-bit value `u` is **unzigzagged**
+    (`d = (u >> 1) ^ -(u & 1)`, `v = (pred + d) mod 65536`; symbol `1` subtracts
+    `1`).
+- **NorthOnly context equation:** Initialize `ctx[0..steps][0..16] = 0` for
+  row `0`. After decoding row `y`, store its raw decoded values (`r` for U8,
+  `u` including extras for U16) in `north[0..steps][0..16]`. For row `y + 1`,
+  compute `ctx[x][l]` for each `x = 0..steps`, `l = 0..16` by clamping `x - 1`
+  to `0` and `x + 1` to `steps - 1` (the **padded step array**, not `w_l`):
+  - `activity(r) = abs(r as i8)` (`0..=128`) for `P_NCTX_U8`;
+    `activity(u) = u` (`0..=65535`) for `P_NCTX_U16`.
+  - `A = activity(north[max(x,1)-1][l]) + 2 * activity(north[x][l]) + activity(north[min(x+1, steps-1)][l])`.
+  - `ctx[x][l] = (A > t0) + (A > t1) + (A > t2)` (count of thresholds strictly
+    below `A`, using `[0, 6, 24]` for U8 and `[16, 128, 1024]` for U16/F16).
+
+##### Transform order & family dispatch summary
+
+- **`P_NSUM_STD`** matches baseline rANS: `decor ∈ {1, 2, 3}` is **residual-domain**
+  decorrelation undone BEFORE spatial prediction (`lossless.md` §4 step 2);
+  `decor = 4` (`DECOR_ADAPT_PIX`) uses the exact [adaptive color lifting](lossless.md#241-adaptive-color-stripes-feature-adaptive_color)
+  (`AdaptWeights` for `active` lanes, pixel-domain inverse after spatial prediction).
+- **`P_CRES_L9` and `P_NCTX_*`**: `decor = 1` (`SubGreen`) is **pixel-domain**
+  (`[G, R - G, B - G (, A)]`): predict and reconstruct each transformed slot
+  first, then compute `R = (R_sub + G) mod 2^D`, `B = (B_sub + G) mod 2^D`.
+  `decor = 4` (`DECOR_ADAPT_PIX`) is allowed on 8-bit 3+-channel exact intra
+  groups (`AdaptWeights` for `active` lanes, pixel-domain inverse after
+  prediction).
+
+| Family | Tables | Lanes decoded | Runs | Residual sign | `decor=1` domain | End check |
+|---|---|---|---|---|---|---|
+| Baseline rANS | Setup bit stream (`0..=max(ctx_map)`) | `active` only, skip hidden | Yes | Unzigzag | Residual | Overread / unfinished run only |
+| `P_NSUM_STD` | Setup `freq` (all 4, `M=1024`) | `active` only, skip hidden | Yes | Unzigzag | Residual | Exact words + all states `65536` |
+| `P_CRES_L9` | Setup `freq` (all 16, `M=512`) | `active` only, skip hidden | Yes | Unzigzag | Pixel SubGreen | Exact words + all states `65536` |
+| `P_NCTX_U8` | Inline `freq` (4, `M=512`, `<=16 KiB`) | **All 16 lanes**, all `steps` | No | **Direct wrapping u8** | Pixel SubGreen | Exact words + all 16 states `65536` |
+| `P_NCTX_U16` | Inline `freq` (4, `M=512`, `<=16 KiB`) | **All 16 lanes**, all `steps` | No | Unzigzag (`k=4,m=2`) | Pixel SubGreen | Exact words + all 16 states `65536` |
 
 ##### Kind-59 Adaptive rANS group payload
 
@@ -238,28 +289,30 @@ slots (`Corrupt` otherwise) and follow their stripe grammar starting at
 `decor`.
 
 Otherwise, the group continues with `decor: u8` (`0` = None; `1..=3` on
-`P_NSUM_STD`; `1` = SubGreen (`[G, R - G, B - G, (A)]`) on `P_CRES_L9` and
+`P_NSUM_STD`; `1` = pixel-domain SubGreen on `P_CRES_L9` and
 `P_NCTX_*`; `4` = `DECOR_ADAPT_PIX`, strictly requiring feature 15
 `adaptive_color`, **8-bit** 3+-channel color slots, and `!inter` — `Corrupt`
-on U16/F16 — followed by `AdaptWeights` for `active` lanes) and the profile
-payload:
+on U16/F16 — followed by `AdaptWeights` for `active` lanes per
+[lossless §2.4.1](lossless.md#241-adaptive-color-stripes-feature-adaptive_color))
+and the profile payload:
 
 - **`P_NSUM_STD`**: `ceil(rows / 2)` nibble-packed shared row predictors (low
-  nibble first, unused high nibble 0; row 0 in `{P_W}` or `{P_W, P_REF}` when
-  `inter`), then for each slot: `active` LE `u32` initial rANS states
+  nibble first, unused high nibble MUST be 0; row 0 in `{0}` or `{0, 7}` when
+  inter-eligible), then for each slot: `active` LE `u32` initial rANS states
   (`>= 65536`), `word_count: uvarint`, and `word_count` LE `u16` words.
 - **`P_CRES_L9`**: for each coded slot: `ceil((rows - 1) / 2)`
   nibble-packed `Mod10` predictors for rows `1..rows` (row 0 implicit `P_W`,
-  unused high nibble 0), `active` LE `u32` initial states (`>= 65536`),
+  unused high nibble MUST be 0), `active` LE `u32` initial states (`>= 65536`),
   `word_count: uvarint`, and `word_count` LE `u16` words.
-- **`P_NCTX_U8` / `P_NCTX_U16`**: for each slot: when `allow_const_slot == 1`,
+- **`P_NCTX_U8` / `P_NCTX_U16`**: for each coded slot (`3` streams when RGBA
+  has a zero-bit `Const` alpha): when `allow_const_slot == 1`,
   `slot_mode: u8` (`0` = constant sample value `u8` for U8 or `u16 LE` for
   U16/F16, skipping predictors, tables, and rANS stream; `1` = coded;
   `2..=255` = `Corrupt`). For each coded slot: `ceil((rows - 1) / 2)`
   nibble-packed `Nctx5` predictors for rows `1..rows` (row 0 implicit `P_W`,
-  unused high nibble 0), four inline `freq` tables (`M = 512`, context 0 must
-  be populated, cumulative inline table wire bytes across all slots in the
-  group `<= 16,384` bytes), **16** LE `u32` initial states (`>= 65536`,
+  unused high nibble MUST be 0), four inline `freq` tables (`M = 512`, context
+  0 must be populated, cumulative inline table wire bytes across all coded slots
+  in the group `<= 16,384` bytes), **16** LE `u32` initial states (`>= 65536`,
   covering all 16 SIMD lanes), `word_count: uvarint`
   (`<= rows * steps * 16 * (2 if wide else 1)`), and `word_count` LE `u16` words.
 

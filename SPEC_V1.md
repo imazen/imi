@@ -19,21 +19,23 @@ Version 1 is the frozen wire format (`\x89IMI\r\n\x1a\n`, header version `1`).
 Pre-freeze development files used signature `IMIJ\r\n\x87\n` (versions `1`–`4`)
 and are rejected as `NotImij`.
 
-### V4 coding profiles
+### Coding profiles
 
-A coding profile constrains an independently addressed V4 image or native
-view. Profiles share V4 framing, tile extents, group identities, directories,
-forward publication and integrity rules. A profile adds no wire field.
+A coding profile constrains an independently addressed IMI v1 image or native
+view. Profiles share v1 framing, tile extents, group identities, directories,
+forward publication and integrity rules. A profile adds no wire field. The
+catalog identifier `complete-v4` is retained as the stable string token for the
+unrestricted profile.
 
 | Profile | Admitted coding |
 |---|---|
 | `narrow-still` | U8 and U16 Gray/GrayAlpha/RGB/RGBA exact numeric or DCT, and exact F16 in those layouts. Every numeric model, including DC and alpha, uses at most 16-bit slots and exact arithmetic. DCT may use adaptive settings and exact overlays. Keep/reference controls are outside the profile. |
 | `fixed-8x8-photo` | RGB8 DCT with exact biased-U16 three-component DC (constant components can omit a slot), control 0, and ordinary 8×8 plans and partition zero after resolving settings. Both AC coders are available. |
 | `exact-numeric` | Exact numeric coding, including byte-filtered groups and supported signed, wide and floating-point samples. Typed metadata and plane crop access are available. |
-| `complete-v4` | All V4 coding, including bounded numeric arithmetic and sequences. A reader's available feature and integrity implementation still applies. |
+| `complete-v4` | All IMI v1 coding, including bounded numeric arithmetic and sequences. A reader's available feature and integrity implementation still applies. |
 
 The three restricted contracts apply to still payloads. Sequence containers
-use Complete V4. Independent images extracted from them can be checked
+use `complete-v4`. Independent images extracted from them can be checked
 under the restricted contracts. A profile applies to the payloads actually
 read. An outer header or a directory open alone cannot establish conformance
 of an unread tile or model. A reader checks the selected sample layout, each
@@ -63,7 +65,7 @@ For lossy images, both AC coders share the rules for defaults, model
 definitions and geometry. The format does not preserve the original bytes
 of an input JPEG.
 
-V4 writers use `kVAL` v1 for [typed attributes](docs/spec/metadata.md#image-attributes)
+v1 writers use `kVAL` v1 for [typed attributes](docs/spec/metadata.md#image-attributes)
 on ordinary images, sequence items and inside `sDEF`. The attribute payload,
 limits and merge rules are uniform across all items.
 
@@ -76,21 +78,24 @@ are codec access units, not transport parts; a part boundary may cross a tile.
 This imposes no advance encoded-length requirement on a streaming writer: its
 transport can finalize part count and total length when output completes.
 
-Feature bits `0..=24` are dense with zero gaps; bits 25 and up are unassigned
+Feature bits `0..=21` are dense with zero gaps; bits 22 and up are unassigned
 (`Unsupported`). Declare the [features](docs/spec/primitives.md#01-features)
 the image uses, including
 [adaptive color stripes](docs/spec/lossless.md#241-adaptive-color-stripes-feature-adaptive_color)
-when present. Core framing needs no additional feature bit.
+when present. Core framing needs no additional feature bit. For example,
+declaring only bit `20` (`parametric_cicp`) encodes as the three-byte feature
+mask `80 80 40`.
 
-`samples_32` (feature bit 9) declares 32-bit sample coding. U32, I32,
+`samples_32` (**feature bit 8**) declares 32-bit sample coding. U32, I32,
 F32 and 64-bit sample declarations imply it, including when the actual
 coded width is narrower. Lossy DC storage 1 (I32) requires it even when
-the output sample type is narrower. Enclosing collections declare the
-features required by their contained images under the existing nesting
-rules. The reference decoder requires `extended` for `samples_32`;
-thus it can reject a file using this capability before decoding DATA.
-The baseline reference build decodes U8, U16 and F16. Sample IDs,
-feature IDs, and encoded bytes keep their existing meanings.
+the output sample type is narrower. `lossy` (**feature bit 9**) is implied by
+`coding` 1 or 2 and must be declared explicitly on a lossless outer header that
+contains a lossy frame or page. Enclosing sequences declare the features
+required by their contained items under the nesting rules. The reference decoder
+requires `extended` for `samples_32`; thus it can reject a file using this
+capability before decoding DATA. The baseline reference build decodes U8, U16
+and F16.
 
 `near_lossless` (feature bit 4) declares bounded residuals in numeric
 models. It is independent of sample width and DCT coding. An exact-model
@@ -102,19 +107,30 @@ plane tile codestreams. A missing required declaration in the local file
 is Corrupt. Native view directory and integrity semantics apply to both
 reader configurations.
 
-Header channel layout **8, Scalar** is available in versions 3 and 4. It has one stored numeric
-component, zero color components and no alpha. It requires `pixel_models`
-and numeric coding (header coding byte 0). The CICP tuple is **2, 2, 0, 1**
-(unspecified primaries and transfer, identity matrix, full range). Scalar
-slot order is its single component, with high and low words in the existing
-order for wide samples. Gray remains visual luminance, with the existing
-sRGB default. Channel values 9–11 remain unassigned.
+Header channel layouts **5–10** (`5 CMYK`, `6 Oklab`, `7 OklabAlpha`,
+`8 Scalar`, `9 Perceptual`, `10 PerceptualAlpha`) all require `pixel_models`
+(feature bit **12**) and numeric coding (header `coding` byte `0`); any value
+outside `1..=10` is `Corrupt`.
 
-V4 structural and admission failures return directly; they must not trigger
+- **8 (`Scalar`)** has one stored numeric component, zero color components, and
+  no alpha, with default CICP `(2, 2, 0, 1)` (unspecified primaries and
+  transfer, identity matrix, full range). Scalar slot order is its single
+  component (hi then lo word for 64-bit samples). Gray (`1`) remains visual
+  luminance with the sRGB default.
+- **9 (`Perceptual`)** and **10 (`PerceptualAlpha`)** have three perceptual
+  color components (plus alpha for `10`), require default/explicit CICP
+  `(2, 2, 0, 1)` and critical header record `31` (`HEADER_PARAMETRIC_CICP`) with
+  `perceptual_space` (bit 4) set.
+- Alpha modes `2` (opaque) and `3` (undefined padding) require
+  `alpha_interpretation` (feature bit **11**) and a packed layout with a final
+  alpha/padding slot (`2 GrayAlpha`, `4 RGBA`, `7 OklabAlpha`, or
+  `10 PerceptualAlpha`).
+
+Structural and admission failures return directly; they must not trigger
 an unadmitted checksum rescan on an error path. For parseable files, supported
 container checksums are verified under the request's work/cancellation policy.
 
-**Authoritative CICP.** In V4, specified header CICP (standard `F_CICP`,
+**Authoritative CICP.** Specified header CICP (standard `F_CICP`,
 including omitted `F_CICP` defaulting to sRGB `1/13/0/1`, or extended with
 `HEADER_PARAMETRIC_CICP`) is unconditionally authoritative over `iCCP`. An
 `iCCP` chunk defines color only when header CICP is explicitly `(2, 2, 0, 1)`
@@ -124,8 +140,8 @@ applies to `PlaneDescriptor` color declarations in plane sets.
 
 #### Parametric CICP
 
-`Feature::ParametricCicp = 23`, `HEADER_PARAMETRIC_CICP = 31`.
-Critical header record `31` (gated by feature `23`) extends header CICP to full
+`Feature::ParametricCicp = 20`, `HEADER_PARAMETRIC_CICP = 31`.
+Critical header record `31` (gated by feature **20**) extends header CICP to full
 `zenpixels 0.6.0` color parity without adding bytes to standard H.273 files:
 - `flags: varint` (`0` → `Corrupt`; `flags & !0x1F != 0` → `Unsupported`):
   - bit 0: `custom_primaries` (32 B: eight big-endian `i32` `s15Fixed16Number` `[xR, yR, xG, yG, xB, yB, xw, yw]`, requires `CP == 2`, mutually exclusive with bits 3 and 4, invertible projective RGB→XYZ matrix).
@@ -209,18 +225,36 @@ this DATA payload. Numeric models use ANS; AC uses the setup's coder. Role,
 coder and seed scope are inferred from the plane, not redundantly repeated at
 each use.
 
-An AC definition is the existing coefficient-table blob. A numeric definition
-contains `present`, channel maps, `models_len, models`, and the optional head
-record list in [DATA order](docs/spec/lossless.md#2-data-chunk), with **lanes, stripe_rows and group_cols
-removed**. `present` allows only palette bit 0 and head-record bit 1. Numeric
-maps, predictions, table encodings and the existing nested-plane restrictions
-are unchanged. Geometry, numeric precision and lane count come from setup.
-Each model may have its own maps. No definition contains other model IDs.
+An AC definition is the coefficient-table blob for the setup's `ac_coder`
+([RunLevel tables](docs/spec/transforms.md#282-runlevel-ac-entropy-ac_coder--0) or
+[SplitHuf tables](docs/spec/transforms.md#283-splithuf-ac-entropy-ac_coder--1)). An
+empty AC blob or one over `65,536` bytes returns `TooLarge`; used bits must fill
+exactly `ceil(bits / 8) == definition_len` bytes with zero high padding bits
+in the last byte (`Corrupt` otherwise).
 
-For a bank-backed definition, its plane supplies the existing seed role
-(DC, AC or alpha); exact has no bank-backed form in this version. Bank meaning
-never depends on decoder software version. Unknown bank/coder is Unsupported;
-wrong role, malformed body, geometry fields or trailing bytes are Corrupt.
+A numeric definition contains `present`, channel maps, `models_len, models`, and
+the optional head record list in [numeric head order](docs/spec/lossless.md#2-data-chunk),
+with **`lanes`, `stripe_rows` and `group_cols` removed**. `present` admits only
+palette bit `0` and head-record bit `1`; any bit above `1` is `Unsupported`.
+Numeric maps, predictions, table encodings and nested-plane restrictions are
+unchanged. Geometry, numeric precision and lane count come from setup (where
+`lanes` is a varint in the numeric plane descriptor, unlike the `u8` in a
+standalone numeric head). Each model may have its own maps. No definition
+contains other model IDs.
+
+**Validation and error classes for record 63:**
+- An unknown bank ID declared in setup is `Unsupported` during setup.
+- At record 63: `plane_role >= 4` is `Unsupported`; a known role not active in
+  this payload (e.g. `2 alpha` on an opaque image, or `3 exact` when
+  `block_control != 1`) is `Corrupt`.
+- A nonzero `bank_id` not listed in setup's `bank_ids` is `Corrupt`. Using bank
+  `1` without `seed_bank_1` (feature bit `0`) in the file's feature set is
+  `Corrupt`.
+- For a declared nonzero bank on `plane_role == 3` (`exact`), return
+  `Unsupported` (after checking role presence and bank declaration).
+- Duplicate or non-increasing `model_id`, missing root `0` before the first main
+  unit of a plane, malformed body, disallowed geometry fields, or trailing bytes
+  are `Corrupt`. Bank meaning never depends on decoder software version.
 
 Every unit names exactly one `model_id`, including zero for the root. Only
 definitions physically preceding that unit can be used.
@@ -234,10 +268,26 @@ AC unit 2: model_id=17            same immutable tables, fresh states
 ```
 
 There are no forward references, chains, cross-payload references, predictor-row
-inheritance or carried entropy states. A RunLevel AC unit's entropy bytes always
-begin with the one-byte compact-restart tag (`0` raw u32 states, `1` implicit
-`RANS_L`, `2` shared common u32 state); SplitHuf and numeric units carry no
-separate restart selector.
+inheritance or carried entropy states.
+
+**RunLevel AC compact-restart prefix.** A RunLevel AC unit's `entropy_bytes`
+always begin with a one-byte restart tag for the unit's
+`active = min(block_cols, 16)` active lanes (`1..=16`):
+- **Tag `0` (raw):** `active` little-endian `u32` initial states (each `>= 65536`),
+  followed directly by an even number of bytes (little-endian `u16` rANS words).
+- **Tag `1` (implicit `RANS_L = 65536`):** `ceil(active / 8)` byte LSB-first
+  exception bitmap (any unused bit at position `>= active` MUST be `0`, else
+  `Corrupt`), then one LE `u32` state (`>= 65536`) per set bit in ascending lane
+  order (unset lanes start at `65536`), followed by the even-length LE `u16`
+  word body.
+- **Tag `2` (shared common state):** one LE `u32` `common` state (`>= 65536`),
+  then the same `ceil(active / 8)` exception bitmap (zero tail bits), one LE
+  `u32` state (`>= 65536`) per set bit in ascending lane order (unset lanes
+  start at `common`), followed by the even-length LE `u16` word body.
+- Any tag `>= 3`, truncated states/bitmap, state `< 65536`, or odd word-body
+  byte count is `Corrupt`.
+
+SplitHuf and numeric units carry no separate restart selector.
 
 ## 5. One authority for DC geometry and unit identity
 
@@ -273,6 +323,8 @@ packing follow setup.
 
 ### 5.1 Spatial tiles and physical order
 
+![IMI v1 spatial tiles, framed objects, and ROI access](docs/diagrams/tiles-and-roi.svg)
+
 Spatial tiles contain coding groups; they do not combine their entropy or
 predictor states and do not reduce the decoder to one work item per tile.
 Let `NG` be group columns, `NS` AC stripes, `TX=ceil(NG/tile_cols)` and
@@ -288,11 +340,11 @@ padded square to find a tile on a skinny grid. The Rust
 Inside each tile the coding groups are row-major. This can differ from global
 group raster order even under tile order 0.
 
-Critical DATA record **65** begins a tile; critical record **67** ends it.
-These IDs are V4-only. Begin contains `tile_id`, followed, only when the exact
-role exists, by a length-delimited exact plan: one count per group in the tile,
-in that tile's group order. There are no serialized stripe counts or compressed
-stripe lengths in this plan. Packed
+Critical DATA record **65** (`TILE_BEGIN`) begins a tile; critical record **67**
+(`TILE_END`) ends it. Begin contains `tile_id`, followed, only when the exact
+role exists (`block_control == 1`), by a length-delimited exact plan: one count
+varint per group in the tile, in that tile's group order. There are no
+serialized stripe counts or compressed stripe lengths in this plan. Packed
 width is `8*packed_block_width`; packed height is
 `8*ceil(sum(counts)/packed_block_width)`; stripe count is
 `ceil(packed_height/exact_rows)`. Empty exact content has no stripes. Admit
@@ -305,13 +357,20 @@ its complete record extent for indexed reads. Requiring future compressed
 stripe lengths at tile begin would duplicate those boundaries and prevent a
 forward writer from publishing the tile before encoding its final exact stripe.
 
-End contains `tile_id, bytes_before_end, child_object_count`, then the aggregate
-tile digest in integrity mode 2. Byte count starts at the begin record's first
-byte and includes all bytes before end, including child integrity trailers.
-Child count excludes begin/end and includes ignorable child objects.
-Every object between a tile's begin and end belongs to that
-one contiguous tile extent. A tile index entry covers the complete extent,
-including both markers, so one range read obtains all its encoded groups.
+End (`TILE_END`, kind 67) contains, in order:
+1. `tile_id`, `bytes_before_end`, `child_object_count` (three canonical uvarints),
+2. **scope 3** (encoded-tile) check results, if declared in `scoped_checks`,
+3. **scope 1** (tile-pixel) check results, if declared in `scoped_checks`,
+4. **scope 2** (encoded-object) check results for the `TILE_END` record itself,
+   if declared in `scoped_checks`.
+
+A file with only scope 2 declared carries no aggregate tile digest in step 2.
+`bytes_before_end` starts at the `TILE_BEGIN` record's first byte and includes
+all bytes before `TILE_END`, including child integrity trailers. `child_object_count`
+excludes `TILE_BEGIN`/`TILE_END` and includes ignorable child objects. Every
+object between a tile's begin and end belongs to that one contiguous tile
+extent. A tile index entry covers the complete extent, including both markers,
+so one range read obtains all its encoded groups.
 
 An opening tile marker cannot require the final encoded tile byte length:
 a forward-only writer must be able to publish a completed group before later
@@ -337,10 +396,13 @@ fetches remain subject to the selected directory-validation contract.
 
 ### 5.2 Work admission
 
-Dimensions and counts must bound entropy output before expansion. Runs exceeding
-remaining samples/coefficients, arithmetic overflow and nonminimal integers
-are Corrupt; host capacity or caller-budget denial is TooLarge. Charge actual
-model/table expansion, metadata expansion, record/index visits and integrity
+Dimensions and counts must bound entropy output before expansion. Numeric zero
+runs exceeding remaining lane samples, arithmetic overflow, and nonminimal
+integers are `Corrupt`; host capacity or caller-budget denial is `TooLarge`.
+(In RunLevel lossy AC decoding, a ZRL or run reaching past the block-channel's
+EOB instead terminates that channel without writing past EOB; see
+[RunLevel schedule](docs/spec/transforms.md#282-runlevel-ac-entropy-ac_coder--0).)
+Charge actual model/table expansion, metadata expansion, record/index visits and integrity
 work as well as reconstructed samples. A crop's budget includes its complete
 DC/exact/model dependency closure and concurrently retained state, not only its
 returned pixels. New IDs are keys, never allocation sizes.
@@ -352,7 +414,7 @@ work remain valid; implementations may deny them under explicit caller limits.
 
 ## 6. One index schema, including model definitions
 
-V4 has one directory body and one common placement prefix, immediately after
+IMI v1 has one directory body and one common placement prefix, immediately after
 immutable setup. All values in this prefix are canonical uvarints:
 
 | Placement | Following fields |
@@ -403,11 +465,26 @@ id               uvarint   unit/model/tile ID; zero-based global ordinal
 record_len       uvarint   complete framed length, including integrity trailer
 ```
 
-Both placements append `objects_len:u64` after entries. It counts only the
-framed object stream, excluding setup and placement/reservation. The trailing
-chunk then appends the existing `chunk_len:u64` and `uIDX` end-locator tag;
-front index_body has no locator or padding. The actual DATA extent must independently agree
-with its setup/placement plus this object extent.
+Both placements append `objects_len: u64` (LE) after entries. It counts only the
+framed object stream, excluding setup and placement/reservation.
+
+- **Front placement (`2`):** `index_body` ends immediately after `objects_len: u64`,
+  with no locator, followed by zero padding filling `capacity`.
+- **Tail placement (`1`):** The final chunk of the file is `uIDX`:
+  `tag("uIDX") || varint(payload_len + 1) || index_body || chunk_len: u64 LE || "uIDX"`.
+  Here `chunk_len` is the total byte length of the **entire `uIDX` chunk** (4-byte
+  tag + length varint + `index_body` + 12-byte locator). To locate it from EOF,
+  read the final 12 bytes, verify the trailing `"uIDX"`, seek back `chunk_len`
+  bytes, verify the opening `"uIDX"` chunk header covers exactly `chunk_len`
+  bytes, and strip the trailing 12-byte locator to obtain `index_body` ending in
+  `objects_len: u64`. Because the chunk length varint encodes `payload_len + 1`,
+  crossing `payload_len = 126` (`126 + 1 = 127` fits in 1 byte; `127 + 1 = 128`
+  takes 2 bytes) grows `chunk_len` by one extra framing byte (`chunk_len = 4 +
+  varint_len(payload_len + 1) + payload_len`). Placements `0` (`none`) and `2`
+  (`front`) MUST reject any `uIDX` chunk (`Corrupt`).
+
+The actual DATA extent must independently agree with its setup/placement plus
+`objects_len`.
 Offsets are prefix sums from the first object after setup/placement/reservation.
 Entries cover every object exactly once, including tile markers and ignorable
 objects; there are no unaccounted byte gaps. Count,
@@ -436,9 +513,10 @@ precedes the dependent unit. Checksum coverage can require additional encoded
 bytes; that does not make the earlier entropy a decode dependency.
 
 Numeric-only lossless DATA uses the [shared head and stripe arithmetic](docs/spec/lossless.md#2-data-chunk). Its main
-records use role 0 and stripe-major plane-local unit IDs; its V4 index uses
+records use role 0 and stripe-major plane-local unit IDs; its index uses
 this same schema and common placement. Legacy head records 10, 12 and 37
-are invalid; no index control is hidden inside the numeric model head.
+are invalid (`10` and `12` are `Corrupt`; `37` is an unknown odd record,
+`Unsupported`); no index control is hidden inside the numeric model head.
 A standalone lossless main body is `unit_id` followed by
 the selected group coder or stripe bytes; its head supplies the fixed root
 model. Standalone lossless does not use record-63 local model switching.
@@ -448,7 +526,7 @@ For a forward writer, see [directory placement](docs/spec/streaming.md).
 
 ## 7. Decoder structure and resource contract
 
-Each version parser produces the same checked descriptions: image setup,
+The frozen v1 parser produces checked descriptions: image setup,
 numeric interpretations, immutable model handles, and group work. Before a
 group's entropy loop, resolve its rectangle, partition/plane plans, quantizer
 codes and model handles once. Whole-image, row/feed and ROI drivers use that

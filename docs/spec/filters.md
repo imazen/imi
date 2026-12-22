@@ -4,6 +4,8 @@
 
 ## 12. Byte-filtered groups
 
+![IMI v1 lossless group selector, methods, and shared byte filters](../diagrams/lossless-pipeline.svg)
+
 Choose how to arrange the samples and how to compress the resulting bytes.
 All three compressors share [25 filters](byte-filters.md).
 The image header supplies the channel count and sample type.
@@ -60,7 +62,8 @@ as `Unsupported`.
 
 - Set, `H_NO_RANS` removes rANS. Require bit 3 or 6 and one lane (`lanes = 1`).
   Omit maps, `models_len` and models. Forbid `H_PALETTE`, `H_ADAPTIVE_MODELS`,
-  and seed banks.
+  seed banks, and head records **`19` (`HEAD_NEAR`)** and **`35` (`HEAD_TEMPLATE`)**
+  (`Corrupt` if present; a reader without that feature may reject earlier at the header).
 - Clear, it allows 1–16 lanes. Maps, models and head records apply only
   to rANS. Filtered groups reconstruct stored samples directly.
 
@@ -95,12 +98,21 @@ work. Use checked arithmetic. Let `w` and `h` be the positive clipped dimensions
 `bpp` the stored bytes per pixel, `P = w*h*bpp` and `L = 2,093,056` bytes.
 All three methods require `w*h ≤ 524,288` and `P+h ≤ L`.
 
-Before reading the selector, bound the largest expanded body `R`.
+Before reading the selector, bound the largest expanded body `R` for scratch
+admission, and separately check each selected filter's exact maximum body length
+before allocating decompression output:
 
-1. Start with `P+h`.
-2. For 1–4 bytes per pixel include `P + ceil(h/8) + ceil(h*ceil(w/8)/4)`.
-3. For 3–4 bytes per pixel also include `1 + 256*bpp + ceil(h/4) + w*h`.
-4. Take the largest applicable value and cap it at `L`.
+1. Start with `P + h`.
+2. Include Filter 11 (`BYTE_PLANES_SMART`) worst-case overhead `bpp * (w * h + 131)`
+   (for example, a 1×1 Gray U8 `DictPack` body `04 01 00 ff 00` takes 5 bytes).
+3. For 1–4 bytes per pixel include `P + ceil(h/8) + ceil(h*ceil(w/8)/4)` (filters 20/23/24).
+4. For 3–4 bytes per pixel also include `1 + 256*bpp + ceil(h/4) + w*h` (palette filters)
+   and Filter 18's wrapped RGB8 maximum (`1 + max(3*N + ceil(3*h/4), 3*(N + 131), 1 + 768 + ceil(h/4) + N, 3*N + ceil(h/8) + ceil(h*ceil(w/8)/4))`).
+5. Take the largest applicable value and cap it at `L = 2,093,056`.
+
+(Note: a decoder's pre-selector group working estimate may use steps 1, 3, and 4
+before reading the selector, then enforce the selected filter's exact cap up to
+`L` before expanding; `w*h <= 524,288` and `P + h <= L` always apply.)
 
 | Enabled family | Working bytes | Work units |
 |---|---|---|

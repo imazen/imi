@@ -97,11 +97,14 @@ fail closed; rebuild them with `insert_sequence_index`.
 
 Each record contains:
 
-1. Absolute offset of the `fRAM` tag relative to the outer IMIJ file, or u64::MAX for an empty legacy update (u64).
-2. Encoded-image length (zero only for an empty update) (u64).
-3. Earlier reference-image ordinal, or u64::MAX for independent reconstruction (u64).
+1. Absolute offset of the `fRAM` tag relative to the outer IMIJ file (`0` for
+   the primary image at ordinal 0), or `u64::MAX` for an empty (`F_EMPTY`)
+   canvas update (u64).
+2. Encoded-image length (the complete outer file length for ordinal 0; `0` only
+   for an `F_EMPTY` update) (u64).
+3. Earlier reference-image ordinal, or `u64::MAX` for independent reconstruction (u64).
 4. Explicit reference-raster digest in a 32-byte slot, zero when absent (the digest of IMI frame record 111, under its own algorithm).
-5. Present (u8: 1 when field 4 is present), the reference digest's algorithm id (u8), the prefix length from `fRAM` to the nested image (u32), then two zero bytes.
+5. Present (u8: 1 when field 4 is present), the reference digest's algorithm id (u8), the prefix length from `fRAM` to the nested image (u32; `0` for ordinal 0 and for `F_EMPTY` updates), then two zero bytes.
 6. When `suffix_len > 0`, the bytes of field 4's digest beyond its first 32
    bytes, followed by zero padding up to the header's suffix capacity. The
    entire suffix is zero when the reference digest is absent or fits in field 4.
@@ -110,14 +113,15 @@ Each record contains:
 
 Writers emit `IMIJSEQ\x05` with the smallest suffix capacity (`0`, `32`, or
 `96`) that covers every reference digest in the sequence. The primary record
-covers the entire image file, has prefix length zero and is independent. Empty
-legacy updates also have prefix length zero. Every nonempty nested record has
-a positive prefix length. The nested offset is computed with checked addition. Other
-nonempty ranges must lie within that file. Empty records require an earlier
-reference and zero length. Reference hashes require a reference; every reference
-ordinal is strictly smaller than the item's ordinal. These conditions reject
-cycles but do not bound traversal length; applications set their own cache and
-work budgets. Hashes detect accidental corruption, not authenticity.
+(ordinal 0) starts at offset `0`, covers the entire outer image file, has
+prefix length `0`, and is independent (`reference = u64::MAX`). Empty
+(`F_EMPTY`) updates also have prefix length `0`, offset `u64::MAX`, length `0`,
+and require an earlier reference. Every nonempty nested record has a positive
+prefix length, and its nested offset is computed with checked addition within
+the outer file. Reference hashes require a reference; every reference ordinal
+is strictly smaller than the item's ordinal. These conditions reject cycles but
+do not bound traversal length; applications set their own cache and work
+budgets. Hashes detect accidental corruption, not authenticity.
 
 Opening reads the header, and a positional lookup reads one record.
 Archive lookup additionally checks its ordinary index pages. Partial reads do
@@ -127,10 +131,12 @@ native renderer. The ordinary frame decoder takes a complete file. The
 `imij-set` selective decoder uses the index to fetch only the primary records
 and nested files on one dependency chain, checking each selected `fRAM`
 control, nested checksum and reference-raster hash. Its caller must bind the
-source to an immutable object identity. It requires `aNIM` kind 4 and rejects
-legacy animations, empty legacy updates and
-later items with supported outer pixel or file checksums, whose validation
-needs complete-file admission. This is selective span fetching, not a general
+source to an immutable object identity. It operates on frozen v1 sequences
+(`aNIM` version `1`, `flags & 1` for animation), requires a nested span for
+selective decoding of any later item (so while `F_EMPTY` updates remain valid
+in the v1 sequence grammar and index, selective decoding refuses `F_EMPTY`
+targets and unverified later items when outer `cSUM`/`pSUM` is present without
+`decode_indexed_item_verified`). This is selective span fetching, not a general
 incremental compressed-input parser.
 
 `decode_indexed_item_verified` also accepts declared outer checksums. The

@@ -20,7 +20,8 @@ is item 0 and each nested item can carry its own science records, including
 `sMDT` in CBOR or JSON, `cALB` and `cATG`. A reference supplies pixels only.
 Each item uses its own records with zero cross-item inheritance (for canvas
 updates without `FRAME_REFERENCE`, animation items use the outer science
-records). Preview,
+records); for optional advisory defaults across items, see
+[`sDEF` sequence defaults](metadata.md#sequence-defaults-sdef). Preview,
 gain-map and plane-tile children do not carry these chunks. Plane sets keep
 per-plane records in one attachment (below).
 
@@ -50,9 +51,11 @@ for every float type, but not for 64-bit integer samples (u64, i64, where a
 profile defines them) whose magnitude exceeds 2^53: for those, a nodata
 value or a valid-range bound also matches the neighbouring stored values
 that round to the same binary64, and the physical value is rounded.
-`cALB` v2 can test integer sentinels in their exact stored domain. Scaling
-and valid-range bounds still use binary64.
-`cATG` compares integer samples as integers (below).
+`cALB` v1 bit 8 tests integer sentinels in their exact stored domain, bit 9
+tests 64-bit integer valid-range bounds exactly, and bit 10 tests floating-point
+nodata by exact stored IEEE bit pattern (distinguishing `+0.0` from `-0.0` and
+distinct NaN payloads before any binary64 conversion). Scaling still uses
+binary64. `cATG` compares integer samples as integers (below).
 
 #### `cALB`: calibration, units and missing data
 
@@ -84,18 +87,24 @@ C entries, in channel/plane order:
     nodata     f64 x nodata_n (no bit 8), not NaN
                u64 or i64 x nodata_n (bit 8), in the declared integer domain
   [if bit 9]:
-    range_kind u8     bit 0: 0=u64, 1=i64; bit 1 (0x02): has_min; bit 2 (0x04): has_max
+    range_kind u8     bit 0: 0=u64, 1=i64; bit 1 (0x02): has_min; bit 2 (0x04): has_max;
+                      at least one of has_min/has_max MUST be set (range_kind & 0x06 != 0),
+                      and bits 3..=7 MUST be 0 (range_kind & 0xF8 == 0), else Corrupt;
                       requires integer sample type with matching signedness; bits 4 and 5 must be 0
     [has_min]  u64/i64 LE
     [has_max]  u64/i64 LE  (min <= max)
   [if bit 10]:
     fnodata_n  varint 1..=16 (requires float sample type F16/F32/F64)
-    fnodata    [u8; fnodata_n * sample.bytes()]  exact LE IEEE-754 bit patterns
+    fnodata    [u8; fnodata_n * sample.bytes()]  exact LE IEEE-754 bit patterns;
+               matched bitwise against stored sample bytes BEFORE any f64 conversion
+               (so +0.0 != -0.0 and distinct NaN payloads are distinguished)
 ```
 
 With bit 8 set the count is positive and the stored sample type must be
 integer, with matching signedness and representable sentinels. The typed list
-replaces the binary64 nodata list for that channel.
+replaces the binary64 nodata list for that channel. With bit 10 set, exact
+bitwise comparison against `fnodata` replaces both bit 6 (any-NaN) and binary64
+nodata equality.
 
 The physical value of a stored value `v` is `slope * v + offset`, computed as
 a binary64 multiply followed by a binary64 add (FITS `BSCALE`/`BZERO`, CF
@@ -256,15 +265,14 @@ of this set.
 [Planes and ROI](planes.md) specifies the `pREC`, `pIPG`, `pIDX` and
 `sLOC` extension, independently typed tiled levels, packed-color sharing,
 attachment references and seek validation. The plane directory (`pIDX`) is
-a record list (section 1): 1 the primary file's length (varint), 3 the tile
-records, 5 the planes with their levels, 7 the attachments (absent when
-there are none), each payload in the fixed little-endian layout of
-[Planes and ROI](planes.md); even ids are ignorable directory
-extensions and unknown odd ids `Unsupported`. The 37-byte `sLOC` footer is
-end-anchored and keeps its fixed layout, `PSET` and version bytes
-included. Ordinary primary decoders skip these ancillary chunks; indexed
+a [byte-packed](byte-pack.md) record list (section 1) with critical record IDs
+`91` (primary file length), `95` (plane descriptors and levels), `97`
+(optional attachments), `99` (paged record authority), `101` (optional native
+image views), and `103` (optional per-plane parametric CICP); even ids are
+ignorable directory extensions and unknown odd ids `Unsupported`. The 37-byte
+`sLOC` footer is end-anchored and keeps its fixed layout, `PSET` and version 1
+bytes included. Ordinary primary decoders skip these ancillary chunks; indexed
 readers validate the requested records.
-[Metadata compression](metadata.md) specifies `mCMP`.
-[Bounded byte packing](byte-pack.md) defines the shared pack envelope,
-method IDs and codec profiles for metadata, directories and archive pages. Neither extension
-changes native image entropy or existing encoder defaults.
+[`mCMP` metadata compression](metadata.md#compressed-metadata-wrapper-mcmp)
+wraps `iCCP`, `eXIf`, and `xMPp` with a 4-byte tag plus a method 0 or 2
+[byte pack](byte-pack.md). Neither extension changes native image entropy.

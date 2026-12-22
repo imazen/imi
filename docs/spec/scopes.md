@@ -4,7 +4,9 @@
 
 ### 6.1 Counted scoped checks
 
-All V4 per-object, encoded-tile, decoded-group, and decoded-tile integrity
+![IMI v1 integrity scopes and domain-separated preimages](../diagrams/integrity-scopes.svg)
+
+All per-object, encoded-tile, decoded-group, and decoded-tile integrity
 checks use one unified counted-checks suffix at the end of immutable setup,
 after the complete numeric head or lossy parameter-record section. There is no
 separate `object_integrity` mode integer in setup. Absence consumes **zero
@@ -22,19 +24,23 @@ for each enabled scope in bit order:
         suite_id        uvarint  unified HashAlgorithm id (1.4.2):
                                  0 XXH3-64, 1 XXH3-128, 2 BLAKE3-256,
                                  3 SHA-256, 4 SHA-512, 5 BLAKE3-64B, 6 BLAKE3-128B
-        result_bytes    uvarint  positive, exact algorithm width
-        parameter_bytes uvarint  0 for built-in unkeyed hash suites
+        result_bytes    uvarint  positive (exact algorithm width for 0..=6)
+        parameter_bytes uvarint  MUST be 0 for suite_id 0..=15; opaque allowed only for >= 16
         parameters      exactly parameter_bytes bytes
 ```
 
 Other scope bits (`bits 4+`) are Unsupported. Descriptors strictly increase by
 `(suite_id, parameters)` using lexicographic byte order; duplicates are Corrupt.
-Each descriptor is declared once per image. Each protected object stores only
-its results in declaration order, with no repeated IDs, counts or lengths.
-Aggregate counts, parameter bytes and result widths are admitted before model
-retention or pixel allocation. The production default envelope limits are 1,024
-descriptors, 128 KiB parameter bytes and 128 KiB result bytes across all scopes;
-callers may use tighter envelope limits. IDs do not size allocations.
+For `suite_id` in `7..=15`, `parameter_bytes` MUST also be `0` (`Corrupt` if
+nonzero); only `suite_id >= 16` admits opaque nonempty parameters. Every suite
+requires `result_bytes > 0`, and readers retain unknown suites' `result_bytes`
+when skipping their trailing digests. Each descriptor is declared once per
+image. Each protected object stores only its results in declaration order, with
+no repeated IDs, counts or lengths. Aggregate counts, parameter bytes and
+result widths are admitted before model retention or pixel allocation. The
+production default envelope limits are 1,024 descriptors, 128 KiB parameter
+bytes and 128 KiB result bytes across all scopes; callers may use tighter
+envelope limits. IDs do not size allocations.
 
 `suite_id` shares the single [digest algorithm registry](integrity.md#142-digest-algorithms):
 
@@ -56,20 +62,31 @@ A writer needs an implementation to generate a result.
 
 **Setup context.** Encoded-object and encoded-tile checks bind every digest to
 the canonical immutable image/coding setup prefix (excluding mutable front
-reservations, directory offsets, locators, padding, and container metadata like
-orientation or ICC):
+reservations, directory placement/offsets, locators, padding, and container
+metadata like orientation or ICC):
 
-The canonical stored-sample interpretation prefix consists of uvarints in this
-order: width, height, coding (0 numeric, 1 lossy XYB, 2 lossy QYbr), channel code, sample
-code, CICP primaries, transfer, matrix, full-range (0/1), alpha interpretation,
-and four effective significant-bit depths in memory-channel order (unused
-slots zero). Then lossy coding alone appends color code 0 XYB or 1 QYbr.
-Append the immutable setup byte length as a uvarint and its bytes (excluding
-the `scoped_checks` suffix). For XXH3 suites (0, 1), the 16-byte context is
-XXH3-128 of `"IMI/v1/setup\0"` followed by that prefix. For cryptographic
-suites (2–6), the 32-byte context is the algorithm's domain-separated setup
-digest: BLAKE3 suites (2, 5, 6) use `"IMI/v1/setup-blake3\0"` and SHA-256
-suites (3, 4) use `"IMI/v1/setup-sha2\0"`.
+Build `fields` as canonical uvarints in this exact order:
+1. `width`, `height`,
+2. **`coding` (two-valued enum: `0` for numeric/lossless, `1` for ANY lossy image — BOTH XYB and QYbr use `1` here, NOT header byte `2`!)**,
+3. `channel_code`, `sample_code`,
+4. `cicp.color_primaries`, `cicp.transfer_characteristics`, `cicp.matrix_coefficients`, `cicp.full_range` (`0` or `1`),
+5. `alpha_mode` (`0..=3`),
+6. four effective `sig_bits` values in memory-channel order (unused channel slots `0`),
+7. **if lossy (`coding == 1`) only:** `color_code` (`0` = XYB, `1` = QYbr),
+8. **`immutable_setup.len()`** as a uvarint, followed by the **complete
+   `immutable_setup` bytes INCLUDING the `scoped_checks` suffix** (everything
+   inside `setup_len`; placement/reservation stays outside).
+
+For a dependent lossy sequence item, hash the item's own stored header fields
+even when pixel reconstruction inherits canvas color.
+
+Compute the suite-specific setup context from `fields || immutable_setup`:
+
+| Suite IDs | Setup domain (NUL-terminated) | Setup context hash & width | Final digest algorithm |
+|---|---|---|---|
+| `0` (XXH3-64), `1` (XXH3-128) | `"IMI/v1/setup\0"` | XXH3-128 (16 B canonical BE) | XXH3-64 (8 B) or XXH3-128 (16 B) |
+| `2` (BLAKE3-256), `5` (BLAKE3-64B), `6` (BLAKE3-128B) | `"IMI/v1/setup-blake3\0"` | BLAKE3-256 (**32 B**) | BLAKE3 XOF (32, 64, or 128 B) |
+| `3` (SHA-256), `4` (SHA-512) | `"IMI/v1/setup-sha2\0"` | **SHA-256 (32 B)** for BOTH 3 & 4 | SHA-256 (32 B) or **SHA-512 (64 B)** |
 
 **Pixel preimages (scopes 0 and 1).** Group and tile lists independently select
 any built-in suites. Hash the exact concatenation:

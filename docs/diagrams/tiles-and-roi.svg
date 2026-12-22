@@ -1,0 +1,109 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 400" role="img" aria-labelledby="title desc">
+  <title id="title">IMI v1 Spatial Tiles, Framed Objects, and 2-RTT HTTP Crop Access</title>
+  <desc>Structure of the DATA chunk with setup, directory placement, spatial tiles containing models and parallel groups, and 2-RTT range read lookup.</desc>
+  <defs>
+    <style>
+      .bg { fill: #0f172a; }
+      .panel { fill: #111827; stroke: #334155; stroke-width: 1.5; rx: 10; }
+      .tile { fill: #0a1f1b; stroke: #10b981; stroke-width: 1.5; rx: 8; }
+      .title { font: 700 16px ui-sans-serif, system-ui, sans-serif; fill: #f1f5f9; }
+      .sub { font: 500 12px ui-sans-serif, system-ui, sans-serif; fill: #94a3b8; }
+      .lbl { font: 700 12px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #f8fafc; }
+      .sz { font: 500 10.5px ui-monospace, SFMono-Regular, Menlo, monospace; fill: #cbd5e1; }
+      .sm { font: 500 11.5px ui-sans-serif, system-ui, sans-serif; fill: #cbd5e1; }
+      .meta { fill: #1a2332; stroke: #38bdf8; stroke-width: 1.5; }
+      .feat { fill: #2b1a09; stroke: #f59e0b; stroke-width: 1.5; }
+      .mod { fill: #231136; stroke: #a78bfa; stroke-width: 1.5; }
+      .grp { fill: #09291a; stroke: #34d399; stroke-width: 1.5; }
+      .dir { fill: #312e81; stroke: #818cf8; stroke-width: 1.5; }
+      .arr { stroke: #38bdf8; stroke-width: 2; fill: none; marker-end: url(#arrow); }
+      .arr2 { stroke: #34d399; stroke-width: 2; fill: none; marker-end: url(#arrow2); }
+    </style>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arrow2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+  </defs>
+  <rect class="bg" width="960" height="400" rx="12"/>
+  <text x="24" y="34" class="title">DATA Chunk: Spatial Tiles, Independent Groups &amp; 2-RTT Crop Access</text>
+  <text x="24" y="53" class="sub">Every DATA object is framed as [kind: varint][len: varint][body (+ optional XXH3-128 / scoped digest)]</text>
+
+  <!-- DATA stream -->
+  <rect class="panel" x="20" y="68" width="920" height="170" rx="10"/>
+  <text x="34" y="88" class="sub">INSIDE DATA CHUNK (logical stream in tile-order: Raster or Morton)</text>
+
+  <rect class="meta" x="34" y="100" width="166" height="122" rx="7"/>
+  <text x="117" y="122" text-anchor="middle" class="lbl">Setup Prefix</text>
+  <text x="117" y="141" text-anchor="middle" class="sz">setup_len: varint</text>
+  <text x="117" y="159" text-anchor="middle" class="sz">tile_cols, tile_rows,</text>
+  <text x="117" y="174" text-anchor="middle" class="sz">order (0=Raster 1=Morton)</text>
+  <text x="117" y="192" text-anchor="middle" class="sz">+ coding head</text>
+  <text x="117" y="209" text-anchor="middle" class="sz">+ scoped_checks suffix</text>
+
+  <rect class="dir" x="208" y="100" width="126" height="122" rx="7"/>
+  <text x="271" y="122" text-anchor="middle" class="lbl">Dir Placement</text>
+  <text x="271" y="143" text-anchor="middle" class="sz">0 = None</text>
+  <text x="271" y="161" text-anchor="middle" class="sz">1 = Tail (uIDX)</text>
+  <text x="271" y="179" text-anchor="middle" class="sz">2 = Front slot</text>
+  <text x="271" y="199" text-anchor="middle" class="sz">(len + reserved</text>
+  <text x="271" y="213" text-anchor="middle" class="sz">uIDX bytes)</text>
+
+  <!-- Spatial Tile Box -->
+  <rect class="tile" x="344" y="96" width="500" height="130" rx="8"/>
+  <text x="358" y="114" class="lbl" style="fill:#6ee7b7">Spatial Tile T  (one contiguous byte range for HTTP range fetch)</text>
+
+  <rect class="feat" x="356" y="124" width="96" height="88" rx="6"/>
+  <text x="404" y="145" text-anchor="middle" class="lbl">65 · BEGIN</text>
+  <text x="404" y="164" text-anchor="middle" class="sz">tile_id</text>
+  <text x="404" y="180" text-anchor="middle" class="sz">+ optional</text>
+  <text x="404" y="195" text-anchor="middle" class="sz">exact plan</text>
+
+  <rect class="mod" x="460" y="124" width="112" height="88" rx="6"/>
+  <text x="516" y="145" text-anchor="middle" class="lbl">63 · MODEL</text>
+  <text x="516" y="164" text-anchor="middle" class="sz">immutable ID</text>
+  <text x="516" y="180" text-anchor="middle" class="sz">role + lifetime</text>
+  <text x="516" y="195" text-anchor="middle" class="sz">(payload/next)</text>
+
+  <rect class="grp" x="580" y="124" width="144" height="88" rx="6"/>
+  <text x="652" y="145" text-anchor="middle" class="lbl">Groups (parallel)</text>
+  <text x="652" y="164" text-anchor="middle" class="sz">59: Lossless Stripe</text>
+  <text x="652" y="180" text-anchor="middle" class="sz">51: DC · 53: Alpha</text>
+  <text x="652" y="195" text-anchor="middle" class="sz">55: AC · 57: Exact</text>
+
+  <rect class="feat" x="732" y="124" width="102" height="88" rx="6"/>
+  <text x="783" y="145" text-anchor="middle" class="lbl">67 · END</text>
+  <text x="783" y="164" text-anchor="middle" class="sz">tile_id, bytes,</text>
+  <text x="783" y="180" text-anchor="middle" class="sz">child_count</text>
+  <text x="783" y="195" text-anchor="middle" class="sz">+ tile digest</text>
+
+  <rect class="dir" x="854" y="100" width="74" height="122" rx="7"/>
+  <text x="891" y="142" text-anchor="middle" class="lbl">uIDX</text>
+  <text x="891" y="162" text-anchor="middle" class="sz">if tail</text>
+  <text x="891" y="178" text-anchor="middle" class="sz">(final</text>
+  <text x="891" y="194" text-anchor="middle" class="sz">chunk)</text>
+
+  <!-- 2-RTT Crop Flow -->
+  <rect class="panel" x="20" y="252" width="920" height="130" rx="10"/>
+  <text x="34" y="272" class="sub">2-RTT RANDOM-ACCESS REGION (ROI) CROP DECODE</text>
+
+  <rect class="meta" x="36" y="286" width="246" height="78" rx="7"/>
+  <text x="159" y="308" text-anchor="middle" class="lbl">RTT 1 · Bootstrap Read</text>
+  <text x="159" y="328" text-anchor="middle" class="sm">Fetch file prefix (header + setup +</text>
+  <text x="159" y="346" text-anchor="middle" class="sm">front dir) or tail uIDX + locator</text>
+
+  <path class="arr" d="M 286 325 L 344 325"/>
+
+  <rect class="dir" x="350" y="286" width="256" height="78" rx="7"/>
+  <text x="478" y="308" text-anchor="middle" class="lbl">Plan Intersecting Tiles</text>
+  <text x="478" y="328" text-anchor="middle" class="sm">Map crop rect (x,y,w,h) → tile IDs</text>
+  <text x="478" y="346" text-anchor="middle" class="sm">+ required payload-scoped models</text>
+
+  <path class="arr2" d="M 610 325 L 668 325"/>
+
+  <rect class="grp" x="674" y="286" width="250" height="78" rx="7"/>
+  <text x="799" y="308" text-anchor="middle" class="lbl">RTT 2 · Fetch &amp; Decode</text>
+  <text x="799" y="328" text-anchor="middle" class="sm">Range-GET only needed tile spans,</text>
+  <text x="799" y="346" text-anchor="middle" class="sm">verify digests, decode groups in parallel</text>
+</svg>
