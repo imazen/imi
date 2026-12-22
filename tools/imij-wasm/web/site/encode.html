@@ -8,21 +8,24 @@
   <script src="../imi/site-origin.js"></script>
   <link rel="stylesheet" href="./style.css">
   <style>
-    .container { max-width: 1480px; }
+    .container { max-width: 1480px; padding: 0 3vw 32px; }
+    .topbar { padding: 9px 3vw; }
+    .nav { flex-wrap: nowrap; overflow: auto; max-width: 100%; }
+    .nav a { white-space: nowrap; padding: 5px 8px; }
     .lab {
       display: grid;
       grid-template-columns: 360px minmax(0, 1fr);
-      gap: 20px;
+      gap: 12px;
       align-items: start;
-      margin: 20px 0 40px;
+      margin: 10px 0 40px;
     }
     .panel {
       background: var(--panel);
       border: 1px solid var(--line);
       border-radius: 10px;
-      padding: 14px 16px;
+      padding: 10px 12px; min-width: 0;
     }
-    .controls { display: flex; flex-direction: column; gap: 14px; position: sticky; top: 68px; max-height: calc(100dvh - 84px); overflow-y: auto; }
+    .controls { display: flex; flex-direction: column; gap: 10px; position: sticky; top: 68px; max-height: calc(100dvh - 84px); overflow-y: auto; }
     .controls h2, .workspace h2 { font-size: 13px; letter-spacing: 1.6px; text-transform: uppercase; color: var(--accent); margin: 0 0 8px; font-family: var(--mono); }
     fieldset { border: 0; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
     [hidden] { display: none !important; }
@@ -40,7 +43,7 @@
     .field.changed > label, .field.changed output { color: var(--warm); }
     .field.animate { animation: pulse .7s ease-out; border-radius: 6px; }
     @keyframes pulse { 0% { background: #f3d29344; } 100% { background: transparent; } }
-    .segmented { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }
+    .segmented { display: grid; grid-template-columns: 1fr 1fr 1.4fr; gap: 4px; }
     .segmented label { position: relative; }
     .segmented input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
     .segmented span {
@@ -51,45 +54,48 @@
     .segmented input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
     details.adv > summary { cursor: pointer; font: 600 12px var(--mono); color: var(--muted); margin: 2px 0 10px; }
     details.adv[open] > summary { color: var(--ink); }
-    .samples { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+    .samples { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 6px; }
     .sample {
-      all: unset; cursor: pointer; display: flex; flex-direction: column; gap: 3px;
+      all: unset; min-width: 0; cursor: pointer; display: flex; flex-direction: column; gap: 3px;
       border: 1px solid var(--line); border-radius: 6px; padding: 4px; background: var(--bg);
     }
     .sample:focus-visible { outline: 2px solid var(--accent); }
     .sample[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-    .sample canvas { width: 100%; aspect-ratio: 1; object-fit: cover; image-rendering: pixelated; border-radius: 3px; background: #000; }
-    .sample span { font: 500 9.5px/1.2 var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sample canvas { width: 100%; height: 42px; object-fit: cover; image-rendering: pixelated; border-radius: 3px; background: #000; }
+    .sample span { max-width: 100%; font: 500 9.5px/1.2 var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
     button.btn { cursor: pointer; }
     button.btn:disabled { opacity: .5; cursor: progress; }
-    .workspace { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+    .workspace { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
     .compare { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
     .compare figure { margin: 0; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
     .compare figcaption { font: 600 11.5px var(--mono); color: var(--muted); display: flex; justify-content: space-between; gap: 8px; }
-    .viewport { background: #050706 repeating-conic-gradient(#0b0f0d 0 25%, #050706 0 50%) 0 0 / 16px 16px; border: 1px solid var(--line); border-radius: 6px; overflow: auto; aspect-ratio: 4 / 3; display: grid; place-items: center; }
+    .viewport { background: #050706 repeating-conic-gradient(#0b0f0d 0 25%, #050706 0 50%) 0 0 / 16px 16px; border: 1px solid var(--line); border-radius: 6px; overflow: auto; width: 100%; height: clamp(165px,28vh,280px); display: grid; place-items: center; }
     .viewport canvas { image-rendering: pixelated; display: block; }
     .view-bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; font: 500 12px var(--mono); color: var(--muted); }
     .view-bar select { font: 500 12px var(--mono); background: var(--bg); color: var(--ink); border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; }
-    .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 0; }
-    .metrics div { background: var(--panel-alt); border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; }
+    .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); gap: 4px; margin: 0; }
+    .metrics div { background: var(--panel-alt); border: 1px solid var(--line); border-radius: 7px; padding: 5px; overflow-wrap: anywhere; }
     .metrics dt { font: 600 10.5px var(--mono); letter-spacing: 1px; text-transform: uppercase; color: var(--muted); }
-    .metrics dd { margin: 2px 0 0; font: 700 16px var(--mono); color: var(--ink); }
-    .metrics dd small { display: block; font: 500 11px var(--mono); color: var(--muted); }
-    .cmd { font: 12px/1.5 var(--mono); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; color: var(--ink); margin: 8px 0 0; }
+    .metrics dd { margin: 2px 0 0; font: 700 14px var(--mono); color: var(--ink); }
+    .metrics dd small { display: block; font: 500 10px var(--mono); color: var(--muted); }
+    .cmd { max-height: 96px; font: 12px/1.5 var(--mono); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; color: var(--ink); margin: 8px 0 0; }
     .error { color: var(--danger); font: 12.5px var(--mono); white-space: pre-wrap; }
     .status { font: 12px var(--mono); color: var(--muted); }
     .opt-head { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; justify-content: space-between; }
     progress { width: 100%; height: 8px; accent-color: var(--accent); }
-    .opt-grid { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 14px; align-items: start; }
-    .plot { width: 100%; height: 220px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
-    .plot .pt { fill: var(--codec-imi); opacity: .55; }
-    .plot .pt.ok { fill: var(--accent); opacity: .9; }
-    .plot .pt.best { fill: var(--warm); opacity: 1; stroke: #000; stroke-width: 1; }
-    .plot .pt.current { stroke: var(--ink); stroke-width: 2; }
+    .plot { width: 100%; height: 190px; display: block; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
     .plot text { fill: var(--muted); font: 10px var(--mono); }
     .plot line { stroke: var(--line); }
-    .plot .target { stroke: var(--warm); stroke-dasharray: 4 3; }
+    .btn-row .btn, #compare { padding: 6px 10px; font-size: 13px; }
+    summary, .plot circle { cursor: pointer; }
+    .plot circle:hover, .plot circle:focus { stroke: white; }
+    .analysis { display: grid; grid-template-columns: minmax(240px, .8fr) minmax(0,1.6fr); gap: 12px; margin-top: 8px; }
+    #points { display: flex; flex-direction: column; gap: 4px; max-height: 190px; overflow: auto; }
+    #points button { background: var(--bg); border: 1px solid var(--line); padding: 7px; border-radius: 5px; font: 12px var(--mono); text-align: left; cursor: pointer; }
+    #points button[aria-pressed=true] { border-color: currentColor; background: var(--panel-alt); }
+    #warnings { overflow-wrap: anywhere; color: var(--warm); }
+    @media(max-width:700px) { .analysis { grid-template-columns: minmax(0,1fr); } }
     table.cands { margin: 0; font-size: 12px; }
     table.cands td, table.cands th { padding: 6px 8px; white-space: nowrap; }
     table.cands tr.best td { background: #f3d29318; }
@@ -101,11 +107,9 @@
     @media (max-width: 1000px) {
       .lab { grid-template-columns: minmax(0, 1fr); }
       .controls { position: static; max-height: none; }
-      .opt-grid { grid-template-columns: minmax(0, 1fr); }
     }
     @media (max-width: 560px) {
       .compare { grid-template-columns: minmax(0, 1fr); }
-      .samples { grid-template-columns: repeat(3, 1fr); }
     }
   </style>
 </head>
@@ -125,18 +129,10 @@
   </header>
 
   <main class="container">
-    <section class="hero" style="padding-bottom:20px">
-      <p class="eyebrow">Encoder Lab</p>
-      <h1>Encode an image as IMI, in your browser</h1>
-      <p class="lede">Pick an image and the encoder settings, then encode. The page decodes the result, measures size, error and time,
-        and lets you download the file. <strong>Auto-optimize</strong> starts from your settings and searches toward a target you choose,
-        showing every candidate it measures.</p>
-    </section>
-
     <div class="lab">
       <form class="controls panel" id="controls" aria-label="Encoder settings" onsubmit="return false">
         <section>
-          <h2>Image</h2>
+          <h1 style="font:600 16px var(--mono);margin:0 0 8px">Encoder Lab</h1>
           <div class="samples" id="samples" role="group" aria-label="Sample images"></div>
           <div class="btn-row" style="margin-top:8px;align-items:center">
             <label class="btn" style="cursor:pointer;padding:6px 10px">Upload PNG<input type="file" id="upload" accept="image/png" hidden></label>
@@ -164,29 +160,48 @@
         </section>
 
         <fieldset data-modes="lossy">
-          <legend>Lossy</legend>
           <div class="field" data-key="quality"><label for="quality">Quality</label><output for="quality" id="quality-out"></output>
             <input type="range" id="quality" min="0" max="100" step="1" value="80"></div>
-          <div class="field" data-key="color"><label for="color">Color</label>
-            <select id="color"><option value="qybr">QYbr (v1 default)</option><option value="xyb">XYB</option></select></div>
-          <div class="field" data-key="entropy"><label for="entropy">Entropy coder</label>
-            <select id="entropy"><option value="runlevel">Run-level rANS</option><option value="splithuf">Split Huffman</option></select></div>
         </fieldset>
 
         <fieldset data-modes="lossy lossless">
-          <legend>Decode speed</legend>
           <div class="field" data-key="speed"><label for="speed">Decode speed</label>
             <select id="speed"><option value="">Encoder choice</option><option value="compact">Compact (smallest)</option><option value="balanced">Balanced</option><option value="fast">Fast</option><option value="fastest">Fastest</option></select>
             <span class="hint" id="speed-hint">A decode speed picks the entropy/LZ tier; Fastest uses QYbr (lossy) or zero-alloc LZ77 (lossless).</span></div>
         </fieldset>
 
         <fieldset data-modes="near">
-          <legend>Near-lossless</legend>
+
           <div class="field" data-key="maxerr"><label for="maxerr">Largest sample error</label><output for="maxerr" id="maxerr-out"></output>
             <input type="range" id="maxerr" min="1" max="32" step="1" value="2">
             <span class="hint">Every decoded sample stays within this many code values of the input. Integer samples only.</span></div>
         </fieldset>
 
+        <div class="btn-row">
+          <button type="button" class="btn primary" id="encode">Encode</button>
+          <button type="button" class="btn" id="reset">Reset settings</button>
+        </div>
+
+        <section class="panel" style="background:var(--panel-alt)" aria-labelledby="opt-title">
+          <h2 id="opt-title">Auto-optimize</h2>
+          <div class="field" data-key="objective"><label for="objective">Target</label>
+            <select id="objective"></select></div>
+          <div class="field" id="target-field"><label for="target">Threshold</label>
+            <input type="number" id="target" step="any"></div>
+          <p class="status" id="objective-hint" style="margin:6px 0 8px"></p>
+          <div class="btn-row">
+            <button type="button" class="btn primary" id="optimize">Auto-optimize</button>
+            <button type="button" class="btn" id="cancel" disabled>Cancel</button>
+          </div>
+        </section>
+        <details class="adv" id="tools">
+          <summary>Effort, coding tools and Fast-LZ</summary>
+          <fieldset data-modes="lossy">
+          <div class="field" data-key="color"><label for="color">Color</label>
+            <select id="color"><option value="qybr">QYbr (v1 default)</option><option value="xyb">XYB</option></select></div>
+          <div class="field" data-key="entropy"><label for="entropy">Entropy coder</label>
+            <select id="entropy"><option value="runlevel">Run-level rANS</option><option value="splithuf">Split Huffman</option></select></div>
+          </fieldset>
         <fieldset data-modes="lossy lossless near">
           <legend>Effort</legend>
           <div class="field" data-key="effort"><label for="effort">Encoder effort</label><output for="effort" id="effort-out"></output>
@@ -234,6 +249,7 @@
             <select id="ransNctx"><option value="off">Off</option><option value="on">On</option></select></div>
         </fieldset>
 
+        </details>
         <details class="adv" id="adv">
           <summary>Pixel format and advanced settings</summary>
           <fieldset>
@@ -303,23 +319,6 @@
           </fieldset>
         </details>
 
-        <div class="btn-row">
-          <button type="button" class="btn primary" id="encode">Encode</button>
-          <button type="button" class="btn" id="reset">Reset settings</button>
-        </div>
-
-        <section class="panel" style="background:var(--panel-alt)" aria-labelledby="opt-title">
-          <h2 id="opt-title">Auto-optimize</h2>
-          <div class="field" data-key="objective"><label for="objective">Target</label>
-            <select id="objective"></select></div>
-          <div class="field" id="target-field"><label for="target">Threshold</label>
-            <input type="number" id="target" step="any"></div>
-          <p class="status" id="objective-hint" style="margin:6px 0 8px"></p>
-          <div class="btn-row">
-            <button type="button" class="btn primary" id="optimize">Auto-optimize</button>
-            <button type="button" class="btn" id="cancel" disabled>Cancel</button>
-          </div>
-        </section>
       </form>
 
       <div class="workspace">
@@ -343,7 +342,35 @@
             </div></div>
           <p class="error" id="error" hidden></p>
           <dl class="metrics" id="metrics" style="margin-top:10px"></dl>
-          <pre class="cmd" id="cmd" aria-label="Equivalent command line"></pre>
+          <details class="status"><summary>Command line</summary><pre class="cmd" id="cmd" aria-label="Equivalent command line"></pre></details>
+        </section>
+
+        <section class="panel" id="chart">
+          <div class="opt-head">
+            <h2 style="margin:0">Size vs Decode Speed</h2>
+            <div class="status">
+              <label><input type="checkbox" id="wasm" checked> ● WASM</label>
+              <label><input type="checkbox" id="native" checked> ○ Browser</label>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn primary" id="compare" disabled>Compare to other codecs</button>
+              <button type="button" class="btn" id="stop" hidden>Cancel</button>
+            </div>
+          </div>
+          <div class="analysis">
+            <div id="points" class="status" aria-label="Operating points"></div>
+            <svg class="plot" id="plot" aria-label="Encoded kilobytes versus megapixels decoded per second"></svg>
+          </div>
+          <progress id="progress" max="1" value="0" hidden></progress>
+          <div class="status" role="status" id="comparison"></div>
+          <div class="status" id="warnings"></div>
+          <details class="status"><summary>How to read the results</summary>
+            Smaller files are on the left. Faster decodes are higher. Select a point to inspect pixels and scores.
+            IMI points meet the target when possible and need a 3% faster decode to earn a larger file.
+            Peer codecs use the nearest measured SSIM or PSNR in six probes. PNG is a lossless reference.
+            Timings are warmed medians including RGBA transfer from single-thread SIMD128 WASM.
+            Browser timing ends when the bitmap is ready and can use multiple threads.
+          </details>
         </section>
 
         <section class="panel" id="opt-panel" aria-labelledby="optp-title" hidden>
@@ -354,12 +381,11 @@
             </div></div>
           <p class="status" id="opt-status" role="status" aria-live="polite" style="margin:8px 0"></p>
           <progress id="opt-progress" value="0" max="1"></progress>
-          <div class="opt-grid" style="margin-top:12px">
+          <details class="status"><summary id="all-trials">All measured trials</summary>
             <div class="cands-wrap"><table class="cands results">
               <thead><tr><th scope="col">#</th><th scope="col">Change</th><th scope="col">Bytes</th><th scope="col" id="metric-col">Metric</th><th scope="col">Decode</th><th scope="col">Target</th><th scope="col"><span class="visually-hidden">Load</span></th></tr></thead>
               <tbody id="cands"></tbody></table></div>
-            <svg class="plot" id="plot" role="img" aria-label="Candidates: file size against the target metric"></svg>
-          </div>
+          </details>
         </section>
       </div>
     </div>
@@ -367,6 +393,9 @@
 
   <script src="../codestream-atlas/data.js"></script>
   <script type="module">
+    import {compare, progressText} from '/__BUNDLE_PREFIX__/lab/model.js';
+    import {renderPoints} from '/__BUNDLE_PREFIX__/lab/chart.js';
+    const newWorker = () => new Worker('/__BUNDLE_PREFIX__/lab/worker.js', {type:'module'});
     const $ = id => document.getElementById(id);
     const td = new TextDecoder();
     const A = window.ATLAS || { sources: [] };
@@ -392,6 +421,7 @@
     }
     // Cancelling stops the running WebAssembly job by ending its worker.
     function cancelEngine() {
+      timerWorker?.terminate(); timerWorker=null; rejectTiming?.(new DOMException("Cancelled","AbortError"));
       if (!worker) return;
       worker.terminate();
       worker = null;
@@ -596,35 +626,6 @@
       return a;
     }
 
-    // ---- Measurement ----
-    // Error is measured on the 8-bit RGBA preview both images decode to (16-bit and float
-    // samples are toned to 8 bits for display first). PSNR covers R, G, B and alpha;
-    // SSIM is the mean over non-overlapping 8x8 windows of BT.601 luma.
-    function compare(ref, dec, w, h) {
-      if (!ref || !dec || ref.length !== dec.length) return null;
-      let sq = 0, maxErr = 0;
-      const n = w * h, ry = new Float32Array(n), dy = new Float32Array(n);
-      for (let i = 0, o = 0; i < n; i++, o += 4) {
-        for (let c = 0; c < 4; c++) { const d = ref[o + c] - dec[o + c]; sq += d * d; const a = d < 0 ? -d : d; if (a > maxErr) maxErr = a; }
-        ry[i] = 0.299 * ref[o] + 0.587 * ref[o + 1] + 0.114 * ref[o + 2];
-        dy[i] = 0.299 * dec[o] + 0.587 * dec[o + 1] + 0.114 * dec[o + 2];
-      }
-      const psnr = sq === 0 ? Infinity : 10 * Math.log10((255 * 255) / (sq / (n * 4)));
-      const C1 = (0.01 * 255) ** 2, C2 = (0.03 * 255) ** 2;
-      let ssim = 0, windows = 0;
-      for (let by = 0; by + 8 <= h; by += 8) for (let bx = 0; bx + 8 <= w; bx += 8) {
-        let mx = 0, my = 0;
-        for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) { const k = (by + y) * w + bx + x; mx += ry[k]; my += dy[k]; }
-        mx /= 64; my /= 64;
-        let vx = 0, vy = 0, vxy = 0;
-        for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) { const k = (by + y) * w + bx + x; const a = ry[k] - mx, b = dy[k] - my; vx += a * a; vy += b * b; vxy += a * b; }
-        vx /= 63; vy /= 63; vxy /= 63;
-        ssim += ((2 * mx * my + C1) * (2 * vxy + C2)) / ((mx * mx + my * my + C1) * (vx + vy + C2));
-        windows++;
-      }
-      return { psnr, ssim: windows ? ssim / windows : (sq === 0 ? 1 : null), maxErr, exact: sq === 0 };
-    }
-
     const refCache = new Map();
     let inputGeneration = 0;
     async function reference(s) {
@@ -650,12 +651,15 @@
       const imi = enc.stdout;
       const dec = await cli(['decode-rgba'], imi);
       const rgba = new Uint8ClampedArray(dec.stdout.buffer, dec.stdout.byteOffset, dec.stdout.byteLength);
-      const prof = JSON.parse(td.decode((await cli(['profile-decode', '1', String(reps), '1'], imi)).stdout));
+      // The general SIMD package supports baseline 8-bit images. Keep the
+      // extended WASI profile path for wider samples, which cannot enter comparison.
+      const decodeMs = /u8/i.test(ref.format) ? await timeImi(imi, rgba, reps)
+        : JSON.parse(td.decode((await cli(['profile-decode', '1', String(reps), '1'], imi)).stdout)).median_ms;
       const q = compare(ref.rgba, rgba, ref.w, ref.h);
       return {
         settings: { ...s }, reference: ref, inputName: source.name, imi, rgba, w: ref.w, h: ref.h, format: summary.format, bytes: imi.length,
         bpp: (imi.length * 8) / (ref.w * ref.h), bitmapBytes: summary.bitmap_bytes, encodeMs: summary.encode_ms, wallEncode,
-        decodeMs: prof.median_ms, decodeReps: reps, q,
+        decodeMs, decodeReps: reps, q,
       };
     }
 
@@ -677,6 +681,7 @@
     }
     function showResult(r, label = 'Decoded IMI') {
       shown = r;
+      if (r.codec) label = r.codec.toUpperCase() + (r.exact ? ' lossless' : ' Q' + r.quality);
       const rf = r.reference;
         paint($('cv-in'), rf.rgba, rf.w, rf.h);
         $('in-dims').textContent = `${rf.w}×${rf.h} · ${rf.format}`;
@@ -702,9 +707,13 @@
         ['Encode', `${r.encodeMs.toFixed(1)} ms`, '1 thread, WebAssembly'],
         ['Decode', `${r.decodeMs.toFixed(2)} ms`, `median of ${r.decodeReps}, 1 thread, WebAssembly`],
       ];
+      if (r.codec) cells.push(['Browser', r.nativeMs ? fmt(r.nativeMs,2)+' ms' : 'Unavailable', 'createImageBitmap']);
       $('metrics').innerHTML = cells.map(([k, v, s]) => `<div><dt>${k}</dt><dd>${v}<small>${s}</small></dd></div>`).join('');
       const dl = $('download');
       if (dl.href) URL.revokeObjectURL(dl.href);
+      $('cmd').parentElement.hidden = !!r.codec;
+      $('open-atlas').hidden = !!r.codec;
+      if (r.codec) { dl.hidden = true; dl.removeAttribute('href'); return; }
       dl.href = URL.createObjectURL(new Blob([r.imi], { type: 'application/octet-stream' }));
       dl.download = `${r.inputName}-${r.settings.mode}.imi`;
       dl.hidden = false;
@@ -733,21 +742,58 @@
     $('zoom').onchange = applyZoom;
     addEventListener('resize', applyZoom);
 
+    // Bound retained bitstreams and previews across repeated manual encodes
+    // and long optimizations. Keep earlier results selectable on failure.
+    function record(candidate) {
+      const cost = (c) => c.r.imi.byteLength + c.r.rgba.byteLength;
+      const retained = candidates.reduce((sum, c) => sum + cost(c), 0);
+      if (candidates.length && (candidates.length >= 256 || retained + cost(candidate) > 256 * 1024 * 1024)) {
+        throw Error('Trial history is full. Choose a smaller crop or reselect the image to start a new history.');
+      }
+      candidates.push(candidate);
+    }
+
     // ---- Manual encode ----
     let busy = false;
     async function encodeNow() {
       if (busy || optRunning || !input) return;
-      busy = true; setBusy(true); showError('');
+      busy = true;
+      setBusy(true);
+      showError('');
       const s = readSettings();
       $('status').textContent = `Encoding ${input.label}…`;
       try {
         const r = await measure(s, 7);
+        if (candidates[0]?.r.reference !== r.reference || candidates[0]?.r.settings.mode !== s.mode) {
+          candidates = [];
+          optStart = { settings: s };
+        }
+        clearPeers();
+        objective = OBJECTIVES[$('objective').value];
+        target = Number($('target').value);
+        const manual = { r, label: 'Manual', ok: meets(r) };
+        record(manual);
+        selected = manual;
+        for (const c of candidates) c.ok = meets(c.r);
+        const key = objective.rankBy === 'decode' ? 'decodeMs' : 'bytes';
+        optBest = candidates.filter((c) => c.ok).sort((a, b) => a.r[key] - b.r[key])[0];
+        $('opt-panel').hidden = false;
+        $('opt-progress').value = 1;
+        $('opt-status').textContent = 'Manual measurement';
         showResult(r);
+        renderCandidates();
         $('status').textContent = `Encoded with the settings shown (${r.bytes.toLocaleString('en-US')} B).`;
       } catch (e) {
-        if (e.name !== 'AbortError') { showError(`The encoder rejected these settings: ${e.message}`); $('status').textContent = 'Encoding failed.'; }
-      } finally { busy = false; setBusy(false); }
+        if (e.name !== 'AbortError') {
+          showError(`The encoder rejected these settings: ${e.message}`);
+          $('status').textContent = 'Encoding failed.';
+        }
+      } finally {
+        busy = false;
+        setBusy(false);
+      }
     }
+
     function setBusy(on) {
       const locked = on || busy || optRunning;
       for (const id of ['encode', 'optimize', 'reset', 'upload', 'crop', 'objective', 'target']) $(id).disabled = locked;
@@ -756,11 +802,14 @@
       $('use-best').disabled = locked || !optBest;
       $('restore').disabled = locked || !candidates.length;
       if (!locked) refreshUi();
+      plot();
     }
     function chooseInput(inp, btn) {
       if (busy || optRunning) return;
       const generation = ++inputGeneration;
       refCache.clear();
+      clearPeers();
+      $('cmd').parentElement.hidden=false;
       shown = null; optStart = null; optBest = null; candidates = []; selected = null;
       $('metrics').innerHTML = ''; $('cands').innerHTML = ''; $('opt-panel').hidden = true;
       if ($('download').href) URL.revokeObjectURL($('download').href);
@@ -768,7 +817,7 @@
       $('open-atlas').hidden = true;
       $('cv-out').getContext('2d').clearRect(0, 0, $('cv-out').width, $('cv-out').height);
       $('out-dims').textContent = ''; showError('');
-      input = inp;
+      input = inp; plot();
       document.querySelectorAll('.sample').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
       $('input-desc').textContent = `${inp.label} · ${inp.width}×${inp.height}`;
       if (inp.width <= 512 && inp.height <= 512) $('crop').value = '';
@@ -833,40 +882,22 @@
           <td class="num">${c.r.bytes.toLocaleString('en-US')}</td><td class="num">${mtxt}</td><td class="num">${c.r.decodeMs.toFixed(2)} ms</td>
           <td>${c.ok ? 'met' : 'missed'}</td><td><button type="button" data-cand="${i}">Load</button></td></tr>`;
       }).join('');
-      $('use-best').disabled = !optBest || optRunning;
+      $('use-best').disabled = !optBest || busy || optRunning;
       $('restore').disabled = !candidates.length || busy || optRunning;
+      $('all-trials').textContent = 'All '+candidates.length+' measured trials';
       plot();
-    }
-    function plot() {
-      const svg = $('plot'), W = svg.clientWidth || 320, H = svg.clientHeight || 220, P = 34;
-      if (!candidates.length) { svg.innerHTML = ''; return; }
-      const xs = candidates.map(c => c.r.bytes);
-      const useMetric = objective.better !== 'none';
-      const ys = candidates.map(c => useMetric ? Math.min(objective.metric(c.r) ?? 0, objective.short === 'PSNR' ? 99 : Infinity) : c.r.decodeMs);
-      if (useMetric) ys.push(target);
-      const [x0, x1] = [Math.min(...xs), Math.max(...xs)], [y0, y1] = [Math.min(...ys), Math.max(...ys)];
-      const sx = v => P + ((v - x0) / ((x1 - x0) || 1)) * (W - P - 8), sy = v => H - P + 8 - ((v - y0) / ((y1 - y0) || 1)) * (H - P - 8);
-      let g = `<line x1="${P}" y1="${H - P + 8}" x2="${W - 4}" y2="${H - P + 8}"/><line x1="${P}" y1="4" x2="${P}" y2="${H - P + 8}"/>`;
-      g += `<text x="${W - 6}" y="${H - 6}" text-anchor="end">bytes →</text><text x="4" y="12">${useMetric ? objective.short : 'decode ms'}</text>`;
-      g += `<text x="${P}" y="${H - 6}">${x0.toLocaleString('en-US')}</text>`;
-      if (useMetric) g += `<line class="target" x1="${P}" x2="${W - 4}" y1="${sy(target)}" y2="${sy(target)}"/>`;
-      candidates.forEach((c, i) => {
-        const cls = ['pt', c.ok ? 'ok' : '', c === optBest ? 'best' : '', i === candidates.length - 1 && optRunning ? 'current' : ''].join(' ');
-        g += `<circle class="${cls}" cx="${sx(xs[i])}" cy="${sy(ys[i])}" r="${c === optBest ? 6 : 4}"><title>#${i + 1} ${c.label}: ${xs[i]} B</title></circle>`;
-      });
-      svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-      svg.innerHTML = g;
     }
     $('cands').addEventListener('click', e => {
       const i = e.target.closest('[data-cand]')?.dataset.cand;
       if (i == null || busy || optRunning) return;
+      peerSelection=null;
       selected = candidates[Number(i)];
       writeSettings(selected.r.settings);
       showResult(selected.r, `Candidate #${Number(i) + 1}`);
       renderCandidates();
     });
-    $('use-best').onclick = () => { if (busy || optRunning || !optBest) return; selected = optBest; writeSettings(optBest.r.settings); showResult(optBest.r, `Best candidate #${candidates.indexOf(optBest) + 1}`); renderCandidates(); };
-    $('restore').onclick = () => { if (busy || optRunning || !optStart || !candidates.length) return; selected = candidates[0]; writeSettings(optStart.settings); showResult(candidates[0].r, 'Your settings'); renderCandidates(); };
+    $('use-best').onclick = () => { if (busy || optRunning || !optBest) return; peerSelection=null; selected = optBest; writeSettings(optBest.r.settings); showResult(optBest.r, `Best candidate #${candidates.indexOf(optBest) + 1}`); renderCandidates(); };
+    $('restore').onclick = () => { if (busy || optRunning || !optStart || !candidates.length) return; peerSelection=null; selected = candidates[0]; writeSettings(optStart.settings); showResult(candidates[0].r, 'Your settings'); renderCandidates(); };
     $('cancel').onclick = () => { optCancelled = true; cancelEngine(); };
 
     function describeChange(from, to) {
@@ -881,9 +912,9 @@
       const changed = KEYS.filter(k => String(prev[k]) !== String(s[k]));
       writeSettings(s, { animate: true, changed });
       $('opt-status').textContent = `Measuring candidate ${candidates.length + 1}: ${label}…`;
-      const r = await measure(s, 3);
+      const r = await measure(s, 5);
       const c = { r, label, ok: meets(r) };
-      candidates.push(c);
+      record(c);
       const betterBest = (a, b) => !b || (objective.rankBy === 'decode' ? a.r.decodeMs < b.r.decodeMs : a.r.bytes < b.r.bytes);
       if (c.ok && betterBest(c, optBest)) optBest = c;
       showResult(r, `Candidate #${candidates.length}`);
@@ -914,16 +945,19 @@
       target = Number($('target').value);
       if (objective.unit !== null && !Number.isFinite(target)) { showError('Enter a numeric threshold for the target.'); return; }
       showError('');
+      clearPeers();
       optRunning = true; optCancelled = false; optBest = null; candidates = []; selected = null;
       const start = readSettings();
       optStart = { settings: { ...start } };
       $('opt-panel').hidden = false;
+      $('cands').replaceChildren();
+      $('opt-progress').value=0;
       setBusy(true);
       try {
         const first = await trial(start, 'your settings');
         selected = first;
         if (start.mode === 'lossy') {
-          budget = 30;
+          budget = 36;
           // 1. Quality: smallest quality meeting the target with the starting tools.
           let lo = 0, hi = 100;
           if (first.ok) hi = start.quality; else lo = start.quality;
@@ -937,6 +971,9 @@
             s => ({ ...s, partitions: s.partitions === 'on' ? 'off' : 'on' }),
             s => s.effort < 10 ? { ...s, effort: 10 } : null,
           ];
+          // Sample a decode-oriented configuration even when the smallest
+          // file uses slower tools. Keep an explicit user speed fixed.
+          if (!start.speed) toggles.push(s => ({ ...s, speed: 'fastest', color: 'qybr' }));
           for (const t of toggles) {
             const base = (cur || first).r.settings;
             const next = t(base);
@@ -988,6 +1025,122 @@
       $('opt-status').textContent = `${head} ${bestKind} meeting the target: candidate #${candidates.indexOf(optBest) + 1}, ${b.bytes.toLocaleString('en-US')} B (${((100 * b.bytes) / s0).toFixed(1)}% of your settings' size)${mt}, decode ${b.decodeMs.toFixed(2)} ms.`;
     }
     $('optimize').onclick = optimize;
+
+    // Both timing paths include the same JS-to-WASM input and RGBA output copies.
+    let timerWorker, rejectTiming;
+    function timeImi(imi, rgba, reps) {
+      return new Promise((resolve, reject) => {
+        timerWorker ??= newWorker();
+        rejectTiming = reject;
+        timerWorker.onmessage = ({ data }) => (data.error ? reject(Error(data.error)) : resolve(data.ms));
+        timerWorker.onerror = (e) => reject(Error(e.message));
+        timerWorker.postMessage({ imi, rgba, reps });
+      });
+    }
+
+    let peers = [],
+      peerWorker,
+      peerSelection;
+    function clearPeers() {
+      peers = [];
+      peerSelection = null;
+      $('warnings').textContent = $('comparison').textContent = '';
+      $('progress').hidden = true;
+    }
+    function plot() {
+      const locked = busy || optRunning;
+      $('compare').disabled = locked || !shown || !!shown.codec;
+      renderPoints(candidates, optBest, peerSelection || selected, peers, locked, (p) => {
+        peerSelection = p.r.codec ? p : null;
+        if (!peerSelection) {
+          selected = p;
+          writeSettings(p.r.settings);
+        }
+        showResult(p.r);
+        renderCandidates();
+      });
+    }
+    for (const id of ['wasm', 'native']) $(id).onchange = plot;
+    addEventListener('resize', plot);
+
+    $('compare').onclick = () => {
+      const r = shown;
+      if (busy || optRunning || !r || r.codec) return;
+      clearPeers();
+      const { w, h, reference } = r;
+      if (!/u8/i.test(reference.format) || w * h > 1024 * 1024 || Math.max(w, h) > 2048) {
+        $('warnings').textContent =
+          'Compare supports 8-bit images up to 1 MP and 2048 px per side. Choose a crop or convert to u8.';
+        return;
+      }
+      const lossless = r.settings.mode === 'lossless';
+      const metric = $('objective').value === 'ssim' && r.q.ssim != null ? 'ssim' : 'psnr';
+      const target = r.q[metric];
+      const goal = lossless
+        ? 'Exact RGBA'
+        : 'Matched to IMI #' +
+          (candidates.indexOf(selected) + 1) +
+          ' · ' +
+          metric.toUpperCase() +
+          ' ' +
+          target.toFixed(metric === 'ssim' ? 4 : 2);
+      let stopping = false,
+        watchdog;
+      const current = (peerWorker = newWorker());
+      const flag = crossOriginIsolated ? new Int32Array(new SharedArrayBuffer(4)) : null;
+      busy = true;
+      setBusy(true);
+      $('progress').hidden = $('stop').hidden = false;
+      $('progress').value = 0;
+      $('comparison').textContent = 'Loading codecs…';
+      function finish(status) {
+        clearTimeout(watchdog);
+        current.terminate();
+        peerWorker = null;
+        $('stop').onclick = null;
+        $('comparison').textContent = status + ' · ' + goal + ' · ' + peers.length + ' alternatives';
+        $('stop').hidden = true;
+        busy = false;
+        setBusy(false);
+      }
+      current.onerror = (e) => {
+        if (current === peerWorker) finish(e.message);
+      };
+      current.onmessage = ({ data }) => {
+        if (current !== peerWorker) return;
+        if (data.done) {
+          finish(stopping || data.cancelled ? 'Cancelled' : data.error || 'Finished');
+        } else if (data.warning) {
+          $('warnings').textContent += data.warning + ' ';
+        } else if (data.point) {
+          const p = data.point;
+          peers.push({
+            r: {
+              ...p,
+              reference,
+              w,
+              h,
+              bitmapBytes: r.bitmapBytes,
+              format: p.codec.toUpperCase(),
+              bpp: (p.bytes * 8) / (w * h),
+            },
+          });
+          plot();
+        } else if (!stopping) {
+          $('progress').value = data.fraction;
+          $('comparison').textContent = progressText(data);
+        }
+      };
+      $('stop').onclick = () => {
+        if (stopping) return;
+        stopping = true;
+        $('comparison').textContent = 'Cancelling…';
+        if (flag) Atomics.store(flag, 0, 1);
+        current.postMessage({ stop: true });
+        watchdog = setTimeout(() => finish('Cancelled (worker stopped)'), 1000);
+      };
+      current.postMessage({ flag, rgba: reference.rgba, w, h, lossless, metric, target });
+    };
 
     // ---- Start ----
     writeSettings(DEFAULTS);
