@@ -1,7 +1,7 @@
 # imij-table
 
 Read and write typed columnar tables in `.imitab` archives. Each stored column
-chunk is a standalone IMI image. Enable `arrow` for Arrow record-batch conversion.
+chunk is a standalone IMI image.
 
 ## Quickstart
 

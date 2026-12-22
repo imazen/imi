@@ -28,8 +28,8 @@ append-only archive library, and columnar table library.
 - `imij-set` provides append-only `IMIJSET\x02` archives, MinLZ-packed index
   pages, batched range lookups, pyramid selection, governed scopes, sequence
   seeking (`IMIJSEQ\x05`), and compaction.
-- `imij-table` provides typed `.imitab` columnar tables with row-group pruning,
-  bounded decode, and optional Apache Arrow interop.
+- `imij-table` provides typed `.imitab` columnar tables with row-group pruning
+  and bounded decode.
 
 ### Build and release
 

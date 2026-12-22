@@ -34,11 +34,44 @@ if (!stage || !pagePortArg || !dataPortArg || !['proxy', 'redirect'].includes(da
 }
 const pagePort = Number(pagePortArg), dataPort = Number(dataPortArg);
 const pageOrigin = `http://127.0.0.1:${pagePort}`;
+const dataOrigin = `http://127.0.0.1:${dataPort}`;
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.mjs': 'application/javascript',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.wasm': 'application/wasm',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.txt': 'text/plain',
 };
+
+function parseLocalRequest(reqUrl, origin) {
+  if (typeof reqUrl !== 'string' || !reqUrl.startsWith('/') || reqUrl.startsWith('//') || reqUrl.includes('\\')) {
+    return null;
+  }
+  let url;
+  try { url = new URL(reqUrl, origin); } catch { return null; }
+  return url.origin === origin ? url : null;
+}
+
+function buildUpstreamUrl(upstreamOrigin, rawPathname, search) {
+  const rawSegs = rawPathname.split('/');
+  const cleanSegs = [];
+  for (let i = 1; i < rawSegs.length; i++) {
+    const seg = rawSegs[i];
+    if (seg === '') {
+      if (i === rawSegs.length - 1) { cleanSegs.push(''); continue; }
+      return null;
+    }
+    let decoded;
+    try { decoded = decodeURIComponent(seg); } catch { return null; }
+    if (decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) return null;
+    if (!/^[A-Za-z0-9._~ +()-]+$/.test(decoded)) return null;
+    cleanSegs.push(encodeURIComponent(decoded));
+  }
+  const target = new URL(upstreamOrigin);
+  target.pathname = '/' + cleanSegs.join('/');
+  if (search && search.length > 1) {
+    for (const [k, v] of new URLSearchParams(search)) target.searchParams.append(k, v);
+  }
+  return target.origin === upstreamOrigin ? target : null;
+}
 
 async function file(path) {
   const full = join(stage, normalize(path));
@@ -60,8 +93,20 @@ async function send(res, full, status = 200) {
 
 const pages = createServer(async (req, res) => {
   try {
-    const url = new URL(req.url, pageOrigin);
-    const path = decodeURIComponent(url.pathname);
+    const url = parseLocalRequest(req.url, pageOrigin);
+    if (!url) {
+      res.writeHead(400).end('invalid path');
+      return;
+    }
+    let path;
+    try { path = decodeURIComponent(url.pathname); } catch {
+      res.writeHead(400).end('invalid path');
+      return;
+    }
+    if (path.startsWith('//') || path.includes('\\')) {
+      res.writeHead(400).end('invalid path');
+      return;
+    }
     for (const [from, to, code] of rootRedirects) {
       if (from === path) { res.writeHead(Number(code || 302), { Location: to + url.search }).end(); return; }
     }
@@ -82,7 +127,8 @@ const pages = createServer(async (req, res) => {
     }
     return send(res, await file('index.html'), 200);
   } catch (e) {
-    res.writeHead(500).end(String(e));
+    console.error('page origin error:', e);
+    res.writeHead(500).end('internal server error');
   }
 });
 
@@ -93,7 +139,11 @@ const CORS = {
 const dataPath = p => /^\/(d|p|benchmarks)\//.test(p);
 const data = createServer(async (req, res) => {
   try {
-    const url = new URL(req.url, `http://127.0.0.1:${dataPort}`);
+    const url = parseLocalRequest(req.url, dataOrigin);
+    if (!url) {
+      res.writeHead(400, CORS).end('invalid proxy path');
+      return;
+    }
     if (req.method === 'OPTIONS') {
       res.writeHead(204, { ...CORS, 'Access-Control-Allow-Methods': 'GET, HEAD', 'Access-Control-Allow-Headers': req.headers['access-control-request-headers'] || 'range', 'Access-Control-Max-Age': '86400' }).end();
       return;
@@ -104,9 +154,15 @@ const data = createServer(async (req, res) => {
       res.writeHead(301, { Location: pageOrigin + path + url.search, 'Cache-Control': 'no-cache' }).end();
       return;
     }
+    const rawPathname = req.url.split('?', 1)[0];
+    const target = buildUpstreamUrl(upstream.origin, rawPathname, url.search);
+    if (!target) {
+      res.writeHead(400, CORS).end('invalid proxy target');
+      return;
+    }
     const headers = { 'User-Agent': 'IMI-site-origin-test/1.0', 'Accept-Encoding': 'identity' };
     for (const h of ['range', 'if-range', 'if-none-match']) if (req.headers[h]) headers[h] = req.headers[h];
-    const up = await fetch(new URL(url.pathname + url.search, upstream), { method: req.method === 'HEAD' ? 'HEAD' : 'GET', headers, redirect: 'manual' });
+    const up = await fetch(target, { method: req.method === 'HEAD' ? 'HEAD' : 'GET', headers, redirect: 'manual' });
     const out = { ...CORS };
     for (const h of ['content-type', 'content-length', 'content-range', 'accept-ranges', 'etag', 'cache-control', 'location', 'last-modified']) {
       const v = up.headers.get(h);
@@ -117,8 +173,9 @@ const data = createServer(async (req, res) => {
     for await (const chunk of up.body) if (!res.write(chunk)) await new Promise(r => res.once('drain', r));
     res.end();
   } catch (e) {
+    console.error('data origin error:', e);
     if (!res.headersSent) res.writeHead(502, CORS);
-    res.end(String(e));
+    res.end('upstream proxy error');
   }
 });
 
