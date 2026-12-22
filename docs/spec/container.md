@@ -4,21 +4,25 @@
 
 Start with the signature, then read the [header](#10-header) to learn
 the dimensions and sample type. Use the [chunk list](#11-chunks) to find
-image data, metadata and checksums. The only supported header version is
-**4**. Reject other versions as `Unsupported`.
+image data, metadata and checksums. The sole frozen header version is
+**1** (under signature `\x89IMI\r\n\x1a\n`). Reject other signatures as
+`NotImij` (including pre-freeze `IMIJ\r\n\x87\n` dev files) and other version
+bytes as `Unsupported`.
 
 ## 1. Container
 
 ```
-signature    8 bytes   49 4D 49 4A 0D 0A 87 0A  ("IMIJ\r\n\x87\n")
+signature    8 bytes   89 49 4D 49 0D 0A 1A 0A  ("\x89IMI\r\n\x1a\n")
 header_len   varint    n
 header       n bytes   section 1.0
 chunks       ...       until the end of the file
 ```
 
-The signature names the format and catches common transport damage: CR LF
-detects text-mode line-ending conversion, the high-bit byte 0x87 detects
-7-bit transports, and the final LF detects LF to CR LF conversion.
+The signature names the format and catches common transport damage: the high-bit
+byte `0x89` detects 7-bit transports, `IMI` identifies the frozen v1 format
+(cleanly distinct from pre-freeze `IMIJ` development files), CR LF detects
+text-mode line-ending conversion, `0x1A` stops legacy DOS text display, and the
+final LF detects LF-to-CR-LF conversion.
 
 ### 1.0 Header
 
@@ -27,7 +31,7 @@ Every field except width and height has a default; the `present` mask says
 which fields are written, and the defaults never change.
 
 ```
-version       u8      4 (sole wire format; every other version is Unsupported)
+version       u8      1 (sole frozen wire version; every other version is Unsupported)
 present       varint  bit i set: the field marked "bit i" is written;
                       clear: it takes its default (table below); a set bit
                       not defined here is Unsupported
@@ -43,7 +47,7 @@ sample        u8      bit 1   0 u8, 1 u16, 2 f16 (IEEE binary16 bit patterns);
                               wide_samples) (open, 0.3)
 channels      u8      bit 3   1 Gray, 2 GrayAlpha, 3 RGB, 4 RGBA;
                               5 CMYK, 6 Oklab, 7 OklabAlpha, 8 Scalar,
-                              9 Perceptual, 10 PerceptualAlpha (version 4)
+                              9 Perceptual, 10 PerceptualAlpha
 orientation   u8      bit 4   EXIF orientation 1 ..= 8 (1 = as stored);
                               decoders return pixels as stored
 decode_speed  u8      bit 5   decode-complexity tier the encoder chose:
@@ -122,12 +126,12 @@ byte it sits.
 mask included (0 when there are none): it reads without the defaults table.
 The *masked* form sets only the bits of fields that differ from their
 defaults; encoders write it, and the header of an 8-bit sRGB RGB lossless
-image is four bytes: `02 00 width height`. Decoders accept any mask,
+image is four bytes: `01 00 width height`. Decoders accept any mask,
 including fields written with their default value, and both forms decode to
 the same image description. Examples (masked): lossy QYbr RGBA 64 x 32 is
-`04 09 02 04 40 20` (present = coding | channels; then coding 2, channels 4,
+`01 09 02 04 40 20` (present = coding | channels; then coding 2, channels 4,
 width, height); a lossy file with seed tables and exact blocks declares
-`features` = 3 in one byte (`04 05 03 01 ...` for XYB RGB).
+`features` = 3 in one byte (`01 05 03 01 ...` for XYB RGB).
 
 **Internal representation.** Lossless coding stores the samples exactly:
 integer prediction with a per-stripe reversible residual decorrelation
@@ -150,8 +154,8 @@ absence preserves the existing defaults. Other extensions use the
 | 2 | [Checksum announcement](integrity.md#14-file-checksum-csum) |
 | 4 | DATA locator, below |
 | 6 | [Floating-point guarantees](bounds.md) |
-| 8 | [Metadata resource hint](../../SPEC_V4.md#metadata-resource-hint) |
-| 31 | [Parametric color](../../SPEC_V4.md#parametric-cicp) |
+| 8 | [Metadata resource hint](../../SPEC_V1.md#metadata-resource-hint) |
+| 31 | [Parametric color](../../SPEC_V1.md#parametric-cicp) |
 | 33 | [Planar image layout](planes.md#planar-images) |
 
 IDs 1 and 3 are unassigned. Reject them as `Unsupported`.

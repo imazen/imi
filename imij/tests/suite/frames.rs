@@ -366,7 +366,7 @@ fn inter_frame_needs_its_reference() {
     }
     let file = e.finish().unwrap();
     // The last fRAM chunk's nested file starts at its imij signature.
-    let sig = *b"IMIJ\r\n\x87\n";
+    let sig = *b"\x89IMI\r\n\x1a\n";
     let at = file.windows(8).rposition(|x| x == sig).unwrap();
     assert!(at > 0);
     assert!(decode(&file[at..]).is_err());

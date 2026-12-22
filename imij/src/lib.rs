@@ -4,7 +4,7 @@
 //! competitive lossy XYB/QYbr and lossless rANS/Zstd/Fast-LZ compression,
 //! 8/16/32/64-bit integer and f16/f32/f64 samples (`extended` feature for
 //! signed and 32-/64-bit), authoritative CICP + parametric color signaling,
-//! planar YCbCr/multispectral images, and seekable gigapixel pyramids. See `SPEC.md` and `SPEC_V4.md`.
+//! planar YCbCr/multispectral images, and seekable gigapixel pyramids. See `SPEC.md` and `SPEC_V1.md`.
 //!
 //! # Packed pixels
 //!

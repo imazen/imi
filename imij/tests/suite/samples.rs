@@ -529,7 +529,7 @@ fn files_declare_their_feature() {
         let zstd_groups = 1u64 << imij::Feature::ZstdGroups.id();
         assert_eq!(mask & !(OFFSET_MAP | zstd_groups), feature, "{st:?}");
         let k = common::varint_bytes(mask).len();
-        assert_eq!(&h[..2], &[4, 14]);
+        assert_eq!(&h[..2], &[1, 14]);
         assert_eq!(&h[2 + k..], &[st as u8, 1, 9, 5]);
         check(&file, &info, &px);
 
@@ -568,7 +568,7 @@ fn files_declare_their_feature() {
         t.set_allow_zstd_groups(false);
     });
     let file = enc(&info, &[7; 90], &baseline);
-    assert_eq!(header_record(&file), &[4, 10, 1, 1, 9, 5]);
+    assert_eq!(header_record(&file), &[1, 10, 1, 1, 9, 5]);
     // A sample type this decoder does not know is unsupported.
     let mut future = file.clone();
     future[9 + 2] = 11;

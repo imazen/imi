@@ -1197,7 +1197,10 @@ mod tests {
         for lossy in [false, true] {
             for checksum in [false, true] {
                 let (file, expected, info) = fixture(lossy, checksum);
-                assert_eq!(crate::v1::header(&file).unwrap().version, 4);
+                assert_eq!(
+                    crate::v1::header(&file).unwrap().version,
+                    crate::parse::header::HEADER_VERSION
+                );
                 assert_eq!(crate::v1::decode(&file).unwrap().1, expected);
                 let mut session = DecodeSession::new(
                     DecodePolicy::default().with_max_input_bytes(2 * file.len() as u64),

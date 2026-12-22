@@ -72,7 +72,7 @@ fn codec_bounded_feed_before_eof_and_cancel_cleanup() {
         .encode_samples(ImageRef::packed(&pixels, &info), &Metadata::default())
         .unwrap();
 
-    assert_eq!(imij::header(&source).unwrap().version, 4);
+    assert_eq!(imij::header(&source).unwrap().version, 1);
 
     for cancel_after_first in [false, true] {
         let dir = scratch_dir(if cancel_after_first {

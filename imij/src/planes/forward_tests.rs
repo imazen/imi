@@ -503,9 +503,14 @@ fn forward_16k_and_gigapixel_views_need_no_whole_raster_or_record_array() {
             .unwrap();
         assert_eq!(reader.source.reads.len(), 6);
         let pages = reader.dir.pages.as_ref().unwrap();
-        let raw_index = wire::encode_with_pages(&reader.dir, limits, 4, pages)
-            .unwrap()
-            .len();
+        let raw_index = wire::encode_with_pages(
+            &reader.dir,
+            limits,
+            crate::parse::header::HEADER_VERSION,
+            pages,
+        )
+        .unwrap()
+        .len();
         let page_bytes: u64 = pages
             .pages
             .iter()

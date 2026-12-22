@@ -166,7 +166,7 @@ fn main() -> Result<()> {
                 )?;
                 let encoded = imij::add_pixel_checksum(encoded)?;
                 let (reconstructed, bytes) = imij::decode(&encoded)?;
-                if imij::header(&encoded)?.version != 4
+                if imij::header(&encoded)?.version != 1
                     || reconstructed != info
                     || (quality.is_none() && pixels != bytes)
                 {

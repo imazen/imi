@@ -1542,7 +1542,7 @@ pub(crate) fn decode_subplane_into<C: Fn() -> bool + Sync>(
 ) -> Result<(), Error> {
     check_subplane_directory_placement(payload)?;
     let synthetic_header = Header {
-        version: 4,
+        version: crate::parse::header::HEADER_VERSION,
         info: sub_info,
         coding: plane_coding,
         lossy_color: plane_lossy_color,

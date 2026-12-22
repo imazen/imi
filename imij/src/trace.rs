@@ -425,8 +425,7 @@ pub(crate) mod describe {
 
     pub(crate) fn header_version(v: u8) -> String {
         match v {
-            2 => "2 = IMI header version 2".into(),
-            3 => "3 = IMI header version 3".into(),
+            1 => "1 = IMI header version 1".into(),
             _ => format!("{v} = unknown"),
         }
     }
@@ -916,33 +915,34 @@ pub(crate) fn document(data: &[u8]) -> alloc::string::String {
     use core::fmt::Write;
 
     start();
-    let result = if crate::parse::header::header_version(data) == Ok(4) {
-        window(data, 0);
-        enter("file", "V4:1", String::from("IMI V4 file"), 0);
-        let result = (|| {
-            let mut session = crate::decode_resources::DecodeSession::new(
-                crate::decode_resources::DecodePolicy::default()
-                    .with_output_limits(crate::Limits::NONE),
-            );
-            let mut rows = session.row_state(data)?;
-            let info = rows.info().clone();
-            // Atlas owns this output row. Its diagnostic budget is separate
-            // from the format's canvas limits and from caller pixel storage.
-            if info.row_bytes() > 64 << 20 {
-                return Err(crate::Error::TooLarge);
-            }
-            let mut row = Vec::new();
-            row.try_reserve_exact(info.row_bytes())
-                .map_err(|_| crate::Error::TooLarge)?;
-            row.resize(info.row_bytes(), 0);
-            while rows.next(&mut row, &|| Ok(()))? {}
-            Ok((info, crate::Metadata::default()))
-        })();
-        exit(data.len() as u64);
-        result
-    } else {
-        Err(crate::Error::Unsupported("version"))
-    };
+    let result =
+        if crate::parse::header::header_version(data) == Ok(crate::parse::header::HEADER_VERSION) {
+            window(data, 0);
+            enter("file", "V4:1", String::from("IMI v1 file"), 0);
+            let result = (|| {
+                let mut session = crate::decode_resources::DecodeSession::new(
+                    crate::decode_resources::DecodePolicy::default()
+                        .with_output_limits(crate::Limits::NONE),
+                );
+                let mut rows = session.row_state(data)?;
+                let info = rows.info().clone();
+                // Atlas owns this output row. Its diagnostic budget is separate
+                // from the format's canvas limits and from caller pixel storage.
+                if info.row_bytes() > 64 << 20 {
+                    return Err(crate::Error::TooLarge);
+                }
+                let mut row = Vec::new();
+                row.try_reserve_exact(info.row_bytes())
+                    .map_err(|_| crate::Error::TooLarge)?;
+                row.resize(info.row_bytes(), 0);
+                while rows.next(&mut row, &|| Ok(()))? {}
+                Ok((info, crate::Metadata::default()))
+            })();
+            exit(data.len() as u64);
+            result
+        } else {
+            Err(crate::Error::Unsupported("version"))
+        };
     let events = finish();
     let len = data.len() as u64;
 

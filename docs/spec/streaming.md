@@ -4,7 +4,7 @@
 
 ## Unit index for streaming writers (2026-10-11)
 
-Choose the [directory placement](../../SPEC_V4.md#6-one-index-schema-including-model-definitions)
+Choose the [directory placement](../../SPEC_V1.md#6-one-index-schema-including-model-definitions)
 immediately after setup. A file has at most one directory.
 
 | If the writer… | Choose | What to write |

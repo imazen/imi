@@ -357,7 +357,10 @@ fn public_slice_stream_preserves_v4_rows_native_bits_and_checksum_completion() {
                 .with_checksum(true)
                 .encode_samples_raw(ImageRef::packed(&pixels, &info), &Metadata::default())
                 .unwrap();
-            assert_eq!(crate::v1::header(&file).unwrap().version, 4);
+            assert_eq!(
+                crate::v1::header(&file).unwrap().version,
+                crate::parse::header::HEADER_VERSION
+            );
             assert!(matches!(
                 crate::StreamDecoder::with_limits(
                     &file,

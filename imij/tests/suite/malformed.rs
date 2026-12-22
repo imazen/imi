@@ -218,7 +218,7 @@ fn nested_frame_color_is_inherited_from_the_canvas() {
     // itself is valid V4 while the outer canvas stays sRGB.
     let layout = common::header_layout(&header);
     assert_eq!(layout.present & !0x3f, 0, "no CICP, bits or alpha mode yet");
-    let mut nested_header = vec![4, (layout.present | 0x40) as u8];
+    let mut nested_header = vec![1, (layout.present | 0x40) as u8];
     nested_header.extend(&header[2..layout.dims]);
     nested_header.extend([1, 16, 0, 1]);
     nested_header.extend(&header[layout.dims..]);

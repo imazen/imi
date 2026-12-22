@@ -66,15 +66,16 @@ and four effective significant-bit depths in memory-channel order (unused
 slots zero). Then lossy coding alone appends color code 0 XYB or 1 QYbr.
 Append the immutable setup byte length as a uvarint and its bytes (excluding
 the `scoped_checks` suffix). For XXH3 suites (0, 1), the 16-byte context is
-XXH3-128 of `"IMI/v4/setup\0"` followed by that prefix. For cryptographic
+XXH3-128 of `"IMI/v1/setup\0"` followed by that prefix. For cryptographic
 suites (2–6), the 32-byte context is the algorithm's domain-separated setup
-digest over `"IMI/v4/setup-hash\0"` (with BLAKE3 using `"IMI/v4/setup-blake3\0"`).
+digest: BLAKE3 suites (2, 5, 6) use `"IMI/v1/setup-blake3\0"` and SHA-256
+suites (3, 4) use `"IMI/v1/setup-sha2\0"`.
 
 **Pixel preimages (scopes 0 and 1).** Group and tile lists independently select
 any built-in suites. Hash the exact concatenation:
 
 ```
-"IMI/v4/pixel-group\0" or "IMI/v4/pixel-tile\0"    ASCII domain, final NUL
+"IMI/v1/pixel-group\0" or "IMI/v1/pixel-tile\0"    ASCII domain, final NUL
 image_ordinal, logical_id, x, y, width,
 channel_code, sample_storage_code                  canonical uvarints
 visible native sample bits                        raster rows, little endian
@@ -98,7 +99,7 @@ is its **direct native raster**, not an aggregate of group hashes.
 
 **Encoded-tile preimages (scope 3).** Each scope-3 descriptor hashes every byte
 of the tile from its `TILE_BEGIN` (kind 65) record through its final child
-object (including all child digests), prefixed by `"IMI/v4/tile\0" ||
+object (including all child digests), prefixed by `"IMI/v1/tile-check\0" ||
 suite_setup_context` and followed by the canonical `TILE_END` fields
 `tile_id, bytes_before_end, child_object_count`. The `TILE_END` record itself
 is not recursively included in its aggregate.
@@ -108,7 +109,7 @@ begin/end markers, definitions and ancillary objects, appends its encoded
 results at the end of its body. Each built-in encoded check hashes:
 
 ```
-"IMI/v4/encoded-check\0" || suite_setup_context ||
+"IMI/v1/encoded-check\0" || suite_setup_context ||
 canonical kind/length prefix || body || applicable pixel/tile results
 ```
 

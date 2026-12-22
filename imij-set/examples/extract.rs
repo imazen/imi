@@ -151,7 +151,7 @@ fn extract<S: ReadAt>(
             .map_err(imij_set::SetError::into_io)?
             .read_exact_at(0, &mut signature[..n])
             .map_err(codec)?;
-        let image = n == 8 && signature == *b"IMIJ\r\n\x87\n";
+        let image = n == 8 && signature == *b"\x89IMI\r\n\x1a\n";
         if keep || !image {
             let name = format!("{key}.{}", if image { "imij" } else { "bin" });
             output(&directory.join(&name), |out| {

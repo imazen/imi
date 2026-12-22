@@ -20,7 +20,7 @@ that maps each key to the location, length and digest of its blob.
 
 1. Read the [header and chunks](docs/spec/container.md). Check the
    [required features](docs/spec/primitives.md#01-features) before decoding.
-2. Use the [image layout](SPEC_V4.md) to locate the groups you need.
+2. Use the [image layout](SPEC_V1.md) to locate the groups you need.
    A spatial tile keeps nearby groups together for a range read.
 3. Follow the coding rules selected by the image. Check the
    [file and pixel checksums](docs/spec/integrity.md) and

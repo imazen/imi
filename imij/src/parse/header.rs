@@ -6,16 +6,18 @@
 
 use crate::{ByteReader, Channels, Cicp, Error, ImageInfo, SampleType};
 
-/// `IMI` CR LF 0x87 LF: CR LF catches line-ending conversion, the high-bit
-/// byte catches 7-bit transports, and the final LF catches LF to CR LF.
-pub(crate) const SIGNATURE: [u8; 8] = [b'I', b'M', b'I', b'J', 0x0D, 0x0A, 0x87, 0x0A];
+/// `\x89IMI\r\n\x1a\n`: high-bit `\x89` detects 7-bit transports, `IMI` names
+/// the frozen v1 format (distinguished from pre-freeze `IMIJ` dev files), CR LF
+/// catches line-ending conversion, `0x1A` stops legacy DOS text display, and
+/// the final LF catches LF-to-CR-LF conversion.
+pub(crate) const SIGNATURE: [u8; 8] = [0x89, b'I', b'M', b'I', 0x0D, 0x0A, 0x1A, 0x0A];
 
-/// The header version this library reads and writes (V4).
-pub(crate) const HEADER_VERSION: u8 = 4;
+/// The frozen IMI wire header version (`1`).
+pub(crate) const HEADER_VERSION: u8 = 1;
 
 pub(crate) fn check_header_version(version: u8) -> Result<(), Error> {
     match version {
-        4 => Ok(()),
+        HEADER_VERSION => Ok(()),
         _ => Err(Error::Unsupported("unknown header version")),
     }
 }
@@ -30,7 +32,7 @@ pub(crate) fn header_version(prefix: &[u8]) -> Result<u8, Error> {
     r.varint()?;
     let version = r.u8()?;
     check_header_version(version)?;
-    Ok(4)
+    Ok(version)
 }
 // `present` bits (SPEC 1.0), ordered by how often the reference encoder
 // writes the field: a set bit means the field is written; a clear bit means
@@ -579,7 +581,7 @@ fn read_header_prefix_for<'a, const V4: bool>(
         (0, false)
     };
     Ok(HeaderPrefix {
-        version: 4,
+        version: HEADER_VERSION,
         present,
         low,
         high,
@@ -657,9 +659,6 @@ fn read_header_sized_for<const V4: bool>(
     } else {
         Channels::Rgb
     };
-    if channels == Channels::Scalar && version < 3 {
-        return Err(Error::Corrupt("bad channels"));
-    }
     if channels.is_native_model() {
         if !declared.contains(Feature::PixelModels) {
             return Err(Error::Corrupt("pixel model needs its feature"));
@@ -758,17 +757,17 @@ fn read_header_sized_for<const V4: bool>(
             });
             continue;
         }
-        if version == 4 && id == crate::registry::HEADER_FLOAT_GUARANTEES {
+        if version == HEADER_VERSION && id == crate::registry::HEADER_FLOAT_GUARANTEES {
             let record = tf!("float sample guarantees", h, h.bytes_len(len)?);
             float_guarantees_raw = Some(record);
             continue;
         }
-        if version == 4 && id == crate::registry::HEADER_RESOURCE_HINT {
+        if version == HEADER_VERSION && id == crate::registry::HEADER_RESOURCE_HINT {
             let record = tf!("metadata resource hint", h, h.bytes_len(len)?);
             resource_hint = Some(crate::resource_hint::ResourceHint::parse(record)?);
             continue;
         }
-        if version == 4 && id == crate::registry::HEADER_PARAMETRIC_CICP {
+        if version == HEADER_VERSION && id == crate::registry::HEADER_PARAMETRIC_CICP {
             if !declared.contains(Feature::ParametricCicp) {
                 return Err(Error::Corrupt("parametric CICP needs its feature"));
             }
@@ -776,7 +775,7 @@ fn read_header_sized_for<const V4: bool>(
             parametric_cicp = Some(crate::ParametricCicp::parse(record)?);
             continue;
         }
-        if version == 4 && id == crate::registry::HEADER_PLANAR {
+        if version == HEADER_VERSION && id == crate::registry::HEADER_PLANAR {
             if !declared.contains(Feature::Planar) {
                 return Err(Error::Corrupt("planar header needs its feature"));
             }
@@ -940,7 +939,7 @@ mod tests {
     use crate::put_varint;
     use crate::{Channels, EncodeConfig, LossyConfig, Metadata};
 
-    const TEST_VERSION: u8 = 4;
+    const TEST_VERSION: u8 = HEADER_VERSION;
 
     #[test]
     fn feature_ids_and_sets() {

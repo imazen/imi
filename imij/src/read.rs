@@ -699,7 +699,7 @@ async fn read_file<R: Input, A: crate::parse::limits::Admission>(
     // mismatching piece under the bytes read explains it (SPEC 1.4).
     let walked: Result<(), Error> = async {
         while let Some(tag) = src.tag_async().await? {
-            if header.version == 4 && index.is_some() {
+            if header.version == crate::parse::header::HEADER_VERSION && index.is_some() {
                 return Err(Error::Corrupt("V4 trailing directory must be final"));
             }
             index = None;

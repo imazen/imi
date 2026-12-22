@@ -554,7 +554,10 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(n, live.output.len() as u64);
-        assert_eq!(crate::v1::header(&live.output).unwrap().version, 4);
+        assert_eq!(
+            crate::v1::header(&live.output).unwrap().version,
+            crate::parse::header::HEADER_VERSION
+        );
         assert_eq!(live.source, original, "source and padding are immutable");
         assert_eq!(
             live.calls.iter().map(|x| x.1).sum::<usize>(),

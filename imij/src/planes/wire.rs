@@ -354,7 +354,7 @@ pub(super) fn encode_with_pages(
         out.record(D_ATTACHMENTS, w)?;
     }
     {
-        if version != 4 {
+        if version != crate::parse::header::HEADER_VERSION {
             return Err(Error::Unsupported("paged plane directory requires V4"));
         }
         let mut w = Writer::new(limits);
@@ -362,7 +362,7 @@ pub(super) fn encode_with_pages(
         out.record(crate::registry::DIRECTORY_RECORD_PAGES, w)?;
     }
     if let Some(images) = &dir.images {
-        if version != 4 {
+        if version != crate::parse::header::HEADER_VERSION {
             return Err(Error::Unsupported("native image directory requires V4"));
         }
         let mut w = Writer::new(limits);
@@ -413,11 +413,19 @@ pub(super) fn decode(
             D_PRIMARY => primary = Some(rec),
             D_PLANES => plane_list = Some(rec),
             D_ATTACHMENTS => attached = Some(rec),
-            crate::registry::DIRECTORY_RECORD_PAGES if version == 4 => paged = Some(rec),
-            crate::registry::DIRECTORY_IMAGES if version == 4 => {
+            crate::registry::DIRECTORY_RECORD_PAGES
+                if version == crate::parse::header::HEADER_VERSION =>
+            {
+                paged = Some(rec)
+            }
+            crate::registry::DIRECTORY_IMAGES
+                if version == crate::parse::header::HEADER_VERSION =>
+            {
                 images = Some(ImageDirectory::read(rec, limits)?)
             }
-            crate::registry::DIRECTORY_PLANE_PARAMETRIC_CICP if version == 4 => {
+            crate::registry::DIRECTORY_PLANE_PARAMETRIC_CICP
+                if version == crate::parse::header::HEADER_VERSION =>
+            {
                 plane_parametric = Some(rec)
             }
             _ if id & 1 == 1 => {
@@ -453,7 +461,7 @@ pub(super) fn decode(
             .ok_or(Error::Unsupported("unknown plane sample type"))?;
         let precision = r.byte()?;
         let role = read_role(&mut r, limits)?;
-        if role == PlaneRole::Scalar && version != 4 {
+        if role == PlaneRole::Scalar && version != crate::parse::header::HEADER_VERSION {
             return Err(Error::Unsupported("scalar planes require V4"));
         }
         let origin = (r.i64()?, r.i64()?);
@@ -843,7 +851,7 @@ mod tests {
             offset,
         )
     }
-    const DIR_VERSION: u8 = 4;
+    const DIR_VERSION: u8 = crate::parse::header::HEADER_VERSION;
 
     fn encode_paged(dir: &Directory, limits: PlaneSetLimits, end: u64) -> (Vec<u8>, u64) {
         let (root, pages) = record_pages::RecordPages::build(dir, 16, end, limits).unwrap();

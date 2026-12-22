@@ -627,7 +627,10 @@ fn file_seed_policy_preserves_trellis_coefficients_and_pixels() {
                 .encode_samples_raw(image, &meta)
                 .unwrap();
             let ctx = (quality, effort, coder, tier);
-            assert_eq!(crate::parse::header::header_version(&seeded).unwrap(), 4);
+            assert_eq!(
+                crate::parse::header::header_version(&seeded).unwrap(),
+                crate::parse::header::HEADER_VERSION
+            );
             assert_eq!(inspect_models(&explicit).unwrap().1.bank, 0);
             let (_, _, seeded_q, _, _) = inspect_quantized(&seeded).unwrap();
             let (_, _, explicit_q, _, _) = inspect_quantized(&explicit).unwrap();

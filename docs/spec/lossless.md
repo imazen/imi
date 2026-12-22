@@ -368,7 +368,7 @@ after the prediction.
 
 ### 2.7 Unit records (V4 `DATA` framing)
 
-Use the `DATA` framing in [SPEC_V4 §§4–6](../../SPEC_V4.md#4-one-model-definition-and-one-model-id-at-use).
+Use the `DATA` framing in [SPEC_V4 §§4–6](../../SPEC_V1.md#4-one-model-definition-and-one-model-id-at-use).
 The framed object kind IDs in `DATA` remain assigned from the canonical registry
 above: `51` (`UNIT_DC`), `53` (`UNIT_ALPHA`), `55` (`UNIT_AC`), `57`
 (`UNIT_EXACT`), `59` (`UNIT_STRIPE`), `63` (`MODEL_DEFINITION`), `65`

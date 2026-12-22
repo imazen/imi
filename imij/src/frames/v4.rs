@@ -103,7 +103,10 @@ fn still_records_preserve_indexes_pixels_checksums_and_owned_thread_transfer() {
 }
 
 fn check_v4_collection(file: &[u8]) {
-    assert_eq!(crate::v1::header(file).unwrap().version, 4);
+    assert_eq!(
+        crate::v1::header(file).unwrap().version,
+        crate::parse::header::HEADER_VERSION
+    );
     let expected = frames(file);
     let parsed = crate::v4::file::parse_file(
         file,
@@ -111,8 +114,11 @@ fn check_v4_collection(file: &[u8]) {
     )
     .unwrap();
     for frame in &parsed.frames {
-        if let Some(nested) = frame_file(frame, 4).unwrap() {
-            assert_eq!(crate::v1::header(nested).unwrap().version, 4);
+        if let Some(nested) = frame_file(frame, crate::parse::header::HEADER_VERSION).unwrap() {
+            assert_eq!(
+                crate::v1::header(nested).unwrap().version,
+                crate::parse::header::HEADER_VERSION
+            );
         }
     }
     let primary = crate::v1::decode(file).unwrap();

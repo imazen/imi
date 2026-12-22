@@ -2,7 +2,7 @@ use super::*;
 use crate::{EncodeConfig, ImageInfo, LossyColor, Metadata};
 use alloc::vec;
 
-const DIR_VERSION: u8 = 4;
+const DIR_VERSION: u8 = crate::parse::header::HEADER_VERSION;
 
 fn lossless() -> crate::ImiEncoderConfig {
     crate::ImiEncoderConfig::default().with_effort(0.0)

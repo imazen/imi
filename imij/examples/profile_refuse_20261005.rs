@@ -369,7 +369,7 @@ fn main() {
 /// Offset of the DATA chunk tag, its length-varint offset and length, and
 /// the offset just past the payload.
 fn data_chunk(data: &[u8]) -> Result<(usize, usize, usize, usize), String> {
-    if !data.starts_with(b"IMIJ\r\n\x87\n") {
+    if !data.starts_with(b"\x89IMI\r\n\x1a\n") {
         return Err("signature".into());
     }
     let varint = |p: &mut usize| -> Result<u64, String> {
@@ -414,7 +414,7 @@ fn class(e: imij::Error) -> String {
 /// Wire-field offsets for the legacy header + lossy 0x81 grammar. Returns
 /// the subset that exists in the file; fails on non-imij input only.
 fn field_offsets(data: &[u8]) -> Result<Vec<(&'static str, usize)>, String> {
-    if !data.starts_with(b"IMIJ\r\n\x87\n") {
+    if !data.starts_with(b"\x89IMI\r\n\x1a\n") {
         return Err("signature".into());
     }
     // These are version 1 wire fields (2026-10-05). Version 2 files (SPEC

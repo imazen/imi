@@ -94,7 +94,7 @@ fn migrates_v1_with_a_v2_still_and_opaque_metadata() {
     assert_eq!(reader.snapshot().algorithm(), HashAlgorithm::Xxh3_128);
     let image = reader.get(5).unwrap().unwrap();
     let image = reader.read_entry_bounded(&image, 1 << 20).unwrap();
-    assert_eq!(imij::header(&image).unwrap().version, 4);
+    assert_eq!(imij::header(&image).unwrap().version, 1);
     assert_eq!(imij::decode(&image).unwrap().1, pixels);
     let (_, actual) = imij::probe(&image).unwrap();
     assert_eq!(actual.orientation(), 6);

@@ -197,7 +197,10 @@ mod tests {
                     packed.len() < file.len(),
                     "compressible metadata must be packed"
                 );
-                assert_eq!(crate::v1::header(&packed).unwrap().version, 4);
+                assert_eq!(
+                    crate::v1::header(&packed).unwrap().version,
+                    crate::parse::header::HEADER_VERSION
+                );
                 assert_eq!(crate::v1::decode(&packed).unwrap(), expected);
                 let session = crate::decode_resources::DecodeSession::new(Default::default());
                 let before = crate::v4::file::parse_file(&file, &session).unwrap();

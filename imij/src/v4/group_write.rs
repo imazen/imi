@@ -88,7 +88,7 @@ impl GroupEncodeSession {
             None,
             crate::DecodeSpeed::default(),
             encoder.features(),
-            4,
+            crate::parse::header::HEADER_VERSION,
         )?;
         let mut output = float_guarantees::write_header(output, &info, guarantees)?;
         super::emit::extend(&mut output, b"DATA\0", usize::MAX)?;

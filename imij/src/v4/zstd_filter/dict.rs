@@ -81,7 +81,27 @@ impl SharedZstdContext {
 #[cfg(feature = "encode")]
 use core::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(feature = "encode")]
-use zenzstd::{CompressionLevel, Compressor, Unstoppable};
+use zenzstd::{CompressionLevel, Compressor};
+
+#[cfg(feature = "encode")]
+struct PulseStop<'a> {
+    pulse: &'a dyn how_far::Pulse,
+    stopped: &'a core::sync::atomic::AtomicBool,
+}
+
+#[cfg(feature = "encode")]
+impl misa77::Stop for PulseStop<'_> {
+    fn check(&self) -> Result<(), misa77::StopReason> {
+        if self.stopped.load(Ordering::Relaxed) {
+            return Err(misa77::StopReason::Cancelled);
+        }
+        if self.pulse.check().is_err() {
+            self.stopped.store(true, Ordering::Relaxed);
+            return Err(misa77::StopReason::Cancelled);
+        }
+        Ok(())
+    }
+}
 
 /// Minimum Zstd compression level verified by round-trip decode before emit.
 /// Guards against high-level encoder bugs (e.g. `zenzstd 0.2.1` at L19) without
@@ -199,29 +219,55 @@ impl GroupCompressor {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn compress(&mut self, out: &mut Vec<u8>, data: &[u8]) -> Result<(), Error> {
+        self.compress_with_pulse(out, data, &how_far::NoPulse)
+    }
+
+    pub(super) fn compress_with_pulse(
+        &mut self,
+        out: &mut Vec<u8>,
+        data: &[u8],
+        pulse: &dyn how_far::Pulse,
+    ) -> Result<(), Error> {
         if data.is_empty() || data.len() > MAX_ZSTD_GROUP_RAW_BYTES {
             return Err(Error::TooLarge);
         }
+        pulse.check().map_err(|_| Error::Cancelled)?;
         let frame_start = out.len();
         if self.level < VERIFY_MIN_LEVEL {
-            return Self::emit_with_compressor(&mut self.compressor, &mut self.frame, out, data);
+            return Self::emit_with_compressor(
+                &mut self.compressor,
+                &mut self.frame,
+                out,
+                data,
+                pulse,
+            );
         }
 
         ZSTD_VERIFY_CHECKED.fetch_add(1, Ordering::Relaxed);
-        let primary_ok =
-            Self::emit_with_compressor(&mut self.compressor, &mut self.frame, out, data).is_ok()
-                && self.verify_emitted(&out[frame_start..], data);
+        let primary_res =
+            Self::emit_with_compressor(&mut self.compressor, &mut self.frame, out, data, pulse);
+        if matches!(primary_res, Err(Error::Cancelled)) {
+            out.truncate(frame_start);
+            return Err(Error::Cancelled);
+        }
+        let primary_ok = primary_res.is_ok() && self.verify_emitted(&out[frame_start..], data);
         if primary_ok {
             return Ok(());
         }
 
         out.truncate(frame_start);
-        self.emit_verified_fallback(out, data)
+        self.emit_verified_fallback_with_pulse(out, data, pulse)
     }
 
-    pub(super) fn compressed_len(&mut self, data: &[u8]) -> Result<usize, Error> {
-        let (_, len, blocks) = Self::single_segment(&mut self.compressor, &mut self.frame, data)?;
+    pub(super) fn compressed_len_with_pulse(
+        &mut self,
+        data: &[u8],
+        pulse: &dyn how_far::Pulse,
+    ) -> Result<usize, Error> {
+        let (_, len, blocks) =
+            Self::single_segment(&mut self.compressor, &mut self.frame, data, pulse)?;
         Ok(len + blocks.len())
     }
 
@@ -230,8 +276,9 @@ impl GroupCompressor {
         scratch_frame: &mut Vec<u8>,
         out: &mut Vec<u8>,
         data: &[u8],
+        pulse: &dyn how_far::Pulse,
     ) -> Result<(), Error> {
-        let (header, len, blocks) = Self::single_segment(compressor, scratch_frame, data)?;
+        let (header, len, blocks) = Self::single_segment(compressor, scratch_frame, data, pulse)?;
         out.try_reserve(len + blocks.len())
             .map_err(|_| Error::TooLarge)?;
         out.extend_from_slice(&header[..len]);
@@ -249,10 +296,20 @@ impl GroupCompressor {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn emit_verified_fallback(
         &mut self,
         out: &mut Vec<u8>,
         data: &[u8],
+    ) -> Result<(), Error> {
+        self.emit_verified_fallback_with_pulse(out, data, &how_far::NoPulse)
+    }
+
+    pub(super) fn emit_verified_fallback_with_pulse(
+        &mut self,
+        out: &mut Vec<u8>,
+        data: &[u8],
+        pulse: &dyn how_far::Pulse,
     ) -> Result<(), Error> {
         let frame_start = out.len();
         let dict_passes: &[bool] = if self.shared.is_some() {
@@ -262,6 +319,7 @@ impl GroupCompressor {
         };
         for &use_dict in dict_passes {
             for &fb_level in &VERIFY_FALLBACK_LEVELS {
+                pulse.check().map_err(|_| Error::Cancelled)?;
                 if fb_level >= self.level {
                     continue;
                 }
@@ -279,11 +337,15 @@ impl GroupCompressor {
                     }
                     self.fallback = Some((fb_level, use_dict, comp));
                 }
-                let emitted = {
+                let res = {
                     let (_, _, fb_comp) = self.fallback.as_mut().unwrap();
-                    Self::emit_with_compressor(fb_comp, &mut self.frame, out, data).is_ok()
+                    Self::emit_with_compressor(fb_comp, &mut self.frame, out, data, pulse)
                 };
-                if emitted && self.verify_emitted(&out[frame_start..], data) {
+                if matches!(res, Err(Error::Cancelled)) {
+                    out.truncate(frame_start);
+                    return Err(Error::Cancelled);
+                }
+                if res.is_ok() && self.verify_emitted(&out[frame_start..], data) {
                     ZSTD_VERIFY_FALLBACKS.fetch_add(1, Ordering::Relaxed);
                     return Ok(());
                 }
@@ -302,14 +364,30 @@ impl GroupCompressor {
         compressor: &mut Compressor,
         frame: &'a mut Vec<u8>,
         data: &[u8],
+        pulse: &dyn how_far::Pulse,
     ) -> Result<([u8; 13], usize, &'a [u8]), Error> {
         if data.is_empty() || data.len() > MAX_ZSTD_GROUP_RAW_BYTES {
             return Err(Error::TooLarge);
         }
+        pulse.check().map_err(|_| Error::Cancelled)?;
         frame.clear();
-        compressor
-            .compress_into(data, frame, Unstoppable)
-            .map_err(|_| Error::TooLarge)?;
+        let stopped = core::sync::atomic::AtomicBool::new(false);
+        if compressor
+            .compress_into(
+                data,
+                frame,
+                PulseStop {
+                    pulse,
+                    stopped: &stopped,
+                },
+            )
+            .is_err()
+        {
+            if stopped.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            return Err(Error::TooLarge);
+        }
         rewrite_single_segment(frame, data.len())
     }
 }

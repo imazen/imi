@@ -7,7 +7,7 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-const IMI: &[u8; 8] = b"IMIJ\r\n\x87\n";
+const IMI: &[u8; 8] = b"\x89IMI\r\n\x1a\n";
 const INDEX: &str = "imij.sequence-index";
 const MAX_IMAGE_BYTES: usize = 1 << 30;
 type Legacy = legacy_set::Reader<LegacySeekReader<File>>;

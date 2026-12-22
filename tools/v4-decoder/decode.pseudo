@@ -4,7 +4,7 @@
 # All f32 operations follow the V3 program/rounding order, not Python float math.
 
 decode_image(file, output):
-    image, metadata = read_and_admit_outer_header(file, required_version = 4)
+    image, metadata = read_and_admit_outer_header(file, required_version = 1)
     source = open_DATA(file)
     setup = read_V4_setup(source, image)
     quantizer = V3.prepare_quantizer(image, setup.quantizer, setup.extensions)

@@ -293,7 +293,13 @@ impl<W: Write, S: Read + Write + Seek> PlaneSetWriter<W, S> {
             pages: Vec::new(),
             lengths: Vec::new(),
         };
-        let base = wire::encode_with_pages(&self.dir, self.limits, 4, &empty)?.len();
+        let base = wire::encode_with_pages(
+            &self.dir,
+            self.limits,
+            crate::parse::header::HEADER_VERSION,
+            &empty,
+        )?
+        .len();
         let reserve = n
             .checked_mul(36)
             .and_then(|v| v.checked_add(base))
@@ -465,7 +471,12 @@ impl<W: Write, S: Read + Write + Seek> PlaneSetWriter<W, S> {
             lengths: self.attachments,
         };
         root.validate_attachments(&self.dir.attachments)?;
-        let raw = wire::encode_with_pages(&self.dir, self.limits, 4, &root)?;
+        let raw = wire::encode_with_pages(
+            &self.dir,
+            self.limits,
+            crate::parse::header::HEADER_VERSION,
+            &root,
+        )?;
         let packed = crate::metadata_pack::pack(&raw)?;
         if packed.len() > self.limits.max_index_bytes {
             return Err(Error::TooLarge.into());

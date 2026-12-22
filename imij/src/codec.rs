@@ -84,7 +84,7 @@ pub static FORMAT: ImageFormatDefinition = ImageFormatDefinition::new(
     true,
     true,
     8,
-    |data| data.starts_with(b"IMIJ\r\n\x87\n"),
+    |data| data.starts_with(b"\x89IMI\r\n\x1a\n"),
 );
 
 const GRAY_SRGB_ALPHA: ColorSpace =

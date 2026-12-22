@@ -13,7 +13,10 @@ fn check_index(file: &[u8], expected: &[u8], info: &ImageInfo, index: bool) {
     for threads in [1, 2, 4, 8] {
         let mut reader = crate::region::RegionReader::open(SliceReader::new(file)).unwrap();
         assert_eq!(reader.info(), info);
-        assert_eq!(reader.header().version, 4);
+        assert_eq!(
+            reader.header().version,
+            crate::parse::header::HEADER_VERSION
+        );
         assert_eq!(reader.has_unit_table(), index);
         for rect in [
             Rect::new(0, 0, info.width, info.height),

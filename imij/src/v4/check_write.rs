@@ -95,7 +95,7 @@ pub fn add_scoped_checks<C: Fn() -> bool + Sync>(
         extend(&mut output, file, max_encoded_bytes)?;
         return Ok(output);
     }
-    if crate::parse::header::header_version(file)? != 4 {
+    if crate::parse::header::header_version(file)? != crate::parse::header::HEADER_VERSION {
         return Err(Error::InvalidInput("scoped checks require V4"));
     }
     let parsed = super::file::parse_file(file, session)?;

@@ -147,8 +147,8 @@ impl<'a> PixelChecks<'a> {
         let mut prefix = Vec::new();
         prefix.try_reserve_exact(128).map_err(|_| Error::TooLarge)?;
         prefix.extend_from_slice(match scope {
-            CheckScope::GroupPixels => b"IMI/v4/pixel-group\0",
-            CheckScope::TilePixels => b"IMI/v4/pixel-tile\0",
+            CheckScope::GroupPixels => b"IMI/v1/pixel-group\0",
+            CheckScope::TilePixels => b"IMI/v1/pixel-tile\0",
             CheckScope::EncodedObject | CheckScope::EncodedTile => unreachable!(),
         });
         for value in [
@@ -457,7 +457,7 @@ mod tests {
                 skipped: 0
             }
         );
-        let mut preimage = b"IMI/v4/pixel-group\0".to_vec();
+        let mut preimage = b"IMI/v1/pixel-group\0".to_vec();
         preimage.extend_from_slice(&[0, 7, 2, 3, 2, Channels::Gray as u8, SampleType::U16 as u8]);
         preimage.extend_from_slice(&[1u16, 65535, 255, 32768].map(u16::to_le_bytes).concat());
         preimage.extend_from_slice(&[2, 8]);

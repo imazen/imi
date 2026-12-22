@@ -519,7 +519,7 @@ impl OwnedChecks {
         for descriptor in list.iter() {
             if let Some(algorithm) = descriptor.algorithm() {
                 let mut hash = crate::Hasher::new(algorithm);
-                hash.update(b"IMI/v4/tile-check\0");
+                hash.update(b"IMI/v1/tile-check\0");
                 hash.update(context.for_encoded_suite(descriptor.suite_id));
                 out.try_reserve(1).map_err(|_| Error::TooLarge)?;
                 out.push((descriptor.suite_id, hash));
@@ -544,7 +544,7 @@ impl OwnedChecks {
                 .algorithm()
                 .ok_or(Error::Unsupported("V4 integrity suite"))?;
             let mut hash = crate::Hasher::new(algorithm);
-            hash.update(b"IMI/v4/tile-check\0");
+            hash.update(b"IMI/v1/tile-check\0");
             hash.update(context.for_encoded_suite(descriptor.suite_id));
             out.push((descriptor.suite_id, hash));
         }
@@ -649,7 +649,7 @@ impl OwnedChecks {
                 .algorithm()
                 .ok_or(Error::Unsupported("V4 integrity suite"))?;
             let mut hash = crate::Hasher::new(algorithm);
-            hash.update(b"IMI/v4/encoded-check\0");
+            hash.update(b"IMI/v1/encoded-check\0");
             hash.update(context.for_encoded_suite(descriptor.suite_id));
             for part in parts.clone() {
                 hash.update(part);
@@ -676,7 +676,7 @@ impl OwnedChecks {
         for result in results {
             if let Some(algorithm) = result.check.algorithm() {
                 let mut hash = crate::Hasher::new(algorithm);
-                hash.update(b"IMI/v4/encoded-check\0");
+                hash.update(b"IMI/v1/encoded-check\0");
                 hash.update(context.for_encoded_suite(result.check.suite_id));
                 for part in parts {
                     for chunk in part.chunks(64 << 10) {

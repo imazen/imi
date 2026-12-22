@@ -13,7 +13,7 @@ from pathlib import Path
 
 def parse_specs(spec_md):
     sections = {}
-    for prefix, path in [('', spec_md), ('V4:', os.path.join(os.path.dirname(spec_md), 'SPEC_V4.md'))]:
+    for prefix, path in [('', spec_md), ('V4:', os.path.join(os.path.dirname(spec_md), 'SPEC_V1.md'))]:
         cur, buf = None, []
         with open(path, encoding='utf-8') as spec_input:
             for line in spec_input:

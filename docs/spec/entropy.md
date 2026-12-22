@@ -151,7 +151,7 @@ seeded blob every table starts with one bit: 0 explicit, 1 followed by a
 have identical decoding semantics.
 
 The [lossy setup](settings.md#22-lossy-setup) lists the nonzero bank IDs
-available to this payload. Each [model definition](../../SPEC_V4.md#4-one-model-definition-and-one-model-id-at-use)
+available to this payload. Each [model definition](../../SPEC_V1.md#4-one-model-definition-and-one-model-id-at-use)
 selects a declared bank or uses 0 for unseeded tables. The plane determines
 the role. Unknown banks are `Unsupported`. Nested files have their own
 declarations. Bank 1 uses `imij/src/seeds/bank1.bin`.

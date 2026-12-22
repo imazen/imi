@@ -74,7 +74,7 @@ impl PlaneSetBuilder {
     /// its scratch.
     #[cfg(feature = "encode")]
     pub fn set_record_pages(&mut self, records_per_page: u32) -> Result<(), Error> {
-        if self.version != 4 {
+        if self.version != crate::parse::header::HEADER_VERSION {
             return Err(Error::InvalidInput("paged records require V4"));
         }
         record_pages::RecordPages::check_page_records(records_per_page)?;
@@ -102,7 +102,7 @@ impl PlaneSetBuilder {
         limits: PlaneSetLimits,
     ) -> Result<(Vec<u8>, Directory), Error> {
         let result = Self::new_with_limits(primary, limits)?;
-        if result.version != 4 {
+        if result.version != crate::parse::header::HEADER_VERSION {
             return Err(Error::InvalidInput("forward plane output requires V4"));
         }
         if result.checksum_at.is_some() {
@@ -132,7 +132,8 @@ impl PlaneSetBuilder {
             ));
         }
         let normalized;
-        let is_v4 = crate::parse::header::header_version(primary)? == 4;
+        let is_v4 =
+            crate::parse::header::header_version(primary)? == crate::parse::header::HEADER_VERSION;
         let primary = if is_v4 {
             let max_encoded_bytes =
                 usize::try_from(limits.max_record_bytes.min(limits.max_file_bytes))
@@ -245,7 +246,9 @@ impl PlaneSetBuilder {
     }
     #[cfg(feature = "encode")]
     pub fn add_plane(&mut self, descriptor: PlaneDescriptor) -> Result<PlaneId, Error> {
-        if descriptor.role == PlaneRole::Scalar && self.version != 4 {
+        if descriptor.role == PlaneRole::Scalar
+            && self.version != crate::parse::header::HEADER_VERSION
+        {
             return Err(Error::Unsupported("scalar planes require V4"));
         }
         validate_plane(&descriptor, self.limits)?;
@@ -433,7 +436,7 @@ impl PlaneSetBuilder {
                     // Tiles are nested files that admit only DATA: no
                     // checksum or DATA locator of their own.
                     let none = crate::Metadata::default();
-                    let file = if self.version == 4 {
+                    let file = if self.version == crate::parse::header::HEADER_VERSION {
                         match &lowered {
                             Lowered::Lossless(c) => {
                                 crate::v1::encode_v4_frame(&tile, row, &info, &none, c, None)?

@@ -642,7 +642,9 @@ impl<R: ReadAt> PlaneSetReader<R> {
                         .with_bitmap_checks(self.limits.verify_bitmap_checksum)
                         .with_scoped_pixel_checks(verify_pixels, verify_pixels),
                 );
-                let _input = if crate::parse::header::header_version(data)? == 4 {
+                let _input = if crate::parse::header::header_version(data)?
+                    == crate::parse::header::HEADER_VERSION
+                {
                     session.admit_input(data)?;
                     Some(session.v4_precharged()?)
                 } else {

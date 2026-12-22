@@ -151,7 +151,7 @@ test('Atlas encodes V4 through its form and both decoder bindings agree',async({
       if(!preset.startsWith('lossy')&&(wasi.length!==expected.length||!wasi.every((b,i)=>b===expected[i])))throw Error('lossless source pixels');
       return {version:file[at],bytes:file.length};
     },{preset,expected:fixture.pixels});
-    expect(report.version).toBe(4);expect(report.bytes).toBeGreaterThan(0);
+    expect(report.version).toBe(1);expect(report.bytes).toBeGreaterThan(0);
   }
   expect(errors).toEqual([]);
 });

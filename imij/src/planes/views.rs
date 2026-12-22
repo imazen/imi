@@ -403,7 +403,7 @@ pub(super) fn backing_info(
 #[cfg(feature = "encode")]
 impl PlaneSetBuilder {
     pub fn set_image_directory(&mut self, directory: ImageDirectory) -> Result<(), Error> {
-        if self.version != 4 {
+        if self.version != crate::parse::header::HEADER_VERSION {
             return Err(Error::InvalidInput("native image directory requires V4"));
         }
         directory.validate(&self.dir, self.limits)?;

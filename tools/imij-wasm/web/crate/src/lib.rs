@@ -275,7 +275,7 @@ pub fn xxh3_128(data: &[u8]) -> String {
 pub fn decode_sealed_tile(data: &[u8]) -> Result<js_sys::Object, JsError> {
     let header = imij::header(data).map_err(js_err)?;
     let info = header.info;
-    if header.version != 4
+    if header.version != 1
         || info.width() > 512
         || info.height() > 256
         || info.channels() != imij::Channels::Rgb

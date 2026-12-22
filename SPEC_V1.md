@@ -1,4 +1,4 @@
-# IMI format, version 4
+# IMI format, version 1
 
 [Format guide](SPEC.md)
 
@@ -15,8 +15,9 @@ can distribute **groups** of work across threads.
 To check the whole image, also validate the objects outside the crop.
 [Validation scopes](docs/spec/scopes.md#61-counted-scoped-checks) explain what each check covers.
 
-Version 4 is implemented and unreleased. See implementation coverage
-for platform and test results.
+Version 1 is the frozen wire format (`\x89IMI\r\n\x1a\n`, header version `1`).
+Pre-freeze development files used signature `IMIJ\r\n\x87\n` (versions `1`–`4`)
+and are rejected as `NotImij`.
 
 ### V4 coding profiles
 
@@ -47,8 +48,10 @@ selected by each request.
 
 ## 1. Version boundary and unchanged parts
 
-Read the [signature and header](docs/spec/container.md#10-header) first. The version byte
-must equal **4**. Return `Unsupported` for any other value.
+Read the [signature and header](docs/spec/container.md#10-header) first. The
+8-byte signature must equal `89 49 4D 49 0D 0A 1A 0A` (`\x89IMI\r\n\x1a\n`) and
+the version byte must equal **1**. Return `NotImij` for any other signature and
+`Unsupported` for any other version byte.
 
 Use the [shared rules](SPEC.md) for header fields, record and chunk framing,
 metadata, feature checks and checksums unless this document overrides them.

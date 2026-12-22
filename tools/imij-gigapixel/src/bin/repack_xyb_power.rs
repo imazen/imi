@@ -30,7 +30,7 @@ use std::path::Path;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-const SIGNATURE: [u8; 8] = [b'I', b'M', b'I', b'J', 0x0D, 0x0A, 0x87, 0x0A];
+const SIGNATURE: [u8; 8] = [0x89, b'I', b'M', b'I', 0x0D, 0x0A, 0x1A, 0x0A];
 const QUANTIZER_BIT_POWER: u8 = 1 << 5;
 const UNIT_DC: u64 = 51;
 const UNIT_ALPHA: u64 = 53;
@@ -159,7 +159,7 @@ fn hash_algo_from_wire(wire: u8) -> Result<HashAlgorithm> {
 /// re-hashing V4 object integrity, directory, `cSUM`, and `pSUM`.
 fn repack_v4_lossy_tile(input: &[u8]) -> Result<Vec<u8>> {
     let hdr = imij::header(input)?;
-    if hdr.version != 4 {
+    if hdr.version != 1 {
         return Err(format!("expected V4 tile, got V{}", hdr.version).into());
     }
     let full_precision =

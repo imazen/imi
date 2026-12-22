@@ -33,7 +33,7 @@ class Cursor:
 
 def census(data):
     outer = Cursor(data)
-    assert outer.take(8) == b'IMIJ\r\n\x87\n'
+    assert outer.take(8) == b'\x89IMI\r\n\x1a\n'
     header = Cursor(outer.take(outer.varint()))
     assert header.take(1) == b'\x04', 'V4 required'
     assert header.varint() == 0, 'census is limited to the baseline numeric witness'

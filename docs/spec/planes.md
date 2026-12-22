@@ -265,7 +265,7 @@ summing their ordinary chunk lengths. The lengths must cover the root's data
 extent exactly. Before parsing a leaf, verify XXH3-128 over, in order:
 
 ```
-ASCII "IMI/v4/plane-record-page" followed by NUL
+ASCII "IMI/v1/plane-record-page" followed by NUL
 canonical uvarints: first_record_id, page_record_count, data_start, data_bytes
 exact packed pIPG body
 ```

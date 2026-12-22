@@ -9,7 +9,7 @@ Apply the [same byte filters](byte-filters.md) as MinLZ and misa77.
 
 #### 12.2.1 Shared Zstd context (`H_ZSTD_DICT`)
 
-When presence bit 6 (`H_ZSTD_DICT`) is set, the setup field is:
+When presence bit 4 (`H_ZSTD_DICT`) is set, the setup field is:
 
 ```text
 zstd_shared_field := context_len: uvarint, context: bytes[context_len]

@@ -489,6 +489,6 @@ feature returns `Unsupported`.
 Block code 1 in the fourth DC channel marks an exact block. Its AC sequence
 ends immediately. Recover its RGB samples from the lossless exact plane.
 Use the [exact descriptor](settings.md#22-lossy-setup) for packing geometry
-and the [tile plan](../../SPEC_V4.md#51-spatial-tiles-and-physical-order) for the
+and the [tile plan](../../SPEC_V1.md#51-spatial-tiles-and-physical-order) for the
 counts and stripe locations. Each exact stripe follows the AC record of the
 group containing its first block.

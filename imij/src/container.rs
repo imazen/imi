@@ -238,7 +238,7 @@ pub(crate) fn write_head(
         speed,
         Features::EMPTY,
         false,
-        4,
+        HEADER_VERSION,
         false,
     )
 }
@@ -256,7 +256,16 @@ pub(crate) fn write_head_v4_features(
     features: Features,
 ) -> Result<(), Error> {
     write_head_form(
-        out, info, meta, coding, color, speed, features, false, 4, false,
+        out,
+        info,
+        meta,
+        coding,
+        color,
+        speed,
+        features,
+        false,
+        HEADER_VERSION,
+        false,
     )
 }
 
@@ -273,7 +282,7 @@ pub(crate) fn write_group_head_features(
     features: Features,
     version: u8,
 ) -> Result<(), Error> {
-    if version != HEADER_VERSION && version != 4 {
+    if version != HEADER_VERSION {
         return Err(Error::Unsupported("group header version"));
     }
     write_head_form(
@@ -312,15 +321,8 @@ fn write_head_form(
         return Err(Error::TooLarge);
     }
     info.validate_precision()?;
-    if info.channels == crate::Channels::Scalar {
-        if version < 3 {
-            return Err(Error::Unsupported(
-                "scalar channels require header version 3 or later",
-            ));
-        }
-        if info.cicp != crate::Cicp::UNSPECIFIED {
-            return Err(Error::InvalidInput("CICP on scalar channels"));
-        }
+    if info.channels == crate::Channels::Scalar && info.cicp != crate::Cicp::UNSPECIFIED {
+        return Err(Error::InvalidInput("CICP on scalar channels"));
     }
     let features = if info.channels.is_native_model() {
         if coding != Coding::Lossless {

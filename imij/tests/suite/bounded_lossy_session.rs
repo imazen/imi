@@ -225,7 +225,7 @@ fn sessions_write_the_blocking_encoders_bytes() {
         let src = raster(info);
         let expected = blocking(info, &src, &lossy, directory, front_capacity);
         let (got, rows) = session(info, &src, &lossy, directory, front_capacity);
-        assert_eq!(imij::header(&got).unwrap().version, 4);
+        assert_eq!(imij::header(&got).unwrap().version, 1);
         assert!(
             got == expected,
             "{name}: {} vs {} bytes",

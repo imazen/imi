@@ -287,7 +287,7 @@ impl<S: Read + Write + Seek> Validator<'_, S> {
                 decode: self.limits.decode,
             },
         )?;
-        if scan.header.header.version != 4 {
+        if scan.header.header.version != crate::parse::header::HEADER_VERSION {
             return Err(Error::Unsupported("strict validation requires v4"));
         }
         if single && (scan.chunk(&chunks::ANIM).is_some() || scan.chunk(&chunks::FRAM).is_some()) {

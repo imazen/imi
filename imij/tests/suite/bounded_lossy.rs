@@ -80,7 +80,7 @@ fn bounded_lossy_matches_encode_lossy_pixels_through_the_public_api() {
     assert!(!scratch.get_ref().is_empty());
     assert!(sums.is_none());
     let file = out.into_inner();
-    assert_eq!(imij::header(&file).unwrap().version, 4);
+    assert_eq!(imij::header(&file).unwrap().version, 1);
     let px = packed(&info, &src, stride);
     let whole = lossy
         .encode_samples(

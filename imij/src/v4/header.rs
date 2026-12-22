@@ -47,13 +47,16 @@ mod tests {
                     None,
                     DecodeSpeed::Balanced,
                     Features::EMPTY,
-                    4,
+                    crate::parse::header::HEADER_VERSION,
                 )
                 .unwrap();
                 let parsed = header(&encoded, 64 << 10).unwrap();
-                assert_eq!(parsed.version, 4);
+                assert_eq!(parsed.version, crate::parse::header::HEADER_VERSION);
                 assert_eq!(parsed.info, info);
-                assert_eq!(crate::v1::header(&encoded).unwrap().version, 4);
+                assert_eq!(
+                    crate::v1::header(&encoded).unwrap().version,
+                    crate::parse::header::HEADER_VERSION
+                );
                 assert!(matches!(header(&encoded, 1), Err(Error::TooLarge)));
                 // The bounded V3 path must retain the exact old header bytes.
             }
@@ -65,7 +68,7 @@ mod tests {
         let info = ImageInfo::new(41, 31, Channels::Rgb, SampleType::U8);
         for bit in [crate::Feature::Planar.id() + 1, 30, 40] {
             let mut body = Vec::new();
-            body.push(4);
+            body.push(crate::parse::header::HEADER_VERSION);
             crate::put_varint(&mut body, crate::parse::header::F_FEATURES);
             crate::put_varint(&mut body, 1u64 << bit);
             crate::put_varint(&mut body, info.width as u64);
@@ -92,7 +95,7 @@ mod tests {
             None,
             DecodeSpeed::Balanced,
             Features::EMPTY,
-            4,
+            crate::parse::header::HEADER_VERSION,
         )
         .unwrap();
         assert_eq!(header(&encoded, 64 << 10).unwrap().info, info);

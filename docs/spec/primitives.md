@@ -95,7 +95,7 @@ simpler decoders.
 ### 0.2 Profiles
 
 Capability admission is expressed directly through header [`Features`](#01-features)
-and the four [V4 coding profiles](../../SPEC_V4.md#v4-coding-profiles)
+and the four [V4 coding profiles](../../SPEC_V1.md#v4-coding-profiles)
 (`narrow-still`, `fixed-8x8-photo`, `exact-numeric`, `complete-v4`). There is
 no separate wire profile enum or `Header::profiles` accessor.
 
@@ -141,7 +141,7 @@ decoded, so `Unsupported` never comes partway through a payload.
 | `aNIM` kind (1.3) | open |
 | plane directory sample type, role, level coding | open |
 | plane directory channels, level source, flags | closed |
-| [directory placement](../../SPEC_V4.md#6-one-index-schema-including-model-definitions) | open |
+| [directory placement](../../SPEC_V1.md#6-one-index-schema-including-model-definitions) | open |
 | `cSUM` algorithm (1.4) | ancillary: the chunk is skipped |
 
 ## Record lists and identifiers
