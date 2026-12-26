@@ -180,7 +180,6 @@ dependencies = [
  "how-far",
  "imij",
  "whereat",
- "zenhash",
 ]
 
 [[package]]

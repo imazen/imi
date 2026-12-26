@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import os from 'node:os';
@@ -38,7 +38,8 @@ function rawHttpStatus(port, target) {
 }
 
 test('serve-site-origins rejects SSRF, path traversal, and protocol-relative targets', async () => {
-  const tmpBase = join(os.homedir(), 'tmp');
+  const tmpBase = process.env.TMPDIR || join(os.homedir(), 'tmp');
+  mkdirSync(tmpBase, { recursive: true });
   const stage = mkdtempSync(join(tmpBase, 'imi-serve-origin-test-'));
   writeFileSync(join(stage, 'index.html'), '<!doctype html><title>ok</title>');
   writeFileSync(join(stage, '404.html'), '<!doctype html><title>404</title>');

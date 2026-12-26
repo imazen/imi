@@ -29,14 +29,14 @@ jobs:
       run:
         working-directory: tools/imij-dataset
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.89.0"
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: tools/imij-dataset
       - name: Build the dataset reader with Python
@@ -57,21 +57,23 @@ jobs:
           - windows-latest
           - windows-11-arm
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Test (default, V4-only)
-        run: cargo test --release -p imij
+        run: cargo test --locked --release -p imij
       - name: Test (native reader access model)
-        run: cargo test --release -p imij-set --test access_model
+        run: cargo test --locked --release -p imij-set --test access_model
       - name: Test (scalar reference decoder)
-        run: "cargo test --release -p imij --test suite -- v1_roundtrip:: ext32::"
+        run: "cargo test --locked --release -p imij --test suite -- v1_roundtrip:: ext32::"
         env:
           IMIJ_SCALAR: "1"
       - name: Test (baseline sample admission)
-        run: "cargo test --release -p imij --no-default-features --features std,encode --test suite -- baseline_types:: ext32:: profiles:: v4_encode_only::"
+        run: "cargo test --locked --release -p imij --no-default-features --features std,encode --test suite -- baseline_types:: ext32:: profiles:: v4_encode_only::"
       - name: Test (without native default SIMD and parallel features)
-        run: cargo test --release -p imij --no-default-features --features std,encode,extended
+        run: cargo test --locked --release -p imij --no-default-features --features std,encode,extended
 
   i686:
     name: Test (i686)
@@ -79,33 +81,39 @@ jobs:
     env:
       CROSS_CONTAINER_OPTS: --security-opt seccomp=unconfined
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@cross
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
+        with:
+          tool: cross
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: cross-i686
       - name: Test (i686)
-        run: cross test --release -p imij --target i686-unknown-linux-gnu
+        run: cross test --locked --release -p imij --target i686-unknown-linux-gnu
       - name: Test (i686 native reader access model)
-        run: cross test --release -p imij-set --test access_model --target i686-unknown-linux-gnu
+        run: cross test --locked --release -p imij-set --test access_model --target i686-unknown-linux-gnu
 
   avx512-sde:
     name: Test (AVX-512 kernels under Intel SDE)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Fetch Intel SDE
         run: |
           curl -sSfL -o sde.tar.xz https://downloadmirror.intel.com/924984/sde-external-10.13.1-2026-07-28-lin.tar.xz
           mkdir sde && tar xf sde.tar.xz -C sde --strip-components=1
       - name: Build tests
-        run: cargo test --release -p imij --test suite --no-run
+        run: cargo test --locked --release -p imij --test suite --no-run
       - name: Run tests on an emulated Sapphire Rapids CPU
         run: |
-          bin=$(cargo test --release -p imij --test suite --no-run --message-format=json \
+          bin=$(cargo test --locked --release -p imij --test suite --no-run --message-format=json \
             | jq -r 'select(.target.name == "suite" and .executable != null) | .executable' \
             | tail -n 1)
           test -x "$bin"
@@ -116,42 +124,62 @@ jobs:
     name: no_std / wasm
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      - name: Check (no_std, extended)
-        run: cargo check -p imij --no-default-features --features extended --target wasm32-unknown-unknown
-      - name: Check (no_std, baseline only)
-        run: cargo check -p imij --no-default-features --target wasm32-unknown-unknown
+          toolchain: stable
+          targets: wasm32-unknown-unknown,aarch64-unknown-none
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Check (no_std, bare aarch64-unknown-none)
+        run: cargo check --locked -p imij --lib --no-default-features --target aarch64-unknown-none
+      - name: Check (no_std, extended wasm32)
+        run: cargo check --locked -p imij --no-default-features --features extended --target wasm32-unknown-unknown
+      - name: Check (no_std, baseline wasm32)
+        run: cargo check --locked -p imij --no-default-features --target wasm32-unknown-unknown
+      - name: Check (isolated lab feature)
+        run: cargo check --locked -p imij --lib --no-default-features --features lab
 
   clippy:
     name: Clippy + fmt
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           components: clippy, rustfmt
           targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Clippy (default, V4-only)
-        run: cargo clippy -p imij --all-targets -- -D warnings
+        run: cargo clippy --locked -p imij --all-targets -- -D warnings
       - name: Clippy (imij-set)
-        run: cargo clippy -p imij-set --all-targets -- -D warnings
+        run: cargo clippy --locked -p imij-set --all-targets -- -D warnings
+      - name: Clippy (imij-table)
+        run: cargo clippy --locked -p imij-table --all-targets -- -D warnings
       - name: Clippy (no_std, baseline wasm32)
-        run: cargo clippy -p imij --lib --no-default-features --target wasm32-unknown-unknown -- -D warnings
+        run: cargo clippy --locked -p imij --lib --no-default-features --target wasm32-unknown-unknown -- -D warnings
       - name: Fmt
-        run: cargo fmt -p imij -p imij-set -- --check
+        run: cargo fmt -p imij -p imij-set -p imij-table -- --check
+
+  web-tests:
+    name: Web and Atlas unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Run Node unit tests
+        run: node --test tools/imij-wasm/web/tests/*.test.mjs tools/codestream-atlas/v4-grid.test.mjs
+      - name: Run Atlas Python bundle tests
+        run: python3 -m unittest tools/codestream-atlas/test_bundle.py
 
   workspace:
     name: Archive, table, docs, and packages
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Test archive with all features
         run: cargo test --locked --release -p imij-set --all-features
       - name: Test table with all features
@@ -195,11 +223,11 @@ jobs:
     name: Workspace check (Rust 1.89)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.89.0"
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo check --locked --workspace --all-features
 
   coverage:
@@ -213,12 +241,15 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           components: llvm-tools-preview
-      - uses: taiki-e/install-action@cargo-llvm-cov
-      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2
+        with:
+          tool: cargo-llvm-cov
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: coverage
       - name: Collect workspace library and inventory coverage

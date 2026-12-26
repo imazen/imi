@@ -58,13 +58,13 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ## jpegli — BSD-3-Clause
 
 The adaptive-quantization field studied in `imij/src/lossy/aq_field_lab.rs`
-and `docs/LOSSY.md` (E6d) is jpegli's AQ; the quantization-matrix shapes
-behind the XYB base matrix follow jpegli's; and matrix 5 (`imij/src/lossy/
-mod.rs`, `JPEGLI_YCBCR`, `JPEGLI_YCBCR_FACTOR`, `JPEGLI_FREQUENCY_EXPONENT`,
-`jpegli_distance_to_scale`; SPEC 2.8.1) uses jpegli's YCbCr base tables
-(`kBaseQuantMatrixYCbCr`), its per-frequency exponents (`kFrequencyExponent`)
-and its nonlinear distance law, taken from jpegli and from our port of them
-in zenjpeg (`src/foundation/consts.rs`, `src/quant/mod.rs`). jpegli is part
+is jpegli's AQ; the quantization-matrix shapes behind the XYB base matrix
+(matrix 0) follow jpegli's; and matrix 1 (`imij/src/lossy/qparams.rs`,
+`JPEGLI_YCBCR`, `JPEGLI_YCBCR_FACTOR`, `JPEGLI_FREQUENCY_EXPONENT`,
+`jpegli_distance_to_scale`; `docs/spec/bundle.md`) uses jpegli's YCbCr base
+tables (`kBaseQuantMatrixYCbCr`), its per-frequency exponents
+(`kFrequencyExponent`) and its nonlinear distance law, taken from jpegli and
+from our port of them in zenjpeg (`src/foundation/consts.rs`, `src/quant/mod.rs`). jpegli is part
 of the JPEG XL project; its code is Copyright (c) the JPEG XL Project
 Authors and carries the same BSD-3-Clause license text as above
 (<https://github.com/google/jpegli>).
@@ -80,7 +80,7 @@ in [*Deringing in DCT via overshoot and clipping*](https://kornel.ski/deringing/
 and contributed an implementation to mozjpeg. The overshoot deringing in
 `imij/src/lossy/dering.rs` follows that mozjpeg code (`jcdctmgr.c`), as ported
 by this project's zenjpeg. The trellis quantization in
-`imij/src/lossy/trellis.rs` also follows mozjpeg.
+`imij/src/lossy/trellis/mod.rs` also follows mozjpeg.
 mozjpeg is by Mozilla and contributors, built on libjpeg-turbo and libjpeg;
 its license is the BSD-3-Clause (Mozilla) plus the IJG terms above
 (<https://github.com/mozilla/mozjpeg>).
@@ -102,7 +102,7 @@ implementation is used under this repository's MIT OR Apache-2.0 license.
 
 ## No copied code elsewhere
 
-The rANS layer (`imij/src/rans.rs`), the lossless prediction and mapping
+The rANS layer (`imij/src/rans/mod.rs`), the lossless prediction and mapping
 layers, the container, the metadata packer, the Huffman side information and
 the transfer-function tables are independent implementations written from the
 standards and papers cited in `docs/REFERENCES.md`. Where a comment names a

@@ -1,4 +1,4 @@
-//! Native V4 planar images (`Feature::Planar = 38`, `HEADER_PLANAR = 33`, Option A `DATA`).
+//! Native IMI v1 planar images (`Feature::Planar = 21`, `HEADER_PLANAR = 33`, Option A `DATA`).
 //!
 //! Each plane is stored as an independent standard 1-channel V4 `DATA` payload
 //! (`DirectoryPlacement::None` or `Front`), reusing every V4 lossless and 1-ch lossy coder

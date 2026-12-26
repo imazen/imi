@@ -148,6 +148,8 @@ pub use quality_scale::{ButteraugliNorm, LossyQuality};
 #[cfg(feature = "encode")]
 use alloc::vec;
 use alloc::vec::Vec;
+#[cfg(all(feature = "encode", not(feature = "std")))]
+use num_traits::Float as _;
 
 #[cfg(all(feature = "encode", feature = "std"))]
 use crate::Metadata;
@@ -974,9 +976,12 @@ mod decode;
 pub(crate) use decode::IDCT_FMA;
 #[cfg(feature = "encode")]
 pub(crate) use decode::MapKind;
-#[cfg(all(target_arch = "x86_64", any(test, feature = "lab")))]
+#[cfg(all(
+    target_arch = "x86_64",
+    any(test, all(feature = "lab", feature = "std"))
+))]
 pub(crate) use decode::force_gather;
-#[cfg(all(target_arch = "x86_64", feature = "lab"))]
+#[cfg(all(target_arch = "x86_64", feature = "lab", feature = "std"))]
 pub(crate) use decode::kernel_choice_str;
 use decode::parse::RansTables;
 use decode::recon::{

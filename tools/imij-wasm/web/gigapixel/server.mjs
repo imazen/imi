@@ -87,6 +87,14 @@ const server = createServer({ maxHeaderSize: 32768 }, async (req, res) => {
     if (root === data && rel.endsWith('.imi')) { res.writeHead(400,headers).end('Range required for image'); return; }
     res.writeHead(200, { ...headers, 'Content-Length':s.size });
     res.end(await readFile(file));
-  } catch (e) { if (!res.headersSent) res.writeHead(e.code === 'ENOENT' ? 404 : 500); res.end(String(e)); }
+  } catch (e) {
+    console.error('gigapixel server error:', e);
+    if (!res.headersSent) {
+      const status = e && e.code === 'ENOENT' ? 404 : 500;
+      res.writeHead(status).end(status === 404 ? 'not found' : 'internal server error');
+    } else {
+      res.destroy();
+    }
+  }
 });
 server.listen(port, '0.0.0.0', ()=>console.log(`LISTENING ${port}`));
