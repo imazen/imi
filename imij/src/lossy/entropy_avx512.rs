@@ -13,6 +13,7 @@ use archmage::prelude::*;
 use magetypes::simd::generic::{i32x16, u32x16};
 
 #[rite(import_intrinsics)]
+#[inline(always)]
 pub(super) fn refill(
     _t: X64V4Token,
     x: __m512i,
@@ -41,6 +42,7 @@ pub(super) fn st16(_t: X64V4Token, v: __m512i) -> [u32; 16] {
 
 /// Pulls `n` (0..=16 per lane) raw bits from lanes with `n > 0`.
 #[rite(import_intrinsics)]
+#[inline(always)]
 fn pull(t: X64V4Token, x: &mut __m512i, n: __m512i, w: &Words<'_>, wp: &mut usize) -> __m512i {
     let one = _mm512_set1_epi32(1);
     let bits = _mm512_and_si512(*x, _mm512_sub_epi32(_mm512_sllv_epi32(one, n), one));
@@ -125,10 +127,10 @@ fn kc_new(_t: X64V4Token, bw: usize, ch0: u32, nch: u32) -> Kc {
 /// Phase 1: context, table lookups, rANS update and refill; returns the
 /// table entries.
 #[rite(import_intrinsics)]
+#[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn phase_sym<const B: bool>(
+fn phase_sym<const B: bool, const HW: bool>(
     t: X64V4Token,
-    hw: bool,
     s: &mut St,
     kc: &Kc,
     words: &Words<'_>,
@@ -158,7 +160,7 @@ fn phase_sym<const B: bool>(
     let rawa = _mm512_add_epi32(_mm512_add_epi32(ck6, _mm512_set1_epi32(EOB_CTX as i32)), rc);
     let raw = _mm512_maskz_mov_epi32(s.live, _mm512_mask_mov_epi32(rawa, is_eob, rawe));
     let c1023 = _mm512_set1_epi32(1023);
-    let e = if hw {
+    let e = if HW {
         // Two hardware gathers (bounds-safe magetypes wrappers).
         let tb =
             u32x16::<X64V4Token>::gather_wrapping(cmap32, u32x16::<X64V4Token>::from_raw_t(t, raw))
@@ -185,6 +187,7 @@ fn phase_sym<const B: bool>(
 
 /// Phase 2: extra bits (low part, then high part).
 #[rite(import_intrinsics)]
+#[inline(always)]
 fn phase_extra(t: X64V4Token, s: &mut St, e: __m512i, words: &Words<'_>) -> __m512i {
     let zero = _mm512_setzero_si512();
     let nb = _mm512_maskz_srli_epi32::<27>(s.live, e);
@@ -203,10 +206,10 @@ fn phase_extra(t: X64V4Token, s: &mut St, e: __m512i, words: &Words<'_>) -> __m5
 
 /// Phase 3: value, stores and state transitions.
 #[rite(import_intrinsics)]
+#[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn phase_apply<const B: bool>(
+fn phase_apply<const B: bool, const HW: bool>(
     t: X64V4Token,
-    hw: bool,
     s: &mut St,
     kc: &Kc,
     e: __m512i,
@@ -251,21 +254,22 @@ fn phase_apply<const B: bool>(
         let zhi = _mm512_permutex2var_epi32(zz[2], pm, zz[3]);
         let z = _mm512_mask_mov_epi32(zlo, _mm512_test_epi32_mask(pm, _mm512_set1_epi32(32)), zhi);
         let addr = _mm512_add_epi32(_mm512_slli_epi32::<6>(bc), z);
-        if hw {
+        let qlast_v = _mm512_set1_epi32((q.len() - 1) as i32);
+        let clamped = _mm512_min_epu32(addr, qlast_v);
+        if HW {
             // Clamp first (corrupt streams may index past `q`), then the
             // bounds-safe magetypes scatter writes the enabled lanes.
-            let qa = u32x16::<X64V4Token>::from_raw_t(
-                t,
-                _mm512_min_epu32(addr, _mm512_set1_epi32((q.len() - 1) as i32)),
-            );
+            let qa = u32x16::<X64V4Token>::from_raw_t(t, clamped);
             i32x16::<X64V4Token>::from_raw_t(t, v).scatter_select(q, coef_lane, qa);
         } else {
-            let n = coef_lane.count_ones() as usize;
-            let aa = st16(t, _mm512_maskz_compress_epi32(coef_lane, addr));
-            let vv = st16(t, _mm512_maskz_compress_epi32(coef_lane, v));
+            // Branchless stores: route inactive lanes to the spare end slot
+            // (`q.len() - 1`, same contract as `entropy_avx2`), avoiding
+            // variable-trip-count branch mispredictions on `coef_lane`.
+            let qa = st16(t, _mm512_mask_mov_epi32(qlast_v, coef_lane, clamped));
+            let vv = st16(t, v);
             let qlast = q.len() - 1;
-            for i in 0..n {
-                q[(aa[i] as usize).min(qlast)] = vv[i] as i32;
+            for i in 0..16 {
+                q[(qa[i] as usize).min(qlast)] = vv[i] as i32;
             }
         }
     }
@@ -307,7 +311,7 @@ fn phase_apply<const B: bool>(
     let fin = roww & _mm512_cmpge_epi32_mask(s.bi, s.endv);
     s.live &= !fin;
     if B && wrap != 0 {
-        load_bk(t, hw, s, wrap, bkt);
+        load_bk(t, HW, s, wrap, bkt);
     }
 }
 
@@ -347,9 +351,8 @@ pub(crate) struct Maps<'a> {
 
 #[rite(import_intrinsics)]
 #[allow(clippy::too_many_arguments)]
-fn run1<const B: bool>(
+fn run1<const B: bool, const HW: bool>(
     t: X64V4Token,
-    hw: bool,
     words: &Words<'_>,
     x0: [u32; NL],
     m: &Maps<'_>,
@@ -366,12 +369,12 @@ fn run1<const B: bool>(
     let mut s = st_new(t, &x0, nby, bw, active, kc.lane);
     if B {
         let live = s.live;
-        load_bk(t, hw, &mut s, live, bkt);
+        load_bk(t, HW, &mut s, live, bkt);
     }
     while s.live != 0 {
-        let e = phase_sym::<B>(t, hw, &mut s, &kc, words, m.cmap, m.cmap32, m.dec);
+        let e = phase_sym::<B, HW>(t, &mut s, &kc, words, m.cmap, m.cmap32, m.dec);
         let extra = phase_extra(t, &mut s, e, words);
-        phase_apply::<B>(t, hw, &mut s, &kc, e, extra, q, eobs, bkt);
+        phase_apply::<B, HW>(t, &mut s, &kc, e, extra, q, eobs, bkt);
         // Past the end of the stream the decode is already invalid.
         if s.wp > words.len {
             break;
@@ -382,9 +385,8 @@ fn run1<const B: bool>(
 
 #[rite(import_intrinsics)]
 #[allow(clippy::too_many_arguments)]
-fn run2<const B: bool, const DIFFERENT: bool>(
+fn run2<const B: bool, const HW: bool, const DIFFERENT: bool>(
     t: X64V4Token,
-    hw: bool,
     words: [&Words<'_>; 2],
     x0: [[u32; NL]; 2],
     m: [&Maps<'_>; 2],
@@ -402,20 +404,20 @@ fn run2<const B: bool, const DIFFERENT: bool>(
     let mut b = st_new(t, &x0[1], nby[1], bw, active, kc.lane);
     if B {
         let (la, lb) = (a.live, b.live);
-        load_bk(t, hw, &mut a, la, bkt[0]);
-        load_bk(t, hw, &mut b, lb, bkt[1]);
+        load_bk(t, HW, &mut a, la, bkt[0]);
+        load_bk(t, HW, &mut b, lb, bkt[1]);
     }
     let [qa, qb] = q;
     let [ea, eb] = eobs;
     let ma = m[0];
     let mb = if DIFFERENT { m[1] } else { m[0] };
     while (a.live | b.live) != 0 {
-        let e0 = phase_sym::<B>(t, hw, &mut a, &kc, words[0], ma.cmap, ma.cmap32, ma.dec);
-        let e1 = phase_sym::<B>(t, hw, &mut b, &kc, words[1], mb.cmap, mb.cmap32, mb.dec);
+        let e0 = phase_sym::<B, HW>(t, &mut a, &kc, words[0], ma.cmap, ma.cmap32, ma.dec);
+        let e1 = phase_sym::<B, HW>(t, &mut b, &kc, words[1], mb.cmap, mb.cmap32, mb.dec);
         let x0 = phase_extra(t, &mut a, e0, words[0]);
         let x1 = phase_extra(t, &mut b, e1, words[1]);
-        phase_apply::<B>(t, hw, &mut a, &kc, e0, x0, qa, ea, bkt[0]);
-        phase_apply::<B>(t, hw, &mut b, &kc, e1, x1, qb, eb, bkt[1]);
+        phase_apply::<B, HW>(t, &mut a, &kc, e0, x0, qa, ea, bkt[0]);
+        phase_apply::<B, HW>(t, &mut b, &kc, e1, x1, qb, eb, bkt[1]);
         // Past the end of its stream a stripe's decode is already invalid.
         if a.wp > words[0].len {
             a.live = 0;
@@ -449,42 +451,18 @@ pub(crate) fn decode_stripe(
     bkt: Option<&[u32]>,
 ) -> usize {
     match (hw, bkt) {
-        (true, None) => run1::<false>(
-            t,
-            true,
-            words,
-            x0,
-            m,
-            bw,
-            nby,
-            active,
-            ch0,
-            nch,
-            q,
-            eobs,
-            &[],
-        ),
-        (false, None) => run1::<false>(
-            t,
-            false,
-            words,
-            x0,
-            m,
-            bw,
-            nby,
-            active,
-            ch0,
-            nch,
-            q,
-            eobs,
-            &[],
-        ),
-        (true, Some(b)) => {
-            run1::<true>(t, true, words, x0, m, bw, nby, active, ch0, nch, q, eobs, b)
+        (true, None) => {
+            run1::<false, true>(t, words, x0, m, bw, nby, active, ch0, nch, q, eobs, &[])
         }
-        (false, Some(b)) => run1::<true>(
-            t, false, words, x0, m, bw, nby, active, ch0, nch, q, eobs, b,
-        ),
+        (false, None) => {
+            run1::<false, false>(t, words, x0, m, bw, nby, active, ch0, nch, q, eobs, &[])
+        }
+        (true, Some(b)) => {
+            run1::<true, true>(t, words, x0, m, bw, nby, active, ch0, nch, q, eobs, b)
+        }
+        (false, Some(b)) => {
+            run1::<true, false>(t, words, x0, m, bw, nby, active, ch0, nch, q, eobs, b)
+        }
     }
 }
 
@@ -510,9 +488,8 @@ pub(crate) fn decode_stripes2(
     bkt: Option<[&[u32]; 2]>,
 ) -> [usize; 2] {
     match (hw, bkt) {
-        (true, None) => run2::<false, false>(
+        (true, None) => run2::<false, true, false>(
             t,
-            true,
             words,
             x0,
             [m, m],
@@ -525,9 +502,8 @@ pub(crate) fn decode_stripes2(
             eobs,
             [&[], &[]],
         ),
-        (false, None) => run2::<false, false>(
+        (false, None) => run2::<false, false, false>(
             t,
-            false,
             words,
             x0,
             [m, m],
@@ -540,36 +516,12 @@ pub(crate) fn decode_stripes2(
             eobs,
             [&[], &[]],
         ),
-        (true, Some(b)) => run2::<true, false>(
-            t,
-            true,
-            words,
-            x0,
-            [m, m],
-            bw,
-            nby,
-            active,
-            ch0,
-            nch,
-            q,
-            eobs,
-            b,
-        ),
-        (false, Some(b)) => run2::<true, false>(
-            t,
-            false,
-            words,
-            x0,
-            [m, m],
-            bw,
-            nby,
-            active,
-            ch0,
-            nch,
-            q,
-            eobs,
-            b,
-        ),
+        (true, Some(b)) => {
+            run2::<true, true, false>(t, words, x0, [m, m], bw, nby, active, ch0, nch, q, eobs, b)
+        }
+        (false, Some(b)) => {
+            run2::<true, false, false>(t, words, x0, [m, m], bw, nby, active, ch0, nch, q, eobs, b)
+        }
     }
 }
 
@@ -596,9 +548,8 @@ pub(crate) fn decode_stripes2_models(
     bkt: Option<[&[u32]; 2]>,
 ) -> [usize; 2] {
     match (hw, bkt) {
-        (true, None) => run2::<false, true>(
+        (true, None) => run2::<false, true, true>(
             t,
-            true,
             words,
             x0,
             m,
@@ -611,9 +562,8 @@ pub(crate) fn decode_stripes2_models(
             eobs,
             [&[], &[]],
         ),
-        (false, None) => run2::<false, true>(
+        (false, None) => run2::<false, false, true>(
             t,
-            false,
             words,
             x0,
             m,
@@ -627,10 +577,10 @@ pub(crate) fn decode_stripes2_models(
             [&[], &[]],
         ),
         (true, Some(b)) => {
-            run2::<true, true>(t, true, words, x0, m, bw, nby, active, ch0, nch, q, eobs, b)
+            run2::<true, true, true>(t, words, x0, m, bw, nby, active, ch0, nch, q, eobs, b)
         }
-        (false, Some(b)) => run2::<true, true>(
-            t, false, words, x0, m, bw, nby, active, ch0, nch, q, eobs, b,
-        ),
+        (false, Some(b)) => {
+            run2::<true, false, true>(t, words, x0, m, bw, nby, active, ch0, nch, q, eobs, b)
+        }
     }
 }
