@@ -49,6 +49,8 @@ pub(crate) enum Level {
     FastestSimd,
     /// SIMD MinLZ v1.1 block, upstream `LevelSmallestSimd` (7).
     SmallestSimd,
+    /// SIMD MinLZ v1.1 block, upstream `LevelUltraSimd` (9).
+    UltraSimd,
 }
 
 /// Spare bytes the encoders get past `max_encoded_len`, as upstream.
@@ -272,7 +274,7 @@ impl Encoder {
                 };
                 Ok(if n > 0 && h + n <= room { h + n } else { 0 })
             }
-            Level::SuperFastSimd | Level::FastestSimd | Level::SmallestSimd => {
+            Level::SuperFastSimd | Level::FastestSimd | Level::SmallestSimd | Level::UltraSimd => {
                 if self.simd_scratch.is_none() {
                     self.simd_scratch = Some(simd::Scratch::new()?);
                 }
@@ -284,6 +286,7 @@ impl Encoder {
                     Level::SuperFastSimd => simd::LEVEL_SUPER_FAST,
                     Level::FastestSimd => simd::LEVEL_FASTEST,
                     Level::SmallestSimd => simd::LEVEL_SMALLEST,
+                    Level::UltraSimd => simd::LEVEL_ULTRA,
                     _ => unreachable!(),
                 };
                 simd::encode_block_simd_knobs::<F, CANCEL, TIGHT>(
@@ -612,7 +615,7 @@ mod tests {
 
         let opt_knobs = super::simd::Knobs {
             shape_tables: true,
-            op_cost: 2,
+            op_cost: 3,
             ..Default::default()
         };
         let mut enc_opt = Vec::new();
@@ -622,6 +625,26 @@ mod tests {
             .unwrap();
         let mut dec_opt = Vec::new();
         Decoder::new().decode(&mut dec_opt, &enc_opt).unwrap();
-        assert_eq!(dec_opt, src, "SmallestSimd+op_cost(2)+shape roundtrip");
+        assert_eq!(dec_opt, src, "SmallestSimd+op_cost(3)+shape roundtrip");
+
+        let ultra_knobs = super::simd::Knobs {
+            shape_tables: true,
+            op_cost: 2,
+            ..Default::default()
+        };
+        let mut enc_ultra = Vec::new();
+        Encoder::new()
+            .with_simd_knobs(ultra_knobs)
+            .encode_block_tight(&mut enc_ultra, &src, Level::UltraSimd, || Ok(()))
+            .unwrap();
+        let mut dec_ultra = Vec::new();
+        Decoder::new().decode(&mut dec_ultra, &enc_ultra).unwrap();
+        assert_eq!(dec_ultra, src, "UltraSimd+op_cost(2)+shape roundtrip");
+        assert!(
+            enc_ultra.len() <= enc_opt.len(),
+            "UltraSimd ({}) should be <= SmallestSimd ({})",
+            enc_ultra.len(),
+            enc_opt.len()
+        );
     }
 }

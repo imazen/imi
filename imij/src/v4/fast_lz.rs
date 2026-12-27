@@ -3195,6 +3195,7 @@ fn encode_group_exact(
     preset: FastLzPreset,
     backend: FastLzBackend,
     exhaustive: bool,
+    use_ultra: bool,
     allow_filter: impl Fn(u8) -> bool,
     comp: &mut Option<misa77::Compressor>,
     minlz: &mut super::minlz::encode::Encoder,
@@ -3219,6 +3220,10 @@ fn encode_group_exact(
         .next()
         .ok_or(Error::InvalidInput("V4 fast-LZ filter selection"))?;
 
+    let refine_ultra = use_ultra
+        && preset == FastLzPreset::Compact
+        && matches!(backend, FastLzBackend::Auto | FastLzBackend::Minlz);
+
     pulse.check().map_err(|_| Error::Cancelled)?;
     filtered.clear();
     first.forward(
@@ -3241,49 +3246,68 @@ fn encode_group_exact(
         pulse,
         &mut best_pkt,
     )?;
+    let mut best_filter = first.id;
+    let mut best_filtered = Vec::new();
+    if refine_ultra {
+        core::mem::swap(&mut best_filtered, filtered);
+    }
 
-    let Some(natural_cost) = candidates
-        .peek()
-        .is_some()
-        .then(|| estimated_filter_cost(filtered))
-    else {
-        return Ok(best_pkt);
-    };
+    let natural_cost = candidates.peek().is_some().then(|| {
+        let src = if refine_ultra {
+            best_filtered.as_slice()
+        } else {
+            filtered.as_slice()
+        };
+        estimated_filter_cost(src)
+    });
 
-    for spec in candidates {
-        pulse.check().map_err(|_| Error::Cancelled)?;
-        filtered.clear();
-        if !exhaustive && spec.id == FILTER_BYTE_PLANES_SMART {
-            if !smart_planes::try_forward_smart_planes(
-                pixels, stride, width, rows, channels, sample, filtered, pulse,
-            )? {
+    if let Some(natural_cost) = natural_cost {
+        for spec in candidates {
+            pulse.check().map_err(|_| Error::Cancelled)?;
+            filtered.clear();
+            if !exhaustive && spec.id == FILTER_BYTE_PLANES_SMART {
+                if !smart_planes::try_forward_smart_planes(
+                    pixels, stride, width, rows, channels, sample, filtered, pulse,
+                )? {
+                    continue;
+                }
+            } else {
+                match spec.forward(
+                    pixels, stride, width, rows, channels, sample, filtered, pulse,
+                ) {
+                    Ok(()) => {}
+                    Err(Error::InvalidInput(_)) => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            if filtered.len() > MAX_FAST_LZ_GROUP_RAW_BYTES {
                 continue;
             }
-        } else {
-            match spec.forward(
-                pixels, stride, width, rows, channels, sample, filtered, pulse,
-            ) {
-                Ok(()) => {}
-                Err(Error::InvalidInput(_)) => continue,
-                Err(e) => return Err(e),
+            if !exhaustive
+                && !matches!(
+                    spec.id,
+                    FILTER_PALETTE | FILTER_BYTE_PLANES_SMART | FILTER_RAW
+                )
+                && estimated_filter_cost(filtered) > natural_cost
+            {
+                continue;
+            }
+            compress_fast_lz_packet(
+                filtered, spec.id, preset, backend, comp, minlz, minlz_simd, alt_pkt, stop, pulse,
+                trial_pkt,
+            )?;
+            if trial_pkt.len() < best_pkt.len() {
+                core::mem::swap(&mut best_pkt, trial_pkt);
+                if refine_ultra {
+                    best_filter = spec.id;
+                    core::mem::swap(&mut best_filtered, filtered);
+                }
             }
         }
-        if filtered.len() > MAX_FAST_LZ_GROUP_RAW_BYTES {
-            continue;
-        }
-        if !exhaustive
-            && !matches!(
-                spec.id,
-                FILTER_PALETTE | FILTER_BYTE_PLANES_SMART | FILTER_RAW
-            )
-            && estimated_filter_cost(filtered) > natural_cost
-        {
-            continue;
-        }
-        compress_fast_lz_packet(
-            filtered, spec.id, preset, backend, comp, minlz, minlz_simd, alt_pkt, stop, pulse,
-            trial_pkt,
-        )?;
+    }
+
+    if refine_ultra {
+        compress_minlz_ultra(&best_filtered, best_filter, minlz, pulse, trial_pkt)?;
         if trial_pkt.len() < best_pkt.len() {
             core::mem::swap(&mut best_pkt, trial_pkt);
         }
@@ -3309,6 +3333,44 @@ pub(crate) fn encode_single_group_for_test(
     let mut out = Vec::new();
     compress_misa_packet(&mut comp, &filtered, filter_id, &stop, &mut out)?;
     Ok(out)
+}
+
+#[cfg(feature = "encode")]
+fn compress_minlz_ultra(
+    filtered: &[u8],
+    filter: u8,
+    minlz: &mut super::minlz::encode::Encoder,
+    pulse: &dyn Pulse,
+    pkt: &mut Vec<u8>,
+) -> Result<(), Error> {
+    let prefix = 1usize;
+    let reserve = super::minlz::encode::encoded_reserve_len(filtered.len())
+        .and_then(|n| prefix.checked_add(n))
+        .ok_or(Error::TooLarge)?;
+    pkt.clear();
+    if pkt.capacity() < reserve {
+        *pkt = Vec::new();
+        pkt.try_reserve_exact(reserve)
+            .map_err(|_| Error::TooLarge)?;
+    }
+    pkt.resize(prefix, 0);
+    pkt[0] = super::group_header(MINLZ, filter);
+    minlz.set_simd_knobs(super::minlz::encode::SimdKnobs {
+        no_overlap: false,
+        split_cost: false,
+        long_runs: false,
+        shape_tables: true,
+        small_chunks: false,
+        literals_only: false,
+        op_cost: 2,
+    });
+    encode_minlz_block(
+        minlz,
+        pkt,
+        filtered,
+        super::minlz::encode::Level::UltraSimd,
+        pulse,
+    )
 }
 
 #[cfg(feature = "encode")]
@@ -3767,6 +3829,7 @@ pub(crate) fn encode_direct_inter(
                         preset,
                         backend,
                         filters == FastLzFilterSearch::Exact,
+                        cfg.effort >= 8.0,
                         |_| true,
                         &mut comp,
                         &mut minlz,
@@ -3855,6 +3918,7 @@ pub(crate) fn encode_direct_inter(
                     preset,
                     backend,
                     filters == FastLzFilterSearch::Exact,
+                    cfg.effort >= 8.0,
                     |_| true,
                     &mut comp,
                     &mut minlz,
@@ -3884,19 +3948,26 @@ pub(crate) fn encode_direct_inter(
                     &mut probe_buf,
                 )?;
                 let mut pkt = Vec::new();
-                compress_fast_lz_packet(
-                    &filtered,
-                    filter,
-                    preset,
-                    backend,
-                    &mut comp,
-                    &mut minlz,
-                    &mut minlz_simd,
-                    &mut alt_pkt,
-                    &stop,
-                    pulse,
-                    &mut pkt,
-                )?;
+                if cfg.effort >= 8.0
+                    && preset == FastLzPreset::Compact
+                    && matches!(backend, FastLzBackend::Auto | FastLzBackend::Minlz)
+                {
+                    compress_minlz_ultra(&filtered, filter, &mut minlz, pulse, &mut pkt)?;
+                } else {
+                    compress_fast_lz_packet(
+                        &filtered,
+                        filter,
+                        preset,
+                        backend,
+                        &mut comp,
+                        &mut minlz,
+                        &mut minlz_simd,
+                        &mut alt_pkt,
+                        &stop,
+                        pulse,
+                        &mut pkt,
+                    )?;
+                }
                 pkt
             };
             if let Some((prev, ref_stride, probe)) = inter_ctx
@@ -5192,6 +5263,7 @@ mod tests {
             FastLzPreset::Compact,
             FastLzBackend::Misa77,
             false,
+            false,
             |_| true,
             &mut comp_opt,
             &mut minlz,
@@ -5213,6 +5285,7 @@ mod tests {
             true,
             FastLzPreset::Compact,
             FastLzBackend::Misa77,
+            false,
             false,
             |id| id == FILTER_PLANAR8,
             &mut comp_opt,
@@ -5247,6 +5320,7 @@ mod tests {
                 true,
                 FastLzPreset::Compact,
                 FastLzBackend::Misa77,
+                false,
                 false,
                 |id| id != excluded,
                 &mut comp_opt,

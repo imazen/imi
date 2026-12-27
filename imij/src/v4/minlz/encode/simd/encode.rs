@@ -25,6 +25,7 @@ use super::super::format::{put_uvarint, put_uvarint_at};
 use super::super::load_store::{load8, load64};
 use super::super::{Tables, alloc_array};
 use super::parse_best::BestTables;
+use super::parse_ultra::UltraParser;
 use crate::Error as ImijError;
 use crate::v4::minlz::pivco;
 use crate::v4::minlz::{
@@ -183,6 +184,8 @@ pub(crate) struct Scratch {
     split: LitSplit,
     pub(super) c: Coder,
     best_tables: Option<Box<BestTables>>,
+    pub(super) ultra_parser: Option<Box<UltraParser>>,
+    pub(super) ultra_buf: Vec<u8>,
 }
 
 impl Scratch {
@@ -212,6 +215,8 @@ impl Scratch {
                 sample: alloc_array()?,
             },
             best_tables: None,
+            ultra_parser: None,
+            ultra_buf: Vec::new(),
         }))
     }
 }
@@ -368,8 +373,14 @@ where
     if src.len() <= MIN_SAVING {
         return Ok(0);
     }
+    if level == LEVEL_ULTRA && !knobs.literals_only {
+        return super::parse_ultra::encode::<F, CANCEL, TIGHT>(
+            dst, src, knobs, scratch, tables, check,
+        );
+    }
     let mut e = Encoder::with_scratch(dst, scratch);
     e.knobs = knobs;
+    e.free_tables = level == LEVEL_ULTRA;
     e.parse::<F, CANCEL>(src, level, tables, check)?;
     Ok(e.finish::<TIGHT>())
 }
@@ -467,6 +478,7 @@ impl<'a> Encoder<'a> {
             return Ok(());
         }
         let delta = if level & LEVEL_DELTA != 0 { -1 } else { 0 };
+        let auto_delta = 256;
         self.split_lits = level == LEVEL_SMALLEST || level == LEVEL_ULTRA;
         (self.fast_code, self.lit_save) = (0, 0);
         (self.no_overlap, self.budget) = (self.knobs.no_overlap, false);
@@ -493,7 +505,7 @@ impl<'a> Encoder<'a> {
                 }
             }
             LEVEL_SMALLEST => {
-                self.reset(src, delta, 0);
+                self.reset(src, auto_delta, 0);
                 let mut best = match self.s.best_tables.take() {
                     Some(b) => b,
                     None => BestTables::new()?,
@@ -502,7 +514,13 @@ impl<'a> Encoder<'a> {
                 self.s.best_tables = Some(best);
                 res?;
             }
-            _ => unreachable!("only SuperFastSimd, FastestSimd and SmallestSimd levels are ported"),
+            LEVEL_ULTRA => {
+                self.reset(src, auto_delta, 0);
+                self.encode_block_ultra::<F, CANCEL>(src, check)?;
+            }
+            _ => unreachable!(
+                "only SuperFastSimd, FastestSimd, SmallestSimd and UltraSimd levels are ported"
+            ),
         }
         if self.n_tok > 0 {
             self.end_chunk();
@@ -1184,7 +1202,7 @@ fn entropy_bits(h: &[u64], n: usize) -> usize {
 }
 
 /// Returns log2(x) for x > 0 in 1/256 units, from the 9 top bits of x (Go's `simdLog2`).
-fn log2(x: u64) -> usize {
+pub(super) fn log2(x: u64) -> usize {
     let b = 63 - x.leading_zeros() as usize;
     (b << 8) + LOG2_FRAC[((x << (63 - b)) >> 55 & 0xff) as usize] as usize
 }

@@ -18,7 +18,9 @@ mod encode;
 mod parse_best;
 mod parse_block;
 mod parse_fast;
+mod parse_ultra;
 
 pub(crate) use encode::{
-    Knobs, LEVEL_FASTEST, LEVEL_SMALLEST, LEVEL_SUPER_FAST, Scratch, encode_block_simd_knobs,
+    Knobs, LEVEL_FASTEST, LEVEL_SMALLEST, LEVEL_SUPER_FAST, LEVEL_ULTRA, Scratch,
+    encode_block_simd_knobs,
 };
