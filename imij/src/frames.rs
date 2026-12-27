@@ -269,8 +269,22 @@ pub fn decode_indexed_nested(
     stride: usize,
     threads: usize,
 ) -> Result<ImageInfo, Error> {
+    decode_indexed_nested_with_provider(file, outer, reference, out, stride, threads, None)
+}
+
+/// Like [`decode_indexed_nested`], consulting `provider` for DI-only reference
+/// digest algorithms (`SHA-256`, `SHA-384`, `SHA-512`).
+pub fn decode_indexed_nested_with_provider(
+    file: &[u8],
+    outer: &crate::Header,
+    reference: Option<IndexedReference<'_>>,
+    out: &mut [u8],
+    stride: usize,
+    threads: usize,
+    provider: Option<&dyn crate::HashProvider>,
+) -> Result<ImageInfo, Error> {
     let nested = parse_indexed_nested(file, outer)?;
-    reconstruct_indexed_nested(&nested, reference, out, stride, threads)?;
+    reconstruct_indexed_nested(&nested, reference, out, stride, threads, provider)?;
     Ok(nested.header.info)
 }
 
@@ -285,6 +299,30 @@ pub fn decode_indexed_nested_with_icc(
     stride: usize,
     threads: usize,
     max_icc_bytes: usize,
+) -> Result<(ImageInfo, Option<Vec<u8>>), Error> {
+    decode_indexed_nested_with_icc_and_provider(
+        file,
+        outer,
+        reference,
+        out,
+        stride,
+        threads,
+        max_icc_bytes,
+        None,
+    )
+}
+
+/// Like [`decode_indexed_nested_with_icc`], consulting `provider` for DI-only
+/// reference digest algorithms (`SHA-256`, `SHA-384`, `SHA-512`).
+pub fn decode_indexed_nested_with_icc_and_provider(
+    file: &[u8],
+    outer: &crate::Header,
+    reference: Option<IndexedReference<'_>>,
+    out: &mut [u8],
+    stride: usize,
+    threads: usize,
+    max_icc_bytes: usize,
+    provider: Option<&dyn crate::HashProvider>,
 ) -> Result<(ImageInfo, Option<Vec<u8>>), Error> {
     use crate::parse::chunks;
     let nested = parse_indexed_nested(file, outer)?;
@@ -312,7 +350,7 @@ pub fn decode_indexed_nested_with_icc(
             }
         }
     }
-    reconstruct_indexed_nested(&nested, reference, out, stride, threads)?;
+    reconstruct_indexed_nested(&nested, reference, out, stride, threads, provider)?;
     Ok((nested.header.info, icc))
 }
 
@@ -340,7 +378,7 @@ pub fn decode_indexed_nested_with_metadata(
         info.width = rect.width();
         info.height = rect.height();
     } else {
-        reconstruct_indexed_nested(&nested, reference, out, stride, threads)?;
+        reconstruct_indexed_nested(&nested, reference, out, stride, threads, None)?;
     }
     Ok((info, metadata))
 }
@@ -369,6 +407,7 @@ fn reconstruct_indexed_nested(
     out: &mut [u8],
     stride: usize,
     threads: usize,
+    provider: Option<&dyn crate::HashProvider>,
 ) -> Result<(), Error> {
     let info = &nested.header.info;
     if let Some(reference) = &reference {
@@ -382,12 +421,13 @@ fn reconstruct_indexed_nested(
         if out.len() < needed {
             return Err(Error::InvalidInput("output buffer too small"));
         }
-        if crate::pixelsum::digest_with(
+        if crate::pixelsum::digest_packed_with_provider(
             reference.hash.algorithm(),
             info,
             reference.index,
             reference.pixels,
             reference.stride,
+            provider,
         )? != reference.hash
         {
             return Err(Error::Corrupt("reference raster checksum mismatch"));
@@ -804,6 +844,7 @@ impl FrameEncoder {
             &[(ANIM, &anim)],
             Features::EMPTY,
             self.cfg.coding.checksum_algorithm(),
+            self.cfg.coding.hash_provider(),
             stop,
         )
     }
@@ -1064,9 +1105,23 @@ pub struct FrameDecoder<'a> {
     /// Self-describing frames/pages after the first: the current item's own description.
     cur_page: Option<(ImageInfo, Metadata)>,
     reference: Option<(usize, crate::Digest)>,
+    hash_provider: Option<alloc::sync::Arc<dyn crate::HashProvider>>,
 }
 
 impl<'a> FrameDecoder<'a> {
+    /// Attach an external [`crate::HashProvider`] for verifying DI-only
+    /// reference-frame (`FRAME_REFERENCE`) and `pSUM` digest algorithms.
+    pub fn with_hash_provider(
+        mut self,
+        provider: alloc::sync::Arc<dyn crate::HashProvider>,
+    ) -> Self {
+        self.hash_provider = Some(provider);
+        self.pixel_status = self
+            .pixelsum
+            .view(&self.data)
+            .status_with_provider(self.hash_provider.as_deref());
+        self
+    }
     /// Parses the file; a `cSUM` file checksum is verified here, before any
     /// frame.
     pub fn new(data: &'a [u8]) -> Result<FrameDecoder<'a>, Error> {
@@ -1150,6 +1205,7 @@ impl<'a> FrameDecoder<'a> {
             cur: None,
             cur_page: None,
             reference: None,
+            hash_provider: None,
         })
     }
 
@@ -1460,7 +1516,10 @@ impl<'a> FrameDecoder<'a> {
         stride: usize,
         threads: usize,
     ) -> Result<(), Error> {
-        self.pixel_status = self.pixelsum.view(&self.data).status();
+        self.pixel_status = self
+            .pixelsum
+            .view(&self.data)
+            .status_with_provider(self.hash_provider.as_deref());
         let (index, hash) = self
             .reference
             .ok_or(Error::InvalidInput("current item is independent"))?;
@@ -1473,12 +1532,13 @@ impl<'a> FrameDecoder<'a> {
         if out.len() < needed {
             return Err(Error::InvalidInput("output buffer too small"));
         }
-        if crate::pixelsum::digest_with(
+        if crate::pixelsum::digest_packed_with_provider(
             hash.algorithm(),
             &info,
             index as u64,
             reference,
             reference_stride,
+            self.hash_provider.as_deref(),
         )? != hash
         {
             return Err(Error::Corrupt("reference raster checksum mismatch"));
@@ -1510,13 +1570,22 @@ impl<'a> FrameDecoder<'a> {
         stride: usize,
         threads: usize,
     ) -> Result<(), Error> {
-        self.pixel_status = self.pixelsum.view(&self.data).status();
+        self.pixel_status = self
+            .pixelsum
+            .view(&self.data)
+            .status_with_provider(self.hash_provider.as_deref());
         if let Some((index, hash)) = self.reference {
             let info = self
                 .frame_info()
                 .ok_or(Error::InvalidInput("no current frame"))?;
-            if crate::pixelsum::digest_with(hash.algorithm(), &info, index as u64, out, stride)?
-                != hash
+            if crate::pixelsum::digest_packed_with_provider(
+                hash.algorithm(),
+                &info,
+                index as u64,
+                out,
+                stride,
+                self.hash_provider.as_deref(),
+            )? != hash
             {
                 return Err(Error::Corrupt("reference raster checksum mismatch"));
             }
@@ -1543,10 +1612,18 @@ impl<'a> FrameDecoder<'a> {
         } else {
             self.frame_info().ok_or(Error::Corrupt("pSUM page info"))?
         };
-        self.pixelsum
+        let verified = self
+            .pixelsum
             .view(&self.data)
-            .verify(fh.index, &info, out, stride)?;
-        if matches!(self.pixelsum, PixelTable::Known(..)) {
+            .verify_checked_with_provider(
+                fh.index,
+                &info,
+                out,
+                stride,
+                self.hash_provider.as_deref(),
+                || Ok(()),
+            )?;
+        if verified {
             self.pixel_status = crate::pixelsum::PixelChecksumStatus::Verified;
         }
         Ok(())

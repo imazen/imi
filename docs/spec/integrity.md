@@ -124,9 +124,11 @@ For version 1 and a known algorithm, count must equal the announced `aNIM`
 count (or 1 without `aNIM`) and the actual `fRAM` count plus 1. Payload length
 must be exactly the table header length plus `width * count`. Readers check
 bounds and length before allocating; primary-only readers may consume the table
-while retaining only digest 0. Unknown versions or algorithms are skipped and
-never reported as verified; placement, uniqueness and the 128,000,014-byte
-payload cap (the widest algorithm) still apply. Known malformed syntax and mismatching digests are `Corrupt`.
+while retaining only digest 0. Unknown versions or algorithms (or DI-only
+algorithms without a supplied `HashProvider`) are skipped and
+never reported as verified; placement, uniqueness and the 64,000,014-byte
+payload cap (the widest registered algorithm, 64 bytes) still apply. Known
+malformed syntax and mismatching digests are `Corrupt`.
 
 Each digest hashes this fixed 34-byte descriptor followed by the raster:
 
@@ -193,31 +195,65 @@ Algorithm reference: [xxHash](https://github.com/Cyan4973/xxHash).
 ### 1.4.2 Digest algorithms
 
 Every table that stores digests names its algorithm with one byte. In `.imi`
-image chunks (`cSUM`, `pSUM`), a reader verifies algorithms it knows and skips
-(never reports as verified) an unknown algorithm. (In `.imijset` archives, a
-footer reader requires a supported algorithm; fixed 32-byte slots store the
-leading `min(width, 32)` bytes with checked zero padding on shorter digests,
-variable-width columns store full digests, and `IMIJSEQ\x05` stores suffixes
-beyond 32 bytes; see [imij-set/FORMAT.md](../../imij-set/FORMAT.md).)
-Image digest tables carry 8 to 128 result bytes. XXH3 values use the upstream
-xxHash canonical big-endian representation (`XXH64_canonicalFromHash` /
-`XXH128_canonicalFromHash`: `high64` big-endian in bytes `0..8`, `low64`
-big-endian in bytes `8..16`). Cryptographic hashes are stored in algorithm
-output order.
+image chunks (`cSUM`, `pSUM`), a reader verifies algorithms it has an
+implementation for (built-in or supplied via `HashProvider`) and skips (never
+reports as verified) an unknown or unprovided algorithm. (In `.imijset`
+archives, a footer reader requires a supported algorithm or matching
+`HashProvider`; fixed 32-byte v2 slots store the leading `min(width, 32)`
+bytes with checked zero padding on shorter digests, variable-width columns
+store full digests, and `IMIJSEQ\x05` stores suffixes beyond 32 bytes; see
+[imij-set/FORMAT.md](../../imij-set/FORMAT.md).)
+Registered image digest tables carry 16 to 64 result bytes (`MAX_RESULT_WIDTH = 64`,
+covering CNSA 2.0 and Category-5 post-quantum 512-bit hashes). XXH3-128 uses
+the upstream xxHash canonical big-endian representation (`XXH128_canonicalFromHash`:
+`high64` big-endian in bytes `0..8`, `low64` big-endian in bytes `8..16`).
+Cryptographic hashes are stored in algorithm output order.
 
-| id | algorithm | width |
-|---|---|---|
-| 0 | XXH3-64, seed 0, default secret | 8 |
-| 1 | XXH3-128, seed 0, default secret (the default since 2026-10-25) | 16 |
-| 2 | Unkeyed BLAKE3, first 32 bytes | 32 |
-| 3 | SHA-256 | 32 |
-| 4 | SHA-512 | 64 |
-| 5 | Unkeyed BLAKE3 XOF, first 64 bytes | 64 |
-| 6 | Unkeyed BLAKE3 XOF, first 128 bytes | 128 |
+| id | algorithm | width | implementation |
+|---:|---|---:|---|
+| 0 | *(retired — pre-freeze XXH3-64)* | — | skipped as unknown |
+| 1 | XXH3-128, seed 0, default secret (default) | 16 | Built-in pure safe-Rust (`zenhash`) |
+| 2 | Unkeyed BLAKE3-256 | 32 | Built-in pure safe-Rust (`archmage`/`magetypes`) |
+| 3 | SHA-256 (FIPS 180-4) | 32 | External `HashProvider` (DI) |
+| 4 | SHA-384 (FIPS 180-4 / CNSA 2.0 minimum) | 48 | External `HashProvider` (DI) |
+| 5 | SHA-512 (FIPS 180-4 / CNSA 2.0 preferred) | 64 | External `HashProvider` (DI) |
+| 6..=15 | *(reserved for future unkeyed hashes)* | — | skipped as unknown |
+| 16+ | Extension / keyed / signature suites (scoped checks only) | var | External `HashProvider` (DI) |
 
-Optional BLAKE3 and SHA-2 support is selected by build features.
+Built-in `XXH3-128` and `BLAKE3-256` are Pure safe-Rust (`#![no_std]`) scoped
+to **public content integrity** (not secret-bearing MACs or formal constant-time
+keyed cryptography). Supply an external FIPS/CNSA or hardware-accelerated
+`HashProvider` for `SHA-256`, `SHA-384`, `SHA-512`, built-in overrides, or
+extension suites (`16+`).
+
 [Counted scoped checks](scopes.md#61-counted-scoped-checks) share these exact
-algorithm IDs (`0..=6`) directly. A field that defines a truncated copy compares
-the declared prefix of the correct algorithm result over the same preimage. In
-particular, BLAKE3-256 is the first 32 bytes of either longer unkeyed BLAKE3
-result. A 32-byte prefix of SHA-512 is distinct from SHA-256.
+algorithm IDs (`1..=5`) directly. A field that defines a truncated copy compares
+the declared prefix of the correct algorithm result over the same preimage.
+A 32-byte prefix of SHA-384 or SHA-512 is distinct from SHA-256.
+
+### 1.4.3 Four-facet canonical image identity
+
+Applications and datasets often need to distinguish lossless recompression,
+color/calibration edits, metadata edits, and pixel changes independently.
+IMI defines four orthogonal content digests under any registered algorithm
+(via `imij::facets`):
+
+1. **Raw bytes** — digest of the exact encoded `.imij` byte stream (changes on
+   any re-encode, compression level, tiling, `mCMP` change, chunk reorder, or edit).
+2. **Sample bits** (`pSUM` domain) — canonical little-endian reconstructed sample
+   bits and geometry (`"IMI/v1/pSUM\0\0\0\0\0"` for packed, `"IMI/v1/pSUM/pl\0\0"`
+   for native planar). Invariant across lossless recompression, color/calibration
+   edits, and descriptive metadata edits.
+3. **Sample interpretation** (`"IMI/v1/interp\0\0\0"`) — covers everything that
+   governs how stored samples render or map to physical values: visual color
+   management (`CICP`, `ParametricCicp`, `alpha_mode`, normalized effective
+   `sig_bits`, normalized `orientation`, uncompressed `iCCP`, HDR `cLLI`/`dWHI`/
+   `mDCv`, `gMAP`) **and** scientific/tabular numeric interpretation chunks
+   (`aXES`, `cALB`, `cATG`, `cORD`, canonically sorted within each tag).
+   Invariant across lossless recompression, `mCMP` compression, chunk
+   reordering, and descriptive metadata edits.
+4. **Descriptive & structured metadata** (`"IMI/v1/meta\0\0\0\0\0"`) —
+   uncompressed `eXIf`, `xMPp`, `sMDT`, and custom non-interpretation ancillary
+   chunks in canonical sorted `(tag, payload)` order. Invariant across lossless
+   recompression, `mCMP` compression, chunk reordering, pixel edits, and
+   sample-interpretation edits.

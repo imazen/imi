@@ -148,17 +148,15 @@ a 4 MiB buffered .part file with sync_data + close-before-rename, and refuses to
 overwrite an existing archive. Default: xxh3-128, AtCommit + packed index.
 --interleaved emits index pages between blobs (lower writer RAM).
 
-Algorithms: xxh3-64, xxh3-128, blake3-256, blake3-512, blake3-1024,
-            sha256, sha512
+Algorithms: xxh3-128 (default), blake3-256 (built-in);
+            sha256, sha384, sha512 (recognized on inspection; require a HashProvider)
 ";
 
-const ALGORITHMS: [(&str, HashAlgorithm); 7] = [
-    ("xxh3-64", HashAlgorithm::Xxh3_64),
+const ALGORITHMS: [(&str, HashAlgorithm); 5] = [
     ("xxh3-128", HashAlgorithm::Xxh3_128),
     ("blake3-256", HashAlgorithm::Blake3_256),
-    ("blake3-512", HashAlgorithm::Blake3_512),
-    ("blake3-1024", HashAlgorithm::Blake3_1024),
     ("sha256", HashAlgorithm::Sha256),
+    ("sha384", HashAlgorithm::Sha384),
     ("sha512", HashAlgorithm::Sha512),
 ];
 

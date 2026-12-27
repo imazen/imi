@@ -263,7 +263,7 @@ pub fn decode(data: &[u8], threads: u32) -> Result<js_sys::Object, JsError> {
 pub fn xxh3_128(data: &[u8]) -> String {
     use std::fmt::Write;
     let mut hex = String::with_capacity(32);
-    for byte in imij::HashAlgorithm::Xxh3_128.digest(data).as_bytes() {
+    for byte in imij::Digest::xxh3_128(data).as_bytes() {
         write!(hex, "{byte:02x}").expect("writing to String");
     }
     hex

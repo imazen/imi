@@ -273,6 +273,9 @@ pub(crate) struct LossyConfig {
     pub checksum: bool,
     /// The checksum's digest algorithm.
     pub hash: crate::HashAlgorithm,
+    /// Optional external digest provider for DI-only algorithms (`SHA-256`, `SHA-384`, `SHA-512`).
+    #[cfg(feature = "encode")]
+    pub(crate) hash_provider: Option<crate::hash::SharedHashProvider>,
     /// Prefix every main unit record in `DATA` with its 0-based ordinal
     /// (head record 37, feature `unit_ordinals`, SPEC 2.7), so indexed
     /// region readers verify records locally without reading every record
@@ -375,6 +378,8 @@ impl Default for LossyConfig {
             decoder_memory_limit: None,
             checksum: false,
             hash: crate::HashAlgorithm::DEFAULT,
+            #[cfg(feature = "encode")]
+            hash_provider: None,
             unit_ordinals: false,
             exact_blocks: None,
             small_transforms: false,

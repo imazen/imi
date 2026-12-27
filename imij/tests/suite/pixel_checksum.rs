@@ -286,13 +286,14 @@ fn tables_validate_known_syntax_and_unknown_versions_remain_unverified() {
     for body in [
         vec![],
         vec![1],
-        vec![1, 0],
-        vec![1, 0, 4, 0, 1],
-        vec![1, 0, 8, 1, 1],
-        vec![1, 0, 8, 0, 0],
-        vec![1, 0, 8, 0, 1],
+        vec![1, 1],
+        vec![1, 1, 4, 0, 1],
+        vec![1, 1, 16, 1, 1],
+        vec![1, 1, 16, 0, 0],
+        vec![1, 1, 16, 0, 1],
         vec![
-            1, 0, 8, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            1, 1, 16, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0,
         ],
     ] {
         let bad = with_payload(&file, &body);
@@ -319,7 +320,7 @@ fn tables_validate_known_syntax_and_unknown_versions_remain_unverified() {
             "region {body:?}"
         );
     }
-    for body in [vec![2], vec![1, 127]] {
+    for body in [vec![2], vec![1, 0], vec![1, 127]] {
         let unknown = with_payload(&file, &body);
         assert_eq!(decode(&unknown).unwrap().1, pixels);
         let mut stream = StreamDecoder::new(&unknown).unwrap();

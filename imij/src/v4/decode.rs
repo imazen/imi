@@ -598,7 +598,9 @@ pub(crate) fn run_file_mode<C: Fn() -> bool + Sync>(
             )
         })?
     };
-    sum.verify_checked(0, &info, output, stride, || session.adapter_work(64 * 1024))?;
+    sum.verify_checked_with_provider(0, &info, output, stride, session.hash_provider(), || {
+        session.adapter_work(64 * 1024)
+    })?;
     drop(progress_memory);
     Ok(result)
 }
@@ -762,6 +764,7 @@ fn flush_bands<C: Fn() -> bool + Sync>(
 
         let cancel = session.v4_cancel();
         let budget = DecodeSession::<C>::v4_work_budget(policy);
+        let hash_provider = session.shared_hash_provider();
         let failure = std::sync::Mutex::new(None::<(usize, Error)>);
         crate::par::scoped_work(
             workers,
@@ -771,7 +774,8 @@ fn flush_bands<C: Fn() -> bool + Sync>(
                 // Scratch can be reused across jobs in this reservation. Drop it
                 // before returning the batch allowance to the parent session.
                 (
-                    DecodeSession::v4_worker(policy, || cancel.is_some_and(|c| c()), &budget),
+                    DecodeSession::v4_worker(policy, || cancel.is_some_and(|c| c()), &budget)
+                        .with_optional_hash_provider(hash_provider.clone()),
                     DecodeScratch::default(),
                 )
             },
@@ -886,6 +890,7 @@ fn flush_bands<C: Fn() -> bool + Sync>(
     }
 
     let cancel = session.v4_cancel();
+    let hash_provider = session.shared_hash_provider();
     let budget = DecodeSession::<C>::v4_work_budget(policy);
     let failure = std::sync::Mutex::new(None::<(usize, Error)>);
     crate::par::scoped_work(
@@ -894,7 +899,8 @@ fn flush_bands<C: Fn() -> bool + Sync>(
         bands,
         || {
             (
-                DecodeSession::v4_worker(policy, || cancel.is_some_and(|c| c()), &budget),
+                DecodeSession::v4_worker(policy, || cancel.is_some_and(|c| c()), &budget)
+                    .with_optional_hash_provider(hash_provider.clone()),
                 DecodeScratch::default(),
             )
         },
@@ -993,6 +999,7 @@ fn resolve_lossy_dependencies<C: Fn() -> bool + Sync>(
     let (policy, reserved) = session.v4_worker_policy(deps.len() as u128 * 256, dep_workers)?;
     let memory = session.v4_working(u128::from(reserved))?;
     let cancel = session.v4_cancel();
+    let hash_provider = session.shared_hash_provider();
     let budget = DecodeSession::<C>::v4_work_budget(policy);
     let failure = std::sync::Mutex::new(None::<(usize, Error)>);
     crate::par::scoped_work(
@@ -1001,7 +1008,8 @@ fn resolve_lossy_dependencies<C: Fn() -> bool + Sync>(
         deps,
         || {
             (
-                DecodeSession::v4_worker(policy, || cancel.is_some_and(|c| c()), &budget),
+                DecodeSession::v4_worker(policy, || cancel.is_some_and(|c| c()), &budget)
+                    .with_optional_hash_provider(hash_provider.clone()),
                 crate::v1::NumericScratch::default(),
             )
         },
@@ -1077,12 +1085,14 @@ fn flush_mode<C: Fn() -> bool + Sync>(
     let (policy, reserved) = session.v4_worker_policy(bytes, workers)?;
     let _memory = session.v4_working(u128::from(reserved))?;
     let cancel = session.v4_cancel();
+    let hash_provider = session.shared_hash_provider();
     let budget = DecodeSession::<C>::v4_work_budget(policy);
     let queue = std::sync::Mutex::new(pending.drain(..).enumerate());
     let output = std::sync::Mutex::new(output);
     let failure = std::sync::Mutex::new(None::<(usize, Error)>);
     let run = || {
-        let worker = DecodeSession::v4_worker(policy, || cancel.is_some_and(|c| c()), &budget);
+        let worker = DecodeSession::v4_worker(policy, || cancel.is_some_and(|c| c()), &budget)
+            .with_optional_hash_provider(hash_provider.clone());
         // Both the crop buffer and decode scratch belong to this batch.
         let mut pixels = Vec::new();
         let mut decode_scratch = DecodeScratch::default();

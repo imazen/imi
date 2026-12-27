@@ -212,18 +212,20 @@ pub(crate) fn parse_file<'a, C: Fn() -> bool + Sync>(
         session.v4_header_limit(),
     )?;
     crate::frames::admit_headers(&file, &session.v4_models())?;
-    if let Some(pieces) = file.checksum.and_then(|c| c.pieces) {
+    if let Some(pieces) = file.checksum.and_then(|c| c.pieces)
+        && crate::Hasher::try_start_optional(pieces.table.algo, session.hash_provider())?.is_some()
+    {
         session.adapter_work(pieces.table.covered_len as u128 + pieces.table.pieces() as u128)?;
         for i in 0..pieces.table.pieces() {
-            let mut hash = crate::Hasher::new(pieces.table.algo);
+            let mut hash = crate::Hasher::try_new(pieces.table.algo, session.hash_provider())?;
             let (a, b) = pieces.covered.bytes(pieces.table.piece(i));
             for bytes in [a, b] {
                 for chunk in bytes.chunks(64 * 1024) {
                     session.adapter_work(0)?;
-                    hash.update(chunk);
+                    hash.update(chunk)?;
                 }
             }
-            if !pieces.table.matches(i, &hash.finish()) {
+            if !pieces.table.matches(i, &hash.finish()?) {
                 return Err(crate::checksum::MISMATCH);
             }
         }
@@ -660,5 +662,9 @@ pub fn encode_numeric_checked(
     .map_err(|_| Error::TooLarge)?;
     crate::container::put_data(&mut file, &payload);
     crate::container::put_chunk(&mut file, b"uIDX", &index);
-    crate::checksum::finish_file(file, config.checksum().then_some(config.hash_algorithm()))
+    crate::checksum::finish_file_with_provider(
+        file,
+        config.checksum_algorithm(),
+        config.hash_provider(),
+    )
 }

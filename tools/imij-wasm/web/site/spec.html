@@ -743,6 +743,7 @@
 <a href="#imi-1-4-file-checksum-csum" data-terms="cSUM" class="level-3">1.4 File checksum (cSUM)</a>
 <a href="#imi-1-4-1-decoded-bitmap-checksum-psum" data-terms="pSUM" class="level-3">1.4.1 Decoded bitmap checksum (pSUM)</a>
 <a href="#imi-1-4-2-digest-algorithms" data-terms="" class="level-3">1.4.2 Digest algorithms</a>
+<a href="#imi-1-4-3-four-facet-canonical-image-identity" data-terms="" class="level-3">1.4.3 Four-facet canonical image identity</a>
 <a href="#v4-group-and-tile-checks" data-terms="" class="level-1">Group and tile checks</a>
 <a href="#v4-6-1-counted-scoped-checks" data-terms="scoped_checks" class="level-3">6.1 Counted scoped checks</a>
 <a href="#imi-conformance-artifacts" data-terms="" class="level-1">Conformance artifacts</a>
@@ -1086,7 +1087,7 @@
 </ol>
 <p>This is an outer format. It allocates no IMIJ feature bit or image <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> ID. Every current entry is an independent, byte-identical <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a>. Absolute offsets are u64; integers below are little-endian unless called unsigned <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">LEB128</a>. There is no leading header or per-blob framing. <a class="term" href="#term-index-page" title="One independently addressable part of an archive index. A page can be a branch or a leaf.">Index pages</a> may occur between blobs. Never concatenate or decode index bytes as part of an image.</p>
 <p>The archive is one logical byte stream. Its footer and page/<a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> offsets do not describe physical transport splitting; neither a part size nor a part count is stored in the archive. A separate transport manifest must map logical ranges to physical objects. Repartitioning identical archive bytes <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaves</a> the archive grammar, offsets and <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digests</a> unchanged. Part count and total logical length may be published after a forward writer commits its footer. Loose part files alone do not provide the mapping required by a random-access reader.</p>
-<p>Each append <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a> has an algorithm for its <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a>, <a class="term" href="#term-index-page" title="One independently addressable part of an archive index. A page can be a branch or a leaf.">index pages</a>, and footer. The footer names its IMIJ <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> algorithm ID (IMIJ SPEC 1.4.2). IDs 0 and 1 are XXH3-64 and XXH3-128 in upstream xxHash canonical big-endian wire order (<code>XXH64_canonicalFromHash</code> / <code>XXH128_canonicalFromHash</code>), with XXH3-128 as the writer default. The optional BLAKE3 and SHA-2 implementations enable IDs 2–6. A reader refuses algorithms its build does not support.</p>
+<p>Each append <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a> has an algorithm for its <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a>, <a class="term" href="#term-index-page" title="One independently addressable part of an archive index. A page can be a branch or a leaf.">index pages</a>, and footer. The footer names its IMIJ <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> algorithm ID (IMIJ SPEC 1.4.2). ID <code>1</code> (<code>XXH3-128</code>, canonical big-endian <code>XXH128_canonicalFromHash</code>, writer default) and ID <code>2</code> (<code>BLAKE3-256</code>) are built in as Pure safe-Rust. IDs <code>3</code> (<code>SHA-256</code>), <code>4</code> (<code>SHA-384</code>), and <code>5</code> (<code>SHA-512</code>) are supported via an application-supplied <code>HashProvider</code> (<code>Writer::with_hash_provider</code>, <code>Reader::open_with_provider</code>). ID <code>0</code> (pre-freeze <code>XXH3-64</code>) is retired. A reader refuses algorithms it has no implementation or provider for.</p>
 <p>Index <a class="term" href="#term-branch" title="An index page that routes a lookup to a child using each child’s largest key.">branches</a> and <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaves</a> store the algorithm's complete <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a>. A 32-byte fixed checksum slot stores the first <code>min(width, 32)</code> bytes in wire order. Unused bytes are zero and readers enforce that padding. A slot containing a prefix verifies those bytes of the declared algorithm's digest. This rule preserves existing files. Older readers reject <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segments</a> using the newly admitted algorithms wider than 32 bytes.</p>
 <p>A split can be packaged as a <a href="#set-governed-held-out-scopes">governed scope</a>. The outer archive indexes the scope as a <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a>. The scope has its own directory for images, scores, and other associated data.</p>
 <h3 id="set-metadata-for-any-blob">Metadata for any blob <a class="permalink" aria-label="Link to this section" href="#set-metadata-for-any-blob">#</a></h3>
@@ -1158,7 +1159,7 @@
 </table></div>
 <p>The archive runtime contract is the v2 footer (<code>IMIJSET\x02</code>, 136 bytes) with canonical big-endian XXH3 <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> bytes. Historical v1 archives (80-byte <code>IMIJSET\x01</code> footers) are retired and fail closed on open and recovery; use the standalone <code>imij-migrate</code> tooling to migrate them.</p>
 <p>A footer references only earlier bytes. Previous-generation end positions strictly decrease and generation numbers decrease by exactly one. A snapshot is valid independently of any later, incomplete append. A reader may find it by backward scanning with an explicit byte budget; bytes after its end are uncommitted. Recovery checks the root page, not every descendant. Checksums provide accidental-corruption detection, not authenticity.</p>
-<p>The writer flushes its supplied sink on successful <code>finish</code>. Flush passes bytes to that sink's next layer and provides no durability guarantee. For a durable file, the caller must sync the file after finishing. To publish a newly built or replaced archive atomically, stage it on the destination filesystem, finish and sync it, atomically rename it, then sync the containing directory where supported. Serialize in-place appenders and sync the resulting file before acknowledging a durable commit. The footer marks the recovery boundary and may be torn in a failed write.</p>
+<p>The writer flushes its supplied sink on successful <code>finish</code>. Flush passes bytes to that sink's next layer and provides no durability guarantee. For a durable file, the caller must sync the file after finishing. To publish a newly built or replaced archive atomically, stage it on the destination filesystem, finish and sync it, close the file descriptor before renaming (so NFSv4 executes close-to-open <code>COMMIT</code> before the final path becomes visible), atomically rename it, then sync the containing directory where supported. <code>imij-set pack</code> implements this sequence internally with 4 MiB buffering (kept CLI-internal for now; can be promoted to a library API if requested). Serialize in-place appenders and sync the resulting file before acknowledging a durable commit. The footer marks the recovery boundary and may be torn in a failed write.</p>
 <h3 id="set-index-pages">Index pages <a class="permalink" aria-label="Link to this section" href="#set-index-pages">#</a></h3>
 <figure class="wire-box b-file wire-layout" aria-label="Direct page">
 <figcaption class="wire-label">Direct page</figcaption>
@@ -1552,7 +1553,7 @@ packed_body    rest      one byte-pack record using method <span class="syn-numb
 <div class="wire-field b-feat"><span class="f-label">Ordinal-bound <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a></span><span class="f-size">32 B</span></div>
 </div>
 </figure><p>An image entry may carry the typed bytes attribute <code>imij.sequence-index</code>. It uses the same compact binary encoding as <code>BlobRef</code> (<code>17 + algo.width()</code> bytes): <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> algorithm ID (u8), index-entry key (u64), index-blob length (u64), and the complete index-blob digest (<code>algo.width()</code> bytes, no padding and no separate version tag). Unsupported algorithm IDs fail with <code>ErrorKind::Unsupported</code>. The index is an ordinary <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a>; it uses no special archive page, IMIJ <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> or feature bit. Entries without it keep their existing bytes. Replacing the index key with different length/digest makes the old reference fail. Compaction copies both entries and the reference unchanged.</p>
-<p>The 96-byte header contains <code>IMIJSEQ\x05</code>, image-file length (u64), index <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> algorithm ID (u8), image digest algorithm ID (u8), reference digest suffix capacity (u8: <code>0</code>, <code>32</code>, or <code>96</code>), five zero bytes, image digest in a 32-byte slot, positive image count (u64), and a 32-byte digest slot for the preceding 64 bytes. Check the image length and digest slot against the expected length and complete digest of the bound image entry.</p>
+<p>The 96-byte header contains <code>IMIJSEQ\x05</code>, image-file length (u64), index <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> algorithm ID (u8), image digest algorithm ID (u8), reference digest suffix capacity (u8: <code>0</code>, <code>16</code>, or <code>32</code>), five zero bytes, image digest in a 32-byte slot, positive image count (u64), and a 32-byte digest slot for the preceding 64 bytes. Check the image length and digest slot against the expected length and complete digest of the bound image entry.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -1564,18 +1565,18 @@ packed_body    rest      one byte-pack record using method <span class="syn-numb
 <tbody>
 <tr>
 <td style="text-align:right">0</td>
-<td>Up to 32 bytes (XXH3-64/128, SHA-256, BLAKE3-256)</td>
+<td>Up to 32 bytes (XXH3-128, BLAKE3-256, SHA-256)</td>
 <td style="text-align:right">96</td>
+</tr>
+<tr>
+<td style="text-align:right">16</td>
+<td>Up to 48 bytes (SHA-384)</td>
+<td style="text-align:right">112</td>
 </tr>
 <tr>
 <td style="text-align:right">32</td>
-<td>Up to 64 bytes (SHA-512, BLAKE3-512)</td>
+<td>Up to 64 bytes (SHA-512)</td>
 <td style="text-align:right">128</td>
-</tr>
-<tr>
-<td style="text-align:right">96</td>
-<td>Up to 128 bytes (BLAKE3-1024)</td>
-<td style="text-align:right">192</td>
 </tr>
 </tbody>
 </table></div>
@@ -1590,7 +1591,7 @@ packed_body    rest      one byte-pack record using method <span class="syn-numb
 <li>When <code>suffix_len &gt; 0</code>, the bytes of field 4's <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> beyond its first 32 bytes, followed by zero padding up to the header's suffix capacity. The entire suffix is zero when the reference digest is absent or fits in field 4.</li>
 <li>The index algorithm's <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a>, in a 32-byte slot, of the ordinal as eight little-endian bytes followed by all preceding <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> bytes.</li>
 </ol>
-<p>Writers emit <code>IMIJSEQ\x05</code> with the smallest suffix capacity (<code>0</code>, <code>32</code>, or <code>96</code>) that covers every reference <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> in the sequence. The primary <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> (ordinal 0) starts at offset <code>0</code>, covers the entire outer image file, has prefix length <code>0</code>, and is independent (<code>reference = u64::MAX</code>). Empty (<code>F_EMPTY</code>) updates also have prefix length <code>0</code>, offset <code>u64::MAX</code>, length <code>0</code>, and require an earlier reference. Every nonempty nested record has a positive prefix length, and its nested offset is computed with checked addition within the outer file. Reference hashes require a reference; every reference ordinal is strictly smaller than the item's ordinal. These conditions reject cycles but do not bound traversal length; applications set their own cache and work budgets. Hashes detect accidental corruption, not authenticity.</p>
+<p>Writers emit <code>IMIJSEQ\x05</code> with the smallest suffix capacity (<code>0</code>, <code>16</code>, or <code>32</code>) that covers every reference <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> in the sequence. The primary <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> (ordinal 0) starts at offset <code>0</code>, covers the entire outer image file, has prefix length <code>0</code>, and is independent (<code>reference = u64::MAX</code>). Empty (<code>F_EMPTY</code>) updates also have prefix length <code>0</code>, offset <code>u64::MAX</code>, length <code>0</code>, and require an earlier reference. Every nonempty nested record has a positive prefix length, and its nested offset is computed with checked addition within the outer file. Reference hashes require a reference; every reference ordinal is strictly smaller than the item's ordinal. These conditions reject cycles but do not bound traversal length; applications set their own cache and work budgets. Hashes detect accidental corruption, not authenticity.</p>
 <p>Opening reads the header, and a positional lookup reads one <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a>. Archive lookup additionally checks its ordinary <a class="term" href="#term-index-page" title="One independently addressable part of an archive index. A page can be a branch or a leaf.">index pages</a>. Partial reads do not verify the full <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a>; <code>Reader::copy_to</code> does. Cached coordinates do not replace outer IMIJ admission, item metadata, reference/canvas checks or the native renderer. The ordinary frame decoder takes a complete file. The <code>imij-set</code> selective decoder uses the index to fetch only the primary records and nested files on one dependency chain, checking each selected <code><a class="term" href="#imi-1-3-frames-and-pages-anim-fram" title="1.3 Frames and pages (aNIM, fRAM)">fRAM</a></code> control, nested checksum and reference-raster hash. Its caller must bind the source to an immutable object identity. It operates on frozen v1 sequences (<code>aNIM</code> version <code>1</code>, <code>flags &amp; 1</code> for animation), requires a nested span for selective decoding of any later item (so while <code>F_EMPTY</code> updates remain valid in the v1 sequence grammar and index, selective decoding refuses <code>F_EMPTY</code> targets and unverified later items when outer <code><a class="term" href="#imi-1-4-file-checksum-csum" title="1.4 File checksum (cSUM)">cSUM</a></code>/<code><a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a></code> is present without <code>decode_indexed_item_verified</code>). This is selective span fetching, not a general incremental compressed-input parser.</p>
 <p><code>decode_indexed_item_verified</code> also accepts declared outer checksums. The primary, selected <a class="term" href="#imi-1-3-frames-and-pages-anim-fram" title="1.3 Frames and pages (aNIM, fRAM)">fRAM</a> controls, nested bytes and <a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a> <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> reads use the same pinned region reader. It checks covering <a class="term" href="#imi-1-4-file-checksum-csum" title="1.4 File checksum (cSUM)">cSUM</a> pieces and compares the complete reconstructed raster to its pSUM when supported, including every decoded reference. It fails when the caller disables checksum verification or a declared cSUM cannot be verified. These checks cover the selected spans and rasters. Full archive <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> digest verification remains a separate operation. The selected nested file immediately follows its own <code>fRAM</code> controls. Their prefix is capped at 64 KiB by the selective reader. The explicit <code>fRAM</code> offset skips ancillary <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunks</a> between items in a single <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> read without fetching preceding records. The prefix length ends before the nested file. The reader can inspect its pre-DATA metadata separately, without fetching its whole head.</p>
 <h3 id="set-optional-flat-pyramid-catalog-imijpat-x01">Optional flat pyramid catalog (<code>IMIJPAT\x01</code>) <a class="permalink" aria-label="Link to this section" href="#set-optional-flat-pyramid-catalog-imijpat-x01">#</a></h3>
@@ -1624,7 +1625,7 @@ per level:
 </div>
 </figure><p><code>upgrade_container</code> rewrites committed generations oldest first using the current page/footer encodings. It retains the generation chain and each <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a>'s algorithm, so <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> identities and typed sequence-index references are stable. All referenced blobs are read and verified, including older replacements. Unreferenced gaps and torn tails are not copied; a torn source must first be opened explicitly with <code>Reader::recover</code>.</p>
 <p>This operation treats <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a> as opaque. Their IMI, nested archive and sequence index versions do not change. A container rewrite is not an image-format or sequence-index migration and does not make a previously unsupported blob readable. It also cannot update application-owned external offsets; callers must rebuild those from the new archive. The returned snapshot refers to the new output only. Source/sink aliasing is forbidden. A write or verification error <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaves</a> incomplete output; do not publish it even if an earlier rewritten generation can be opened. No filesystem rename or durability policy is implied.</p>
-<p>Validation includes mixed XXH3-64/128 append chains, snapshot and metadata preservation, sequence-index bindings, <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> and sink failures, and a 64 MiB virtual <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> with 64 KiB input/output request caps. The virtual-blob test checks streaming I/O and exact bytes; it does not measure process RSS.</p>
+<p>Validation includes mixed XXH3-128/BLAKE3-256 append chains, snapshot and metadata preservation, sequence-index bindings, <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> and sink failures, and a 64 MiB virtual <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> with 64 KiB input/output request caps. The virtual-blob test checks streaming I/O and exact bytes; it does not measure process RSS.</p>
 <p>Compaction differs: it keeps only the latest entry for each key in one <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a>. It preflights index metadata, preserving a common source <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> algorithm or selecting the algorithm required by retained sequence bindings. With no such bindings, mixed sources use the default algorithm. Conflicting requirements cannot fit one segment without rewriting opaque index <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a> and are refused before output. <code>upgrade_container</code> preserves separate algorithms instead.</p>
 <h3 id="set-iqa-browser-catalog-profile">IQA browser catalog profile <a class="permalink" aria-label="Link to this section" href="#set-iqa-browser-catalog-profile">#</a></h3>
 <figure class="wire-box b-file wire-layout" aria-label="Browser catalog">
@@ -7545,7 +7546,7 @@ reserved     <span class="syn-type">varint</span>    <span class="syn-number">0<
 count        <span class="syn-type">varint</span>    images, frames or pages; <span class="syn-number">1</span> ..<span class="syn-op">=</span> <span class="syn-number">1</span>,<span class="syn-number">000</span>,<span class="syn-number">000</span>
 digests      count x width <span class="syn-type">bytes</span>; ordinal order and algorithm byte order (<span class="syn-number">1.4</span>.<span class="syn-number">2</span>)
 </code></pre>
-<p>For version 1 and a known algorithm, count must equal the announced <code><a class="term" href="#imi-1-3-frames-and-pages-anim-fram" title="1.3 Frames and pages (aNIM, fRAM)">aNIM</a></code> count (or 1 without <code>aNIM</code>) and the actual <code>fRAM</code> count plus 1. Payload length must be exactly the table header length plus <code>width * count</code>. Readers check bounds and length before allocating; primary-only readers may consume the table while retaining only <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> 0. Unknown versions or algorithms are skipped and never reported as verified; placement, uniqueness and the 128,000,014-byte payload cap (the widest algorithm) still apply. Known malformed syntax and mismatching digests are <code>Corrupt</code>.</p>
+<p>For version 1 and a known algorithm, count must equal the announced <code><a class="term" href="#imi-1-3-frames-and-pages-anim-fram" title="1.3 Frames and pages (aNIM, fRAM)">aNIM</a></code> count (or 1 without <code>aNIM</code>) and the actual <code>fRAM</code> count plus 1. Payload length must be exactly the table header length plus <code>width * count</code>. Readers check bounds and length before allocating; primary-only readers may consume the table while retaining only <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> 0. Unknown versions or algorithms (or DI-only algorithms without a supplied <code>HashProvider</code>) are skipped and never reported as verified; placement, uniqueness and the 64,000,014-byte payload cap (the widest registered algorithm, 64 bytes) still apply. Known malformed syntax and mismatching digests are <code>Corrupt</code>.</p>
 <p>Each <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> hashes this fixed 34-byte descriptor followed by the raster:</p>
 <pre><code>domain       <span class="syn-number">16</span> <span class="syn-type">bytes</span>  ASCII <span class="syn-string">&quot;IMI/v1/pSUM&quot;</span> followed by five zero <span class="syn-type">bytes</span>
                        (<span class="syn-number">49</span> 4D <span class="syn-number">49</span> 2F <span class="syn-number">76</span> <span class="syn-number">31</span> 2F <span class="syn-number">70</span> <span class="syn-number">53</span> <span class="syn-number">55</span> 4D <span class="syn-number">00</span> <span class="syn-number">00</span> <span class="syn-number">00</span> <span class="syn-number">00</span> <span class="syn-number">00</span>)
@@ -7562,54 +7563,77 @@ raster       <span class="syn-type">bytes</span>     rows top-to-bottom; pixels 
 <p><code>add_pixel_checksum</code> is an explicit encoder finalizer, off by default: existing encoder output bytes are unchanged. It reconstructs still images row by row and animations/pages in a reusable fallibly allocated buffer. Standalone inter-frame updates without reference context, existing <code>pSUM</code> and indexed plane-set remux are refused. Known <code><a class="term" href="#imi-1-4-file-checksum-csum" title="1.4 File checksum (cSUM)">cSUM</a></code> is verified, then recomputed after insertion and locator settling; unknown encoded checksum algorithms are refused. Seal a <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> primary before constructing its indexes, and seal preview/gain-map files before embedding. Metadata-only compression retains the exact table because bitmap layout and pixels remain unchanged. Parsed <code>Metadata</code> never exports <code>pSUM</code> as an opaque <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunk</a>; encoders reserve the tag against stale caller injection. Pixel-changing editors must recompute or explicitly drop the unsafe-to-copy checksum.</p>
 <p>This is accidental-error and decoder-parity detection, not authentication. An encoder using the shared reference decoder catches independent decoder agreement failures; it cannot detect a common-mode error in that shared pipeline. Algorithm reference: <a href="https://github.com/Cyan4973/xxHash">xxHash</a>.</p>
 <h4 id="imi-1-4-2-digest-algorithms">1.4.2 Digest algorithms <a class="permalink" aria-label="Link to this section" href="#imi-1-4-2-digest-algorithms">#</a></h4>
-<p>Every table that stores <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digests</a> names its algorithm with one byte. In <code>.imi</code> image <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunks</a> (<code><a class="term" href="#imi-1-4-file-checksum-csum" title="1.4 File checksum (cSUM)">cSUM</a></code>, <code><a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a></code>), a reader verifies algorithms it knows and skips (never reports as verified) an unknown algorithm. (In <code>.imijset</code> archives, a footer reader requires a supported algorithm; fixed 32-byte slots store the leading <code>min(width, 32)</code> bytes with checked zero padding on shorter digests, variable-width columns store full digests, and <code><a class="term" href="#set-optional-sequence-seek-blob" title="Optional sequence seek blob">IMIJSEQ</a>\x05</code> stores suffixes beyond 32 bytes; see <a href="#set-imij-set-version-2-experimental-not-frozen">imij-set/FORMAT.md</a>.) Image digest tables carry 8 to 128 result bytes. XXH3 values use the upstream xxHash canonical big-endian representation (<code>XXH64_canonicalFromHash</code> / <code>XXH128_canonicalFromHash</code>: <code>high64</code> big-endian in bytes <code>0..8</code>, <code>low64</code> big-endian in bytes <code>8..16</code>). Cryptographic hashes are stored in algorithm output order.</p>
+<p>Every table that stores <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digests</a> names its algorithm with one byte. In <code>.imi</code> image <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunks</a> (<code><a class="term" href="#imi-1-4-file-checksum-csum" title="1.4 File checksum (cSUM)">cSUM</a></code>, <code><a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a></code>), a reader verifies algorithms it has an implementation for (built-in or supplied via <code>HashProvider</code>) and skips (never reports as verified) an unknown or unprovided algorithm. (In <code>.imijset</code> archives, a footer reader requires a supported algorithm or matching <code>HashProvider</code>; fixed 32-byte v2 <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slots</a> store the leading <code>min(width, 32)</code> bytes with checked zero padding on shorter digests, variable-width columns store full digests, and <code><a class="term" href="#set-optional-sequence-seek-blob" title="Optional sequence seek blob">IMIJSEQ</a>\x05</code> stores suffixes beyond 32 bytes; see <a href="#set-imij-set-version-2-experimental-not-frozen">imij-set/FORMAT.md</a>.) Registered image digest tables carry 16 to 64 result bytes (<code>MAX_RESULT_WIDTH = 64</code>, covering CNSA 2.0 and Category-5 post-quantum 512-bit hashes). XXH3-128 uses the upstream xxHash canonical big-endian representation (<code>XXH128_canonicalFromHash</code>: <code>high64</code> big-endian in bytes <code>0..8</code>, <code>low64</code> big-endian in bytes <code>8..16</code>). Cryptographic hashes are stored in algorithm output order.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th>id</th>
+<th style="text-align:right">id</th>
 <th>algorithm</th>
-<th>width</th>
+<th style="text-align:right">width</th>
+<th>implementation</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>0</td>
-<td>XXH3-64, seed 0, default secret</td>
-<td>8</td>
+<td style="text-align:right">0</td>
+<td><em>(retired — pre-freeze XXH3-64)</em></td>
+<td style="text-align:right">—</td>
+<td>skipped as unknown</td>
 </tr>
 <tr>
-<td>1</td>
-<td>XXH3-128, seed 0, default secret (the default since 2026-10-25)</td>
-<td>16</td>
+<td style="text-align:right">1</td>
+<td>XXH3-128, seed 0, default secret (default)</td>
+<td style="text-align:right">16</td>
+<td>Built-in pure safe-Rust (<code>zenhash</code>)</td>
 </tr>
 <tr>
-<td>2</td>
-<td>Unkeyed BLAKE3, first 32 bytes</td>
-<td>32</td>
+<td style="text-align:right">2</td>
+<td>Unkeyed BLAKE3-256</td>
+<td style="text-align:right">32</td>
+<td>Built-in pure safe-Rust (<code>archmage</code>/<code>magetypes</code>)</td>
 </tr>
 <tr>
-<td>3</td>
-<td>SHA-256</td>
-<td>32</td>
+<td style="text-align:right">3</td>
+<td>SHA-256 (FIPS 180-4)</td>
+<td style="text-align:right">32</td>
+<td>External <code>HashProvider</code> (DI)</td>
 </tr>
 <tr>
-<td>4</td>
-<td>SHA-512</td>
-<td>64</td>
+<td style="text-align:right">4</td>
+<td>SHA-384 (FIPS 180-4 / CNSA 2.0 minimum)</td>
+<td style="text-align:right">48</td>
+<td>External <code>HashProvider</code> (DI)</td>
 </tr>
 <tr>
-<td>5</td>
-<td>Unkeyed BLAKE3 XOF, first 64 bytes</td>
-<td>64</td>
+<td style="text-align:right">5</td>
+<td>SHA-512 (FIPS 180-4 / CNSA 2.0 preferred)</td>
+<td style="text-align:right">64</td>
+<td>External <code>HashProvider</code> (DI)</td>
 </tr>
 <tr>
-<td>6</td>
-<td>Unkeyed BLAKE3 XOF, first 128 bytes</td>
-<td>128</td>
+<td style="text-align:right">6..=15</td>
+<td><em>(reserved for future unkeyed hashes)</em></td>
+<td style="text-align:right">—</td>
+<td>skipped as unknown</td>
+</tr>
+<tr>
+<td style="text-align:right">16+</td>
+<td>Extension / keyed / signature suites (scoped checks only)</td>
+<td style="text-align:right">var</td>
+<td>External <code>HashProvider</code> (DI)</td>
 </tr>
 </tbody>
 </table></div>
-<p>Optional BLAKE3 and SHA-2 support is selected by build features. <a href="#v4-6-1-counted-scoped-checks">Counted scoped checks</a> share these exact algorithm IDs (<code>0..=6</code>) directly. A field that defines a truncated copy compares the declared prefix of the correct algorithm result over the same preimage. In particular, BLAKE3-256 is the first 32 bytes of either longer unkeyed BLAKE3 result. A 32-byte prefix of SHA-512 is distinct from SHA-256.</p>
+<p>Built-in <code>XXH3-128</code> and <code>BLAKE3-256</code> are Pure safe-Rust (<code>#![no_std]</code>) scoped to <strong>public content integrity</strong> (not secret-bearing MACs or formal constant-time keyed cryptography). Supply an external FIPS/CNSA or hardware-accelerated <code>HashProvider</code> for <code>SHA-256</code>, <code>SHA-384</code>, <code>SHA-512</code>, built-in overrides, or extension suites (<code>16+</code>).</p>
+<p><a href="#v4-6-1-counted-scoped-checks">Counted scoped checks</a> share these exact algorithm IDs (<code>1..=5</code>) directly. A field that defines a truncated copy compares the declared prefix of the correct algorithm result over the same preimage. A 32-byte prefix of SHA-384 or SHA-512 is distinct from SHA-256.</p>
+<h4 id="imi-1-4-3-four-facet-canonical-image-identity">1.4.3 Four-facet canonical image identity <a class="permalink" aria-label="Link to this section" href="#imi-1-4-3-four-facet-canonical-image-identity">#</a></h4>
+<p>Applications and datasets often need to distinguish lossless recompression, color/calibration edits, metadata edits, and pixel changes independently. IMI defines four orthogonal content <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digests</a> under any registered algorithm (via <code>imij::facets</code>):</p>
+<ol>
+<li><strong>Raw bytes</strong> — <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> of the exact encoded <code>.imij</code> byte stream (changes on any re-encode, compression level, tiling, <code><a class="term" href="#v4-metadata-limits-and-compression" title="Metadata limits and compression">mCMP</a></code> change, <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunk</a> reorder, or edit).</li>
+<li><strong>Sample bits</strong> (<code><a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a></code> domain) — canonical little-endian reconstructed sample bits and geometry (<code>&quot;IMI/v1/pSUM\0\0\0\0\0&quot;</code> for packed, <code>&quot;IMI/v1/pSUM/pl\0\0&quot;</code> for native planar). Invariant across lossless recompression, color/calibration edits, and descriptive metadata edits.</li>
+<li><strong>Sample interpretation</strong> (<code>&quot;IMI/v1/interp\0\0\0&quot;</code>) — covers everything that governs how stored samples render or map to physical values: visual color management (<code><a class="term" href="#term-cicp" title="Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range.">CICP</a></code>, <code>ParametricCicp</code>, <code>alpha_mode</code>, normalized effective <code>sig_bits</code>, normalized <code>orientation</code>, uncompressed <code><a class="term" href="#imi-1-1-chunks" title="1.1 Chunks">iCCP</a></code>, HDR <code>cLLI</code>/<code>dWHI</code>/ <code>mDCv</code>, <code><a class="term" href="#imi-1-2-gain-map-gmap" title="1.2 Gain map (gMAP)">gMAP</a></code>) <strong>and</strong> scientific/tabular numeric interpretation <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunks</a> (<code><a class="term" href="#imi-axes-axes-and-coordinate-transforms" title="aXES: axes and coordinate transforms">aXES</a></code>, <code><a class="term" href="#imi-calb-calibration-units-and-missing-data" title="cALB: calibration, units and missing data">cALB</a></code>, <code><a class="term" href="#imi-catg-categories" title="cATG: categories">cATG</a></code>, <code><a class="term" href="#imi-cord-coordinates" title="cORD: coordinates">cORD</a></code>, canonically sorted within each tag). Invariant across lossless recompression, <code><a class="term" href="#v4-metadata-limits-and-compression" title="Metadata limits and compression">mCMP</a></code> compression, chunk reordering, and descriptive metadata edits.</li>
+<li><strong>Descriptive &amp; structured metadata</strong> (<code>&quot;IMI/v1/meta\0\0\0\0\0&quot;</code>) — uncompressed <code><a class="term" href="#imi-1-1-chunks" title="1.1 Chunks">eXIf</a></code>, <code>xMPp</code>, <code><a class="term" href="#imi-smdt-structured-metadata" title="sMDT: structured metadata">sMDT</a></code>, and custom non-interpretation ancillary <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunks</a> in canonical sorted <code>(tag, payload)</code> order. Invariant across lossless recompression, <code><a class="term" href="#v4-metadata-limits-and-compression" title="Metadata limits and compression">mCMP</a></code> compression, chunk reordering, pixel edits, and sample-interpretation edits.</li>
+</ol>
 </article><article data-source="docs/spec/scopes.md"><h2 id="v4-group-and-tile-checks">Group and tile checks <a class="permalink" aria-label="Link to this section" href="#v4-group-and-tile-checks">#</a></h2>
 <p><a href="#guide-reading-imi-images-and-archives">Format guide</a></p>
 <h4 id="v4-6-1-counted-scoped-checks">6.1 Counted scoped checks <a class="permalink" aria-label="Link to this section" href="#v4-6-1-counted-scoped-checks">#</a></h4>
@@ -7642,8 +7666,8 @@ raster       <span class="syn-type">bytes</span>     rows top-to-bottom; pixels 
     </marker>
   </defs>
   <rect class="bg" width="960" height="360" rx="12"/>
-  <text x="24" y="34" class="title">Integrity Scopes &amp; Domain-Separated <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">Digests</a> (HashAlgorithm IDs 0..6)</text>
-  <text x="24" y="53" class="sub">Unified hash registry: 0=XXH3-64 · 1=XXH3-128 (default) · 2=BLAKE3-256 · 3=SHA-256 · 4=SHA-512 · 5=BLAKE3-512 · 6=BLAKE3-1024</text>
+  <text x="24" y="34" class="title">Integrity Scopes &amp; Domain-Separated <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">Digests</a> (HashAlgorithm IDs 1..5, 16+ DI)</text>
+  <text x="24" y="53" class="sub">Unified registry: 1=XXH3-128 (default) · 2=BLAKE3-256 · 3=SHA-256 (DI) · 4=SHA-384 (DI) · 5=SHA-512 (DI) · 16+=custom DI</text>
 
   <!-- Outer container checks -->
   <rect class="panel" x="20" y="68" width="920" height="104" rx="10"/>
@@ -7698,69 +7722,58 @@ raster       <span class="syn-type">bytes</span>     rows top-to-bottom; pixels 
     check_count <span class="syn-type">uvarint</span>  positive
     <span class="syn-keyword">repeat</span> check_count:
         suite_id        <span class="syn-type">uvarint</span>  unified HashAlgorithm id (<span class="syn-number">1.4</span>.<span class="syn-number">2</span>):
-                                 <span class="syn-number">0</span> XXH3-<span class="syn-number">64</span>, <span class="syn-number">1</span> XXH3-<span class="syn-number">128</span>, <span class="syn-number">2</span> BLAKE3-<span class="syn-number">256</span>,
-                                 <span class="syn-number">3</span> SHA-<span class="syn-number">256</span>, <span class="syn-number">4</span> SHA-<span class="syn-number">512</span>, <span class="syn-number">5</span> BLAKE3-64B, <span class="syn-number">6</span> BLAKE3-128B
-        result_bytes    <span class="syn-type">uvarint</span>  positive (exact algorithm width <span class="syn-keyword">for</span> <span class="syn-number">0</span>..<span class="syn-op">=</span><span class="syn-number">6</span>)
+                                 <span class="syn-number">1</span> XXH3-<span class="syn-number">128</span>, <span class="syn-number">2</span> BLAKE3-<span class="syn-number">256</span>,
+                                 <span class="syn-number">3</span> SHA-<span class="syn-number">256</span>, <span class="syn-number">4</span> SHA-<span class="syn-number">384</span>, <span class="syn-number">5</span> SHA-<span class="syn-number">512</span>
+                                 (<span class="syn-number">0</span> retired; <span class="syn-number">6</span>..<span class="syn-op">=</span><span class="syn-number">15</span> reserved; <span class="syn-number">16</span>+ extensions)
+        result_bytes    <span class="syn-type">uvarint</span>  positive (exact algorithm width <span class="syn-keyword">for</span> <span class="syn-number">1</span>..<span class="syn-op">=</span><span class="syn-number">5</span>)
         parameter_bytes <span class="syn-type">uvarint</span>  MUST be <span class="syn-number">0</span> <span class="syn-keyword">for</span> suite_id <span class="syn-number">0</span>..<span class="syn-op">=</span><span class="syn-number">15</span>; opaque allowed only <span class="syn-keyword">for</span> <span class="syn-op">&gt;=</span> <span class="syn-number">16</span>
         parameters      exactly parameter_bytes <span class="syn-type">bytes</span>
 </code></pre>
-<p>Other scope bits (<code>bits 4+</code>) are Unsupported. Descriptors strictly increase by <code>(suite_id, parameters)</code> using lexicographic byte order; duplicates are Corrupt. For <code>suite_id</code> in <code>7..=15</code>, <code>parameter_bytes</code> MUST also be <code>0</code> (<code>Corrupt</code> if nonzero); only <code>suite_id &gt;= 16</code> admits opaque nonempty parameters. Every suite requires <code>result_bytes &gt; 0</code>, and readers retain unknown suites' <code>result_bytes</code> when skipping their trailing <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digests</a>. Each descriptor is declared once per image. Each protected object stores only its results in declaration order, with no repeated IDs, counts or lengths. Aggregate counts, parameter bytes and result widths are admitted before <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> retention or pixel allocation. The production default envelope limits are 1,024 descriptors, 128 KiB parameter bytes and 128 KiB result bytes across all scopes; callers may use tighter envelope limits. IDs do not size allocations.</p>
+<p>Other scope bits (<code>bits 4+</code>) are Unsupported. Descriptors strictly increase by <code>(suite_id, parameters)</code> using lexicographic byte order; duplicates are Corrupt. For <code>suite_id</code> in <code>0</code> or <code>6..=15</code>, <code>parameter_bytes</code> MUST also be <code>0</code> (<code>Corrupt</code> if nonzero); only <code>suite_id &gt;= 16</code> admits opaque nonempty parameters. Every suite requires <code>result_bytes &gt; 0</code>, and readers retain unknown suites' <code>result_bytes</code> when skipping their trailing <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digests</a>. Each descriptor is declared once per image. Each protected object stores only its results in declaration order, with no repeated IDs, counts or lengths. Aggregate counts, parameter bytes and result widths are admitted before <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> retention or pixel allocation. The production default envelope limits are 1,024 descriptors, 128 KiB parameter bytes and 128 KiB result bytes across all scopes; callers may use tighter envelope limits. IDs do not size allocations.</p>
 <p><code>suite_id</code> shares the single <a href="#imi-1-4-2-digest-algorithms">digest algorithm registry</a>:</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th>Suite (<code>HashAlgorithm</code>)</th>
+<th style="text-align:right">Suite (<code>HashAlgorithm</code>)</th>
 <th>Meaning</th>
-<th>Result bytes</th>
+<th style="text-align:right">Result bytes</th>
 <th>Parameters</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>0</td>
-<td>XXH3-64, unseeded/default secret, canonical big-endian (<code>XXH64_canonicalFromHash</code>)</td>
-<td>8</td>
-<td>empty</td>
-</tr>
-<tr>
-<td>1</td>
+<td style="text-align:right">1</td>
 <td>XXH3-128, unseeded/default secret, canonical big-endian (<code>XXH128_canonicalFromHash</code>)</td>
-<td>16</td>
+<td style="text-align:right">16</td>
 <td>empty</td>
 </tr>
 <tr>
-<td>2</td>
+<td style="text-align:right">2</td>
 <td>Unkeyed BLAKE3-256, in output order</td>
-<td>32</td>
+<td style="text-align:right">32</td>
 <td>empty</td>
 </tr>
 <tr>
-<td>3</td>
-<td>SHA-256, in output order</td>
-<td>32</td>
+<td style="text-align:right">3</td>
+<td>SHA-256, in output order (via <code>HashProvider</code>)</td>
+<td style="text-align:right">32</td>
 <td>empty</td>
 </tr>
 <tr>
-<td>4</td>
-<td>SHA-512, in output order</td>
-<td>64</td>
+<td style="text-align:right">4</td>
+<td>SHA-384, in output order (via <code>HashProvider</code>)</td>
+<td style="text-align:right">48</td>
 <td>empty</td>
 </tr>
 <tr>
-<td>5</td>
-<td>Unkeyed BLAKE3 XOF, first 64 bytes</td>
-<td>64</td>
-<td>empty</td>
-</tr>
-<tr>
-<td>6</td>
-<td>Unkeyed BLAKE3 XOF, first 128 bytes</td>
-<td>128</td>
+<td style="text-align:right">5</td>
+<td>SHA-512, in output order (via <code>HashProvider</code>)</td>
+<td style="text-align:right">64</td>
 <td>empty</td>
 </tr>
 </tbody>
 </table></div>
-<p>Verify supported suites and check framing and bounds for every suite. Unknown suites (<code>&gt;= 7</code>) never report verification. A complete integrity validator must verify every declared result and reject a suite it cannot verify. Ordinary decoders may decode with opaque unverified checks. A writer needs an implementation to generate a result.</p>
+<p>Verify supported suites (built-in <code>1</code>, <code>2</code>, or any suite accepted by the session's <code>HashProvider</code>) and check framing and bounds for every suite. Unknown or unprovided suites (<code>0</code>, <code>6..=15</code>, unprovided <code>3..=5</code>, or unprovided <code>&gt;= 16</code>) never report verification. A complete integrity validator must verify every declared result and reject a suite it cannot verify. Ordinary decoders may decode with opaque unverified checks unless the caller requires that suite. A writer needs an implementation (built-in or <code>HashProvider</code>) to generate a result.</p>
 <p><strong>Setup context.</strong> Encoded-object and encoded-tile checks bind every <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> to the canonical immutable image/coding setup prefix (excluding mutable front reservations, directory placement/offsets, locators, padding, and container metadata like orientation or ICC):</p>
 <p>Build <code>fields</code> as canonical <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">uvarints</a> in this exact order (ending with the length varint of <code>immutable_setup</code>; <code>immutable_setup</code> itself is appended once after <code>fields</code>, NOT duplicated):</p>
 <ol>
@@ -7779,7 +7792,7 @@ raster       <span class="syn-type">bytes</span>     rows top-to-bottom; pixels 
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th>Suite IDs</th>
+<th>Suite ID</th>
 <th>Setup domain (NUL-terminated)</th>
 <th>Setup context hash &amp; width</th>
 <th>Final <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> algorithm</th>
@@ -7787,22 +7800,40 @@ raster       <span class="syn-type">bytes</span>     rows top-to-bottom; pixels 
 </thead>
 <tbody>
 <tr>
-<td><code>0</code> (XXH3-64), <code>1</code> (XXH3-128)</td>
+<td><code>1</code> (XXH3-128)</td>
 <td><code>&quot;IMI/v1/setup\0&quot;</code></td>
 <td>XXH3-128 (16 B canonical BE)</td>
-<td>XXH3-64 (8 B) or XXH3-128 (16 B)</td>
+<td>XXH3-128 (16 B)</td>
 </tr>
 <tr>
-<td><code>2</code> (BLAKE3-256), <code>5</code> (BLAKE3-64B), <code>6</code> (BLAKE3-128B)</td>
+<td><code>2</code> (BLAKE3-256)</td>
 <td><code>&quot;IMI/v1/setup-blake3\0&quot;</code></td>
 <td>BLAKE3-256 (<strong>32 B</strong>)</td>
-<td>BLAKE3 XOF (32, 64, or 128 B)</td>
+<td>BLAKE3-256 (32 B)</td>
 </tr>
 <tr>
-<td><code>3</code> (SHA-256), <code>4</code> (SHA-512)</td>
+<td><code>3</code> (SHA-256)</td>
 <td><code>&quot;IMI/v1/setup-sha2\0&quot;</code></td>
-<td><strong>SHA-256 (32 B)</strong> for BOTH 3 &amp; 4</td>
-<td>SHA-256 (32 B) or <strong>SHA-512 (64 B)</strong></td>
+<td><strong>SHA-256 (32 B)</strong></td>
+<td>SHA-256 (32 B)</td>
+</tr>
+<tr>
+<td><code>4</code> (SHA-384)</td>
+<td><code>&quot;IMI/v1/setup-sha2\0&quot;</code></td>
+<td><strong>SHA-384 (48 B)</strong> (self-hashed)</td>
+<td>SHA-384 (48 B)</td>
+</tr>
+<tr>
+<td><code>5</code> (SHA-512)</td>
+<td><code>&quot;IMI/v1/setup-sha2\0&quot;</code></td>
+<td><strong>SHA-512 (64 B)</strong> (self-hashed)</td>
+<td>SHA-512 (64 B)</td>
+</tr>
+<tr>
+<td><code>16+</code> (extension)</td>
+<td><code>&quot;IMI/v1/setup-blake3\0&quot;</code></td>
+<td>BLAKE3-256 (<strong>32 B</strong>)</td>
+<td>extension suite via <code>HashProvider</code></td>
 </tr>
 </tbody>
 </table></div>

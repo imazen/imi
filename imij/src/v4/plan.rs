@@ -345,7 +345,16 @@ impl Plan {
         if matches!(table, crate::pixelsum::Table::Known(..)) {
             session.admission().pixel_checksum(&header.info)?;
         }
-        let checksum = crate::pixelsum::RowCheck::new(table, &header.info)?;
+        let checksum = crate::pixelsum::RowCheck::new_with_provider(
+            table,
+            &header.info,
+            session.hash_provider(),
+        )?;
+        let status = if checksum.is_some() {
+            crate::PixelChecksumStatus::Pending
+        } else {
+            table.status_with_provider(session.hash_provider())
+        };
         let charge = scope.commit()?;
         Ok((
             Self {
@@ -359,7 +368,7 @@ impl Plan {
                 _charge: charge,
             },
             checksum,
-            table.status(),
+            status,
         ))
     }
 

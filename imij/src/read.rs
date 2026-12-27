@@ -105,8 +105,8 @@ impl Check {
     }
 
     fn finish_piece(&mut self, input: &mut impl Input) -> Result<(), Error> {
-        let digest = self.state.finish();
-        self.state.reset();
+        let digest = self.state.finish()?;
+        self.state.reset()?;
         if self.table.is_some() {
             self.compare(&digest)
         } else {
@@ -131,7 +131,7 @@ impl Check {
             // Clamp while still wide: a valid 2^32-byte piece must not
             // truncate to zero on a 32-bit reader.
             let n = room.min(bytes.len() as u64) as usize;
-            self.state.update(&bytes[..n]);
+            self.state.update(&bytes[..n])?;
             self.covered += n as u64;
             bytes = &bytes[n..];
             if self.covered & (self.piece() - 1) == 0 {
@@ -188,18 +188,20 @@ impl<R: Input> Src<R> {
         announced: Option<crate::checksum::Announced>,
         verify: bool,
         prefix: &[u8],
+        provider: Option<&dyn crate::HashProvider>,
     ) -> Result<(), Error> {
         if let (true, Some(a)) = (verify, announced) {
             let id = a.algorithm_id()?;
             let log2 = a.log2()?;
-            self.ck_unknown = a.algorithm().is_none().then_some(id);
-            if let Some(algo) = a.algorithm() {
+            if let Some(algo) = a.algorithm()
+                && let Some(state) = crate::Hasher::try_start_optional(algo, provider)?
+            {
                 self.r.account(size_of::<Check>())?;
                 let mut ck = alloc::boxed::Box::new(Check {
                     log2,
                     algo_id: id,
                     covered: 0,
-                    state: crate::Hasher::new(algo),
+                    state,
                     pending: Vec::new(),
                     table: None,
                     checked: 0,
@@ -208,6 +210,8 @@ impl<R: Input> Src<R> {
                 });
                 ck.cover(prefix, &mut self.r)?;
                 self.ck = Some(ck);
+            } else {
+                self.ck_unknown = Some(id);
             }
         }
         Ok(())
@@ -681,7 +685,12 @@ async fn read_file<R: Input, A: crate::parse::limits::Admission>(
     let mut hint_total_raw: u64 = 0;
     let metadata_limits = admission.metadata_limits();
     src.r.image(&info)?;
-    src.start_checksum(announced.map(|a| a.announced), limits.verify_checksum, &pre)?;
+    src.start_checksum(
+        announced.map(|a| a.announced),
+        limits.verify_checksum,
+        &pre,
+        admission.hash_provider(),
+    )?;
     let mut meta = Metadata {
         orientation: header.orientation,
         resource_hint: header.resource_hint,
@@ -777,9 +786,10 @@ async fn read_file<R: Input, A: crate::parse::limits::Admission>(
                         let d = payload
                             .get(offset..offset + crate::pixelsum::width_of(algo))
                             .ok_or(Error::Corrupt("short pSUM"))?;
-                        pixel_check = crate::pixelsum::RowCheck::new(
+                        pixel_check = crate::pixelsum::RowCheck::new_with_provider(
                             crate::pixelsum::Table::Known(d, algo),
                             &info,
+                            admission.hash_provider(),
                         )?;
                     }
                 }

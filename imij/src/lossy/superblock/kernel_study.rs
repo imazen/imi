@@ -543,7 +543,7 @@ fn measure(path: &Path) {
     std::fs::create_dir(path).unwrap();
     let source = std::env::var("IMI_TRANSFORM16_SOURCE").expect("explicit frozen source identity");
     let binary = std::fs::read(std::env::current_exe().unwrap()).unwrap();
-    let digest = crate::HashAlgorithm::Xxh3_128.digest(&binary);
+    let digest = crate::Digest::xxh3_128(&binary);
     let binary_id = format!(
         "{:032x}",
         u128::from_le_bytes(digest.as_bytes().try_into().unwrap())

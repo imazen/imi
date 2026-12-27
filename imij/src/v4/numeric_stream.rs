@@ -697,8 +697,6 @@ impl<'s, C: Fn() -> bool + Sync> NumericGroupDecoder<'s, C> {
         let tile_columns = crate::trace::tf!("tile_columns", setup, setup.var_u32()?);
         let tile_rows = crate::trace::tf!("tile_rows", setup, setup.var_u32()?);
         let order = TileOrder::try_from(crate::trace::tf!("tile order", setup, setup.varint()?))?;
-        let context =
-            SetupContext::from_image_declaration(&info, crate::Coding::Lossless, None, body)?;
         let model = Arc::new(NumericModel::read_root(
             info,
             &body[setup.pos..],
@@ -710,6 +708,14 @@ impl<'s, C: Fn() -> bool + Sync> NumericGroupDecoder<'s, C> {
             group_grid(&geometry.info, geometry.group_columns, geometry.stripe_rows);
         let layout = TileLayout::new(grid_x, grid_y, tile_columns, tile_rows, order)?;
         let check_config = model.check_config().cloned();
+        let context = SetupContext::from_image_declaration_for_checks(
+            model.info(),
+            crate::Coding::Lossless,
+            None,
+            body,
+            check_config.as_deref(),
+            session.hash_provider(),
+        )?;
         Ok(Self {
             model,
             frames: TileReader::new(layout, ObjectIntegrity::None, context, limits, session)

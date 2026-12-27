@@ -124,18 +124,25 @@ mod adapt_color;
 mod api;
 #[cfg_attr(not(feature = "encode"), allow(dead_code))]
 mod bits;
+mod blake3;
 mod checksum;
 /// Reusable zencodec configuration and per-operation jobs.
 pub mod codec;
 mod coding_layout;
 #[cfg(feature = "encode")]
 mod config;
+/// Canonical four-facet image identity (`raw`, `samples`, `interpretation`, `metadata`).
+pub mod facets;
 pub mod hash;
 #[cfg(feature = "lab")]
 pub use config::LossyLab;
 #[cfg(feature = "encode")]
 pub use config::{Coder, ImiEncoderConfig, LosslessTuning, LossyTuning, RowGroups};
-pub use hash::{Digest, HashAlgorithm, Hasher};
+pub use facets::{
+    ImageDigests, image_digests, interpretation_digest, interpretation_digest_from_parts,
+    metadata_digest, metadata_digest_from_parts, probe_digests,
+};
+pub use hash::{Digest, HashAlgorithm, HashProvider, HashStream, Hasher, StreamHasher};
 #[cfg(feature = "encode")]
 pub use v4::{FastLzBackend, FastLzFilterSearch, FastLzPreset};
 mod image_ref;
@@ -290,8 +297,9 @@ pub use frames::{
 pub use frames::{
     FrameDecoder, FrameDuration, FrameHeader, FrameKind, FrameSeekInfo, IndexedAttribute,
     IndexedMetadataQuery, IndexedMetadataSummary, IndexedReference, check_indexed_frame_prefix,
-    decode_indexed_nested, decode_indexed_nested_with_icc, decode_indexed_nested_with_metadata,
-    probe_indexed_nested, probe_indexed_nested_summary,
+    decode_indexed_nested, decode_indexed_nested_with_icc,
+    decode_indexed_nested_with_icc_and_provider, decode_indexed_nested_with_metadata,
+    decode_indexed_nested_with_provider, probe_indexed_nested, probe_indexed_nested_summary,
 };
 #[cfg(feature = "lab")]
 #[doc(hidden)]
@@ -312,8 +320,9 @@ pub use lossy::{ButteraugliNorm, LossyColor, LossyEntropy, LossyQuality, QYbrPar
 pub use metadata::compress_metadata;
 pub use parse::header::{Coding, DecodeSpeed, Feature, Features, Header, supported_features};
 pub use pixelsum::{
-    PixelChecksumStatus, add_pixel_checksum, add_pixel_checksum_with, add_planar_pixel_checksum,
-    add_planar_pixel_checksum_with, digest_planar,
+    PixelChecksumStatus, add_pixel_checksum, add_pixel_checksum_with,
+    add_pixel_checksum_with_provider, add_planar_pixel_checksum, add_planar_pixel_checksum_with,
+    add_planar_pixel_checksum_with_provider, digest_planar, digest_planar_with_provider,
 };
 pub use v1::StreamDecoder;
 #[doc(hidden)]

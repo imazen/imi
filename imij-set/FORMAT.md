@@ -35,11 +35,12 @@ do not provide the mapping required by a random-access reader.
 
 Each append segment has an algorithm for its blobs, index pages, and footer.
 The footer names its IMIJ digest algorithm ID (IMIJ SPEC 1.4.2).
-IDs 0 and 1 are XXH3-64 and XXH3-128 in upstream xxHash canonical big-endian
-wire order (`XXH64_canonicalFromHash` / `XXH128_canonicalFromHash`), with
-XXH3-128 as the writer default.
-The optional BLAKE3 and SHA-2 implementations enable IDs 2–6. A reader
-refuses algorithms its build does not support.
+ID `1` (`XXH3-128`, canonical big-endian `XXH128_canonicalFromHash`, writer
+default) and ID `2` (`BLAKE3-256`) are built in as Pure safe-Rust.
+IDs `3` (`SHA-256`), `4` (`SHA-384`), and `5` (`SHA-512`) are supported via an
+application-supplied `HashProvider` (`Writer::with_hash_provider`,
+`Reader::open_with_provider`). ID `0` (pre-freeze `XXH3-64`) is retired. A
+reader refuses algorithms it has no implementation or provider for.
 
 Index branches and leaves store the algorithm's complete digest. A 32-byte
 fixed checksum slot stores the first `min(width, 32)` bytes in wire order.

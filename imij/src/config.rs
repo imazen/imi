@@ -13,6 +13,7 @@ use crate::{
     Metadata,
 };
 use alloc::boxed::Box;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use zencodec::encode::{Fidelity, LossyTarget};
 use zenpixels::PixelView;
@@ -89,6 +90,7 @@ pub struct ImiEncoderConfig {
     threads: Option<usize>,
     checksum: bool,
     hash: HashAlgorithm,
+    hash_provider: Option<crate::hash::SharedHashProvider>,
     column_groups: Option<u32>,
     decoder_memory_limit: Option<DecoderMemoryLimit>,
     row_groups: Option<RowGroups>,
@@ -106,6 +108,7 @@ impl Default for ImiEncoderConfig {
             threads: None,
             checksum: false,
             hash: HashAlgorithm::DEFAULT,
+            hash_provider: None,
             column_groups: None,
             decoder_memory_limit: None,
             row_groups: None,
@@ -235,6 +238,14 @@ impl ImiEncoderConfig {
         self
     }
 
+    /// Attach an external [`crate::HashProvider`] for DI-only digest
+    /// algorithms (`SHA-256`, `SHA-384`, `SHA-512`) or hardware-accelerated
+    /// overrides of built-in algorithms.
+    pub fn with_hash_provider(mut self, provider: Arc<dyn crate::HashProvider>) -> Self {
+        self.hash_provider = Some(crate::hash::SharedHashProvider(provider));
+        self
+    }
+
     /// Column groups: independent column ranges of this many pixels within
     /// each stripe. `None` (default) = automatic, `Some(0)` = never.
     pub fn with_column_groups(mut self, columns: impl Into<Option<u32>>) -> Self {
@@ -328,6 +339,10 @@ impl ImiEncoderConfig {
     pub const fn hash_algorithm(&self) -> HashAlgorithm {
         self.hash
     }
+    /// The external [`crate::HashProvider`] configured on this encoder, if any.
+    pub fn hash_provider(&self) -> Option<&dyn crate::HashProvider> {
+        self.hash_provider.as_ref().map(|p| p.as_dyn())
+    }
     /// The file checksum's algorithm when a checksum is written.
     pub const fn checksum_algorithm(&self) -> Option<HashAlgorithm> {
         if self.checksum { Some(self.hash) } else { None }
@@ -382,6 +397,7 @@ impl ImiEncoderConfig {
         cfg.threads = self.threads.unwrap_or(1);
         cfg.checksum = self.checksum;
         cfg.hash = self.hash;
+        cfg.hash_provider = self.hash_provider.clone();
         cfg.column_groups = self.column_groups;
         cfg.decoder_memory_limit = self.decoder_memory_limit;
         cfg
@@ -415,6 +431,7 @@ impl ImiEncoderConfig {
         }
         cfg.checksum = self.checksum;
         cfg.hash = self.hash;
+        cfg.hash_provider = self.hash_provider.clone();
         cfg.column_groups = self.column_groups;
         cfg.decoder_memory_limit = self.decoder_memory_limit;
         cfg
@@ -539,7 +556,11 @@ impl ImiEncoderConfig {
             .with_checksum(false)
             .encode_samples_raw(image, meta)?;
         let file = domain::write_header(file, image.info, guarantees)?;
-        crate::checksum::finish_file(file, self.checksum_algorithm())
+        crate::checksum::finish_file_with_provider(
+            file,
+            self.checksum_algorithm(),
+            self.hash_provider(),
+        )
     }
 
     /// [`Self::encode_samples`] reporting progress through `pulse`.

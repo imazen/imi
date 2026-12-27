@@ -123,7 +123,11 @@ fn cached_bytes_still_check_each_requested_node_binding() {
     assert!(reader.cached_index(node).is_some());
     let fetched = reads.get();
     let mut bad = node;
-    bad.hash = snapshot.algo.digest(b"different page").into();
+    bad.hash = snapshot
+        .algo
+        .try_digest(b"different page", None)
+        .unwrap()
+        .into();
     assert!(reader.page(&snapshot, bad, level).is_err());
     bad = node;
     bad.max = Some(u64::MAX);

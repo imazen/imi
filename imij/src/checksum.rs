@@ -14,7 +14,7 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use crate::hash::{Digest, HashAlgorithm, Hasher};
+use crate::hash::{Digest, HashAlgorithm, HashProvider, Hasher};
 use crate::{ByteReader, Error};
 
 /// Even (ignorable) header extension: the file has a `cSUM` chunk whose
@@ -274,8 +274,17 @@ impl Fetched {
     }
 
     /// Reads the table from the chunk's bytes: `false` for an algorithm
-    /// this reader does not know (the chunk is then not checked).
+    /// this reader does not know or has no [`HashProvider`] for (the chunk is
+    /// then not checked).
     pub(crate) fn set_table(&mut self, chunk: &[u8]) -> Result<bool, Error> {
+        self.set_table_with_provider(chunk, None)
+    }
+
+    pub(crate) fn set_table_with_provider(
+        &mut self,
+        chunk: &[u8],
+        provider: Option<&dyn HashProvider>,
+    ) -> Result<bool, Error> {
         let mut r = ByteReader::new(chunk);
         r.bytes(4)?;
         r.varint()?;
@@ -284,6 +293,9 @@ impl Fetched {
             return Ok(false);
         };
         t.check(self.log2, Some(self.covered_len))?;
+        if Hasher::try_start_optional(t.algo, provider)?.is_none() {
+            return Ok(false);
+        }
         debug_assert_eq!(Some(t.algo), self.algo);
         self.table = Some(OwnedTable::new(&t)?);
         Ok(true)
@@ -391,10 +403,18 @@ impl Fetched {
 pub(crate) fn digest_of<'b>(
     algo: HashAlgorithm,
     parts: impl IntoIterator<Item = &'b [u8]>,
-) -> Digest {
-    let mut h = Hasher::new(algo);
+) -> Result<Digest, Error> {
+    digest_of_with_provider(algo, parts, None)
+}
+
+pub(crate) fn digest_of_with_provider<'b>(
+    algo: HashAlgorithm,
+    parts: impl IntoIterator<Item = &'b [u8]>,
+    provider: Option<&dyn HashProvider>,
+) -> Result<Digest, Error> {
+    let mut h = Hasher::try_new(algo, provider)?;
     for p in parts {
-        h.update(p);
+        h.update(p)?;
     }
     h.finish()
 }
@@ -475,10 +495,14 @@ impl<'a> Covered<'a> {
     }
 }
 
-fn digest(algo: HashAlgorithm, (a, b): (&[u8], &[u8])) -> Digest {
-    let mut h = Hasher::new(algo);
-    h.update(a);
-    h.update(b);
+fn digest(
+    algo: HashAlgorithm,
+    (a, b): (&[u8], &[u8]),
+    provider: Option<&dyn HashProvider>,
+) -> Result<Digest, Error> {
+    let mut h = Hasher::try_new(algo, provider)?;
+    h.update(a)?;
+    h.update(b)?;
     h.finish()
 }
 
@@ -498,11 +522,24 @@ pub(crate) struct Pieces<'a> {
 impl Pieces<'_> {
     /// Checks pieces `range`.
     pub(crate) fn verify(&self, range: Range<u64>) -> Result<(), Error> {
+        self.verify_with_provider(range, None)
+    }
+
+    pub(crate) fn verify_with_provider(
+        &self,
+        range: Range<u64>,
+        provider: Option<&dyn HashProvider>,
+    ) -> Result<(), Error> {
+        if Hasher::try_start_optional(self.table.algo, provider)?.is_none() {
+            return Ok(());
+        }
         for i in range {
-            if !self.table.matches(
-                i,
-                &digest(self.table.algo, self.covered.bytes(self.table.piece(i))),
-            ) {
+            let d = digest(
+                self.table.algo,
+                self.covered.bytes(self.table.piece(i)),
+                provider,
+            )?;
+            if !self.table.matches(i, &d) {
                 return Err(MISMATCH);
             }
         }
@@ -512,20 +549,33 @@ impl Pieces<'_> {
     /// Checks every piece on up to `threads` workers, one per started
     /// [`MIN_BYTES_PER_WORKER`] of covered bytes.
     pub(crate) fn verify_all(&self, threads: usize) -> Result<(), Error> {
+        self.verify_all_with_provider(threads, None)
+    }
+
+    pub(crate) fn verify_all_with_provider(
+        &self,
+        threads: usize,
+        provider: Option<&dyn HashProvider>,
+    ) -> Result<(), Error> {
+        if Hasher::try_start_optional(self.table.algo, provider)?.is_none() {
+            return Ok(());
+        }
         let n = self.table.pieces();
         let by_bytes = self.table.covered_len.div_ceil(MIN_BYTES_PER_WORKER);
         let workers =
             crate::par::worker_count(threads, n.min(by_bytes).min(usize::MAX as u64) as usize);
         if workers <= 1 {
-            return self.verify(0..n);
+            return self.verify_with_provider(0..n, provider);
         }
         // Contiguous blocks keep each worker's reads sequential.
         let blocks: Vec<Range<u64>> = (0..workers as u64)
             .map(|w| n * w / workers as u64..n * (w + 1) / workers as u64)
             .collect();
-        crate::par::par_map(blocks, workers, |_, r| self.verify(r))
-            .into_iter()
-            .collect()
+        crate::par::par_map(blocks, workers, |_, r| {
+            self.verify_with_provider(r, provider)
+        })
+        .into_iter()
+        .collect()
     }
 
     /// Pieces that lie entirely inside covered range `r`.
@@ -666,7 +716,8 @@ pub(crate) fn chunk_bytes(
     k: u8,
     algo: HashAlgorithm,
     width: u8,
-) -> Vec<u8> {
+    provider: Option<&dyn HashProvider>,
+) -> Result<Vec<u8>, Error> {
     let len = (head.len() + tail.len()) as u64;
     let clen = chunk_len(len, k, width);
     let covered = Covered {
@@ -689,7 +740,7 @@ pub(crate) fn chunk_bytes(
     for i in 0..table.pieces() {
         let r = table.piece(i);
         let d = if r.end as usize <= head.len() {
-            digest(algo, covered.bytes(r))
+            digest(algo, covered.bytes(r), provider)?
         } else {
             let (a, b) = (r.start as usize, r.end as usize);
             let h = head.len();
@@ -700,44 +751,66 @@ pub(crate) fn chunk_bytes(
                 } else {
                     (&head[a..], &tail[..b - h])
                 },
-            )
+                provider,
+            )?
         };
         chunk.extend_from_slice(&d.as_bytes()[..width as usize]);
     }
     debug_assert_eq!(chunk.len(), clen);
-    chunk
+    Ok(chunk)
 }
 
 /// Adds the header record and the `cSUM` chunk (before `DATA`) to a complete
 /// file `out` that has neither.
 #[cfg(feature = "encode")]
 pub(crate) fn finish_file(out: Vec<u8>, algo: Option<HashAlgorithm>) -> Result<Vec<u8>, Error> {
+    finish_file_with_provider(out, algo, None)
+}
+
+#[cfg(feature = "encode")]
+pub(crate) fn finish_file_with_provider(
+    out: Vec<u8>,
+    algo: Option<HashAlgorithm>,
+    provider: Option<&dyn HashProvider>,
+) -> Result<Vec<u8>, Error> {
     let Some(algo) = algo else {
         return Ok(out);
     };
+    // Verify we can actually compute `algo` before mutating the header.
+    let _ = Hasher::try_new(algo, provider)?;
     // The encoders' own output: its header and chunks parse. The record goes
     // in extension id order; `seal` sets its piece size.
     let out =
         crate::container::with_extension(out, EXT_CHECKSUM, Some(&[MIN_PIECE_LOG2, algo.wire()]))?;
-    seal(out, algo)
+    seal(out, algo, provider)
 }
 
 /// Re-adds the table to a file that keeps its header record but lost its
 /// `cSUM` chunk (a rewritten file).
 pub(crate) fn refinish(file: Vec<u8>) -> Result<Vec<u8>, Error> {
-    // The record names the algorithm ([k] is XXH3-64): keep it.
+    refinish_with_provider(file, None)
+}
+
+pub(crate) fn refinish_with_provider(
+    file: Vec<u8>,
+    provider: Option<&dyn HashProvider>,
+) -> Result<Vec<u8>, Error> {
     let algo = crate::parse::header::read_header_sized(&mut ByteReader::new(&file))?
         .checksum
         .ok_or(Error::InvalidInput("file has no checksum record"))?
         .announced
         .algorithm()
         .ok_or(Error::Unsupported("unknown file checksum algorithm"))?;
-    seal(file, algo)
+    seal(file, algo, provider)
 }
 
 /// Sets the checksum record's piece size for `file` (which has the record
 /// and no `cSUM` chunk) and inserts the chunk before `DATA`.
-fn seal(mut file: Vec<u8>, algo: HashAlgorithm) -> Result<Vec<u8>, Error> {
+fn seal(
+    mut file: Vec<u8>,
+    algo: HashAlgorithm,
+    provider: Option<&dyn HashProvider>,
+) -> Result<Vec<u8>, Error> {
     use crate::container::data_at;
     use crate::parse::header::read_header_sized;
     let width = writer_width(algo);
@@ -749,7 +822,7 @@ fn seal(mut file: Vec<u8>, algo: HashAlgorithm) -> Result<Vec<u8>, Error> {
     file[at] = k;
     let clen = chunk_len(file.len() as u64, k, width);
     let data = data_at(&file)?;
-    let chunk = chunk_bytes(&file[..data], &file[data..], k, algo, width);
+    let chunk = chunk_bytes(&file[..data], &file[data..], k, algo, width, provider)?;
     debug_assert_eq!(chunk.len(), clen);
     file.splice(data..data, chunk);
     Ok(file)
@@ -986,7 +1059,7 @@ mod tests {
     }
 
     fn covered_file(head: &[u8], tail: &[u8], k: u8, width: u8) -> (Vec<u8>, usize) {
-        let chunk = chunk_bytes(head, tail, k, HashAlgorithm::Xxh3_128, width);
+        let chunk = chunk_bytes(head, tail, k, HashAlgorithm::Xxh3_128, width, None).unwrap();
         assert_eq!(
             chunk.len(),
             chunk_len((head.len() + tail.len()) as u64, k, width)
@@ -1070,11 +1143,12 @@ mod tests {
     #[test]
     fn payload_rules() {
         let ok = |w: u8, k: u8, len: u64, n: usize| {
-            let mut p = vec![0, w, k];
+            let mut p = vec![1, w, k];
             crate::put_varint(&mut p, len);
             p.extend(core::iter::repeat_n(7, n));
             p
         };
+        assert!(parse_payload(&ok(16, 10, 2048, 32)).unwrap().is_some());
         assert!(parse_payload(&ok(8, 10, 2048, 16)).unwrap().is_some());
         assert!(parse_payload(&ok(4, 10, 2049, 12)).unwrap().is_some());
         for (p, why) in [
@@ -1085,10 +1159,12 @@ mod tests {
             (ok(8, 10, 2048, 15), "cSUM digest count"),
             (ok(8, 10, 2048, 17), "cSUM digest count"),
             (vec![], "empty cSUM chunk"),
-            (vec![0, 8], "short cSUM chunk"),
+            (vec![1, 8], "short cSUM chunk"),
         ] {
             assert_eq!(parse_payload(&p).err(), Some(Error::Corrupt(why)), "{why}");
         }
+        // Retired ID 0 (XXH3-64) and unassigned IDs are skipped (None).
+        assert!(parse_payload(&[0, 8, 10, 1, 0]).unwrap().is_none());
         assert!(parse_payload(&[9, 1, 2, 3]).unwrap().is_none());
     }
 

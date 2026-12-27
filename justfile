@@ -634,7 +634,7 @@ test-imij-set-extract:
     cargo clippy -p imij-set --all-targets -- -D warnings
 
 extract-imij-set archive directory effort="0":
-    cargo run --release -p imij-set --features blake3,sha2 --example extract -- {{quote(archive)}} {{quote(directory)}} --effort {{quote(effort)}}
+    cargo run --release -p imij-set --example extract -- {{quote(archive)}} {{quote(directory)}} --effort {{quote(effort)}}
 
 [positional-arguments]
 imij-set *args:

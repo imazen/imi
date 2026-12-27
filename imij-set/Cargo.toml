@@ -19,9 +19,7 @@ all-features = true
 
 [features]
 default = []
-blake3 = ["imij/blake3"]
-sha2 = ["imij/sha2"]
-cli = ["blake3", "sha2"]
+cli = []
 
 [[bin]]
 name = "imij-set"

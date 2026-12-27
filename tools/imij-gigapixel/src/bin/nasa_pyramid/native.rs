@@ -3,9 +3,7 @@ use imij::planes::{
     ImageDirectory, ImageView, ImageViewRole, LevelDescriptor, PlaneDescriptor, PlaneSetLimits,
     PlaneSetReader, PlaneSetWriter, ReadAt, Rect, SeekReader, ViewBacking, ViewRegistration,
 };
-use imij::{
-    Channels, Coding, HashAlgorithm, Hasher, ImageRef, ImiEncoderConfig, Metadata, SampleType,
-};
+use imij::{Channels, Coding, Hasher, ImageRef, ImiEncoderConfig, Metadata, SampleType};
 use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
@@ -241,7 +239,7 @@ fn write_pyramid(
         primary,
         HashWriter {
             output: BufWriter::new(fresh(&output_path)?),
-            hash: Hasher::new(HashAlgorithm::Xxh3_128),
+            hash: Hasher::xxh3_128(),
         },
         fresh(output.join("directory.scratch"))?,
         PlaneSetLimits::default()
@@ -314,7 +312,7 @@ fn write_pyramid(
     }
     let (writer, scratch) = writer.finish()?;
     let bytes = writer.output.get_ref().metadata()?.len();
-    let digest = format!("{:x}", writer.hash.finish());
+    let digest = format!("{:x}", writer.hash.finish()?);
     drop(writer.output);
     drop(scratch);
     std::fs::rename(&output_path, output.join("pyramid.imi"))?;
@@ -424,7 +422,9 @@ struct HashWriter {
 impl Write for HashWriter {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         let n = self.output.write(bytes)?;
-        self.hash.update(&bytes[..n]);
+        self.hash
+            .update(&bytes[..n])
+            .map_err(std::io::Error::other)?;
         Ok(n)
     }
     fn flush(&mut self) -> std::io::Result<()> {

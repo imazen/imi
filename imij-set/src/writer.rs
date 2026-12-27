@@ -1,7 +1,8 @@
 use crate::EntryMetadata;
 use crate::wire::*;
-use imij::{HashAlgorithm, Hasher};
+use imij::{HashAlgorithm, HashProvider, Hasher};
 use std::io::{self, Read, Write};
+use std::sync::Arc;
 
 /// Where a segment's index pages go in the file. Both are the same format;
 /// every reader reads either.
@@ -42,6 +43,8 @@ pub struct Writer<W> {
     packer: Option<imij::byte_pack::MinlzPacker>,
     /// The digest algorithm of this segment's blobs, pages and footer.
     algo: HashAlgorithm,
+    /// Optional external digest provider for DI-only algorithms (`SHA-256`, `SHA-384`, `SHA-512`).
+    hash_provider: Option<Arc<dyn HashProvider>>,
 }
 
 /// A leaf page held until commit.
@@ -88,6 +91,7 @@ impl<W: Write> Writer<W> {
             held: Vec::new(),
             packer: None,
             algo: HashAlgorithm::DEFAULT,
+            hash_provider: None,
         }
     }
     /// The digest algorithm of this segment's blobs, pages and footer
@@ -103,6 +107,23 @@ impl<W: Write> Writer<W> {
     }
     pub fn hash_algorithm(&self) -> HashAlgorithm {
         self.algo
+    }
+    /// Attach an external [`HashProvider`] for DI-only algorithms (`SHA-256`,
+    /// `SHA-384`, `SHA-512`) or overrides; before the first entry.
+    pub fn with_hash_provider(mut self, provider: Arc<dyn HashProvider>) -> crate::SetResult<Self> {
+        crate::trace_io(|| {
+            if self.count != 0 {
+                return Err(bad("hash provider after the first entry"));
+            }
+            self.hash_provider = Some(provider);
+            Ok(self)
+        })
+    }
+    pub fn hash_provider(&self) -> Option<&dyn HashProvider> {
+        self.hash_provider.as_deref()
+    }
+    pub(crate) fn shared_hash_provider(&self) -> Option<Arc<dyn HashProvider>> {
+        self.hash_provider.clone()
     }
     /// Choose where this segment's index pages go; before the first insert.
     pub fn with_index_placement(mut self, placement: IndexPlacement) -> crate::SetResult<Self> {
@@ -338,11 +359,12 @@ impl<W: Write> Writer<W> {
             let mut counted = BlobWriter {
                 sink: &mut self.sink,
                 length: 0,
-                hash: Hasher::new(self.algo),
+                hash: Hasher::try_new(self.algo, self.hash_provider.as_deref())
+                    .map_err(hash_err)?,
             };
             write_blob(&mut counted)?;
             let length = counted.length;
-            let checksum = counted.hash.finish();
+            let checksum = counted.hash.finish().map_err(hash_err)?;
             if head_size > length {
                 return Err(bad("head size exceeds blob"));
             }
@@ -399,7 +421,11 @@ impl<W: Write> Writer<W> {
             max: Some(max),
             offset: self.pos,
             len: bytes.len() as u64,
-            hash: self.algo.digest(&bytes).into(),
+            hash: self
+                .algo
+                .try_digest(&bytes, self.hash_provider.as_deref())
+                .map_err(hash_err)?
+                .into(),
             bounds,
             cicp_bounds,
             filename_bounds,
@@ -510,7 +536,8 @@ impl<W: Write> Writer<W> {
                 generation: self.generation,
                 algo: self.algo,
             };
-            self.write(&snapshot.encode()?)?;
+            let footer = snapshot.encode_with_provider(self.hash_provider.as_deref())?;
+            self.write(&footer)?;
             self.sink.flush()?;
             Ok((self.sink, snapshot))
         })
@@ -548,7 +575,8 @@ impl<W: Write> Writer<W> {
             generation: self.generation,
             algo: self.algo,
         };
-        self.write(&snapshot.encode()?)?;
+        let footer = snapshot.encode_with_provider(self.hash_provider.as_deref())?;
+        self.write(&footer)?;
         self.sink.flush()?;
         Ok((self.sink, snapshot))
     }
@@ -566,7 +594,7 @@ impl<W: Write> Write for BlobWriter<'_, W> {
             return Err(bad("invalid sink byte count"));
         }
         self.length = limit - (buf.len() - n) as u64;
-        self.hash.update(&buf[..n]);
+        self.hash.update(&buf[..n]).map_err(hash_err)?;
         Ok(n)
     }
     fn flush(&mut self) -> io::Result<()> {

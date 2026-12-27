@@ -80,16 +80,16 @@ old reference fail. Compaction copies both entries and the reference unchanged.
 
 The 96-byte header contains `IMIJSEQ\x05`, image-file length (u64), index
 digest algorithm ID (u8), image digest algorithm ID (u8), reference digest
-suffix capacity (u8: `0`, `32`, or `96`), five zero bytes, image digest in a
+suffix capacity (u8: `0`, `16`, or `32`), five zero bytes, image digest in a
 32-byte slot, positive image count (u64), and a 32-byte digest slot for the
 preceding 64 bytes. Check the image length and digest slot against the
 expected length and complete digest of the bound image entry.
 
 | Suffix capacity (`bytes[18]`) | Reference digest widths covered | Row bytes |
 |---:|---|---:|
-| 0 | Up to 32 bytes (XXH3-64/128, SHA-256, BLAKE3-256) | 96 |
-| 32 | Up to 64 bytes (SHA-512, BLAKE3-512) | 128 |
-| 96 | Up to 128 bytes (BLAKE3-1024) | 192 |
+| 0 | Up to 32 bytes (XXH3-128, BLAKE3-256, SHA-256) | 96 |
+| 16 | Up to 48 bytes (SHA-384) | 112 |
+| 32 | Up to 64 bytes (SHA-512) | 128 |
 
 The total blob length is exactly `96 + row_bytes * count` with checked
 arithmetic. Pre-freeze versions 1–4 (`IMIJSEQ\x01`..`\x04`) are retired and
@@ -111,8 +111,8 @@ Each record contains:
 7. The index algorithm's digest, in a 32-byte slot, of the ordinal as eight
    little-endian bytes followed by all preceding record bytes.
 
-Writers emit `IMIJSEQ\x05` with the smallest suffix capacity (`0`, `32`, or
-`96`) that covers every reference digest in the sequence. The primary record
+Writers emit `IMIJSEQ\x05` with the smallest suffix capacity (`0`, `16`, or
+`32`) that covers every reference digest in the sequence. The primary record
 (ordinal 0) starts at offset `0`, covers the entire outer image file, has
 prefix length `0`, and is independent (`reference = u64::MAX`). Empty
 (`F_EMPTY`) updates also have prefix length `0`, offset `u64::MAX`, length `0`,
@@ -195,7 +195,7 @@ new output only. Source/sink aliasing is forbidden. A write or verification
 error leaves incomplete output; do not publish it even if an earlier rewritten
 generation can be opened. No filesystem rename or durability policy is implied.
 
-Validation includes mixed XXH3-64/128 append chains, snapshot and metadata
+Validation includes mixed XXH3-128/BLAKE3-256 append chains, snapshot and metadata
 preservation, sequence-index bindings, digest and sink failures, and a
 64 MiB virtual blob with 64 KiB input/output request caps. The virtual-blob test checks streaming I/O
 and exact bytes; it does not measure process RSS.

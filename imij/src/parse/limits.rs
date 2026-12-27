@@ -24,6 +24,13 @@ pub(crate) trait Admission {
         true
     }
 
+    /// Optional external [`crate::HashProvider`] bound to the active request.
+    #[cfg(feature = "std")]
+    #[inline]
+    fn hash_provider(&self) -> Option<&dyn crate::HashProvider> {
+        None
+    }
+
     /// A V4 object/row step owns its request while suspended. Concrete request
     /// policies retain their cumulative counters and live model account.
     fn v4_resume(&self) -> crate::decode_resources::V4Resume {

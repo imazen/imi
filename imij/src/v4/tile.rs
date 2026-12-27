@@ -6,7 +6,8 @@ use alloc::vec::Vec;
 use super::object::{append_object_parts, object_len};
 use super::{Object, ObjectIntegrity, ObjectReader, SetupContext, TileLayout};
 use crate::decode_resources::DecodeSession;
-use crate::{ByteReader, Error, Hasher, put_varint};
+use crate::hash::{HashProvider, StreamHasher};
+use crate::{ByteReader, Error, put_varint};
 
 use crate::registry::MODEL_DEFINITION;
 pub(super) use crate::registry::{TILE_BEGIN, TILE_END};
@@ -50,7 +51,7 @@ struct OpenTile {
     id: u64,
     start: u64,
     children: u64,
-    hashers: Vec<(u64, Hasher)>,
+    hashers: Vec<(usize, StreamHasher)>,
 }
 
 impl OpenTile {
@@ -59,11 +60,12 @@ impl OpenTile {
         start: u64,
         checks: Option<&Arc<super::OwnedChecks>>,
         context: SetupContext,
+        provider: Option<&dyn HashProvider>,
         strict: bool,
     ) -> Result<Self, Error> {
         let hashers = match checks {
-            Some(c) if strict => c.tile_hashers_strict(&context)?,
-            Some(c) => c.tile_hashers(&context)?,
+            Some(c) if strict => c.tile_hashers_strict(&context, provider)?,
+            Some(c) => c.tile_hashers(&context, provider)?,
             None => Vec::new(),
         };
         Ok(Self {
@@ -92,6 +94,7 @@ pub struct TileWriter {
     drained: usize,
     checks: Option<Arc<super::OwnedChecks>>,
     pixel_group_kind: u64,
+    hash_provider: Option<Arc<dyn HashProvider>>,
 }
 
 impl TileWriter {
@@ -113,7 +116,14 @@ impl TileWriter {
             drained: 0,
             checks: super::OwnedChecks::from_integrity(mode),
             pixel_group_kind: 0,
+            hash_provider: None,
         }
+    }
+
+    #[cfg(any(test, feature = "encode"))]
+    pub(crate) fn with_hash_provider(mut self, provider: Option<Arc<dyn HashProvider>>) -> Self {
+        self.hash_provider = provider;
+        self
     }
 
     #[cfg(any(test, feature = "encode"))]
@@ -197,6 +207,7 @@ impl TileWriter {
                     .into_iter()
                     .chain(parts.iter().copied())
                     .chain(core::iter::once(pixel_results)),
+                self.hash_provider.as_deref(),
             )?;
             extended
                 .try_reserve_exact(parts.len() + 2)
@@ -272,11 +283,12 @@ impl TileWriter {
             self.offset,
             self.checks.as_ref(),
             self.context,
+            self.hash_provider.as_deref(),
             true,
         )?;
         let mut extent = self.frame(TILE_BEGIN, &[&id, exact_plan])?;
         for (_, hash) in &mut open.hashers {
-            hash.update(&self.pending);
+            hash.update(&self.pending)?;
         }
         extent.tile_id = Some(tile.id);
         self.open = Some(open);
@@ -318,7 +330,7 @@ impl TileWriter {
         if let Some(tile) = &mut self.open {
             tile.children = children.flatten().unwrap();
             for (_, hash) in &mut tile.hashers {
-                hash.update(&self.pending);
+                hash.update(&self.pending)?;
             }
         }
         Ok(extent)
@@ -337,7 +349,7 @@ impl TileWriter {
         self.ready()?;
         let tile = self
             .open
-            .as_ref()
+            .as_mut()
             .ok_or(Error::InvalidInput("no open V4 tile"))?;
         let mut body = Vec::new();
         body.try_reserve(30).map_err(|_| Error::TooLarge)?;
@@ -347,7 +359,7 @@ impl TileWriter {
         if let Some(checks) = &self.checks
             && checks.width(super::CheckScope::EncodedTile) != 0
         {
-            let agg = checks.encoded_tile_results(&tile.hashers, &body)?;
+            let agg = checks.encoded_tile_results(&mut tile.hashers, &body)?;
             body.try_reserve_exact(agg.len())
                 .map_err(|_| Error::TooLarge)?;
             body.extend_from_slice(&agg);
@@ -622,6 +634,7 @@ impl<'s, C: Fn() -> bool + Sync> TileReader<'s, C> {
                     self.offset,
                     self.objects.check_config(),
                     self.context,
+                    self.session.hash_provider(),
                     false,
                 )?);
                 crate::trace::trace_enter_addr(
@@ -640,7 +653,7 @@ impl<'s, C: Fn() -> bool + Sync> TileReader<'s, C> {
             TILE_END => {
                 let tile = self
                     .open
-                    .as_ref()
+                    .as_mut()
                     .ok_or(Error::Corrupt("V4 tile end without begin"))?;
                 let (body, pixel_results) = self
                     .objects
@@ -658,7 +671,7 @@ impl<'s, C: Fn() -> bool + Sync> TileReader<'s, C> {
                 let agg_bytes = &body[r.pos..];
                 if let Some(checks) = self.objects.check_config() {
                     checks.verify_encoded_tile(
-                        &tile.hashers,
+                        &mut tile.hashers,
                         &body[..r.pos],
                         agg_bytes,
                         self.session,
@@ -704,7 +717,7 @@ impl<'s, C: Fn() -> bool + Sync> TileReader<'s, C> {
             for (_, hash) in &mut tile.hashers {
                 for chunk in bytes.chunks(64 * 1024) {
                     self.session.adapter_work(chunk.len() as u128)?;
-                    hash.update(chunk);
+                    hash.update(chunk)?;
                 }
             }
         }

@@ -42,13 +42,11 @@ fn pack_list_and_verify_wide_digests() {
     assert!(
         String::from_utf8(help.stdout)
             .unwrap()
-            .contains("blake3-1024")
+            .contains("blake3-256")
     );
     for (name, algorithm) in [
         ("xxh3-128", HashAlgorithm::Xxh3_128),
-        ("sha512", HashAlgorithm::Sha512),
-        ("blake3-512", HashAlgorithm::Blake3_512),
-        ("blake3-1024", HashAlgorithm::Blake3_1024),
+        ("blake3-256", HashAlgorithm::Blake3_256),
     ] {
         let archive = format!("{name}.imijset");
         let args = [
@@ -71,7 +69,7 @@ fn pack_list_and_verify_wide_digests() {
         let listing = String::from_utf8(listing.stdout).unwrap();
         assert!(listing.contains(&format!(
             "0\t3\t{name}\t{:x}\t\"first image.imij\"",
-            algorithm.digest(b"abc")
+            algorithm.try_digest(b"abc", None).unwrap()
         )));
         let verified = scratch
             .command()

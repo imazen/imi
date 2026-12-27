@@ -236,26 +236,24 @@ fn deterministic_cbor_events_preserve_integer_precision_and_bound_work() {
     assert!(matches!(reader.next_event(), Err(Error::TooLarge)));
 }
 
-#[cfg(feature = "blake3")]
 #[test]
-fn wide_image_checks_keep_full_results_and_fixed_slot_width() {
+fn blake3_image_checks_keep_full_results_and_fixed_slot_width() {
     use imij::{Digest, HashAlgorithm};
-    let algorithm = HashAlgorithm::Blake3_1024;
-    let full = algorithm.digest(b"");
-    // BLAKE3 project's official zero-length XOF vector.
+    let algorithm = HashAlgorithm::Blake3_256;
+    let full = algorithm.try_digest(b"", None).unwrap();
+    // BLAKE3 project's official zero-length vector.
     assert_eq!(
         format!("{full:x}"),
-        concat!(
-            "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262e",
-            "00f03e7b69af26b7faaf09fcd333050338ddfe085b8cc869ca98b206c08243a26f",
-            "5487789e8f660afe6c99ef9e0c52b92e7393024a80459cf91f476f9ffdbda7001",
-            "c22e159b402631f277ca96f2defdf1078282314e763699a31c5363165421",
-        )
+        "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"
     );
     assert_eq!(Digest::MAX_WIDTH, 32);
-    assert!(full.try_to_slot().is_none());
-    assert!(Digest::from_slot(algorithm, &[0; 32]).is_none());
-    assert!(full.matches_prefix(HashAlgorithm::Blake3_256.digest(b"").as_bytes()));
+    assert_eq!(Digest::MAX_RESULT_WIDTH, 64);
+    assert_eq!(
+        Digest::from_slot(algorithm, &full.try_to_slot().unwrap()),
+        Some(full)
+    );
+    assert!(Digest::from_slot(HashAlgorithm::Sha384, &[0; 32]).is_none());
+    assert!(Digest::from_slot(HashAlgorithm::Sha512, &[0; 32]).is_none());
     let info = ImageInfo::new(8, 8, Channels::Scalar, SampleType::U8);
     let px = [5; 64];
     let file = ImiEncoderConfig::lossless()
@@ -273,7 +271,7 @@ fn wide_image_checks_keep_full_results_and_fixed_slot_width() {
             .unwrap()
             .as_bytes()
             .len(),
-        128
+        32
     );
     let mut out = [0; 64];
     region

@@ -58,7 +58,7 @@ fn verify(bytes: &[u8]) {
 
 #[test]
 fn linked_fields_survive_mixed_compaction() {
-    let (mut bytes, prior) = fixture(HashAlgorithm::Xxh3_64);
+    let (mut bytes, prior) = fixture(HashAlgorithm::Blake3_256);
     verify(&bytes);
     let start = bytes.len() as u64;
     let mut w = Writer::append(&mut bytes, &prior, start)
@@ -160,7 +160,7 @@ fn malformed_and_ambiguous_fields_fail() {
 #[test]
 fn forward_attachment_requires_public_target_and_owner() {
     let mut w = Writer::new(Vec::new());
-    let target = imij_set::BlobRef::for_bytes(2, w.hash_algorithm(), b"held");
+    let target = imij_set::BlobRef::for_bytes(2, w.hash_algorithm(), b"held").unwrap();
     let fields = BlobMetadata::default()
         .with_attachment("data", target)
         .unwrap();
@@ -183,7 +183,7 @@ fn forward_attachment_requires_public_target_and_owner() {
 
 #[test]
 fn incompatible_bindings_refuse_before_compaction_output() {
-    let (mut bytes, prior) = fixture(HashAlgorithm::Xxh3_64);
+    let (mut bytes, prior) = fixture(HashAlgorithm::Blake3_256);
     let start = bytes.len() as u64;
     let mut w = Writer::append(&mut bytes, &prior, start)
         .unwrap()

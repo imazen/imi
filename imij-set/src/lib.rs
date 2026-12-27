@@ -34,7 +34,7 @@ pub use fields::{BlobMetadata, BlobRef, Score};
 pub use file_io::FileSource;
 use how_far::ProgressExt;
 pub use how_far::{NoPulse, Pulse, Stop, Unstoppable};
-pub use imij::{Digest, HashAlgorithm};
+pub use imij::{Digest, HashAlgorithm, HashProvider};
 pub use metadata::{EntryMetadata, Value};
 pub use policy::{AccessDecision, EvaluationPurpose, EvaluationRun, HeldOutAccess, ScopeAccess};
 pub use pyramid::{
@@ -169,6 +169,9 @@ pub fn compact_with_pulse<S: imij::planes::ReadAt, W: std::io::Write>(
     }
     let mut writer =
         Writer::new(sink).with_hash_algorithm(algorithm.unwrap_or(HashAlgorithm::DEFAULT))?;
+    if let Some(provider) = reader.shared_hash_provider() {
+        writer = writer.with_hash_provider(provider)?;
+    }
     let mut listing = reader.listing()?;
     while let Some(entry) = listing.next(reader)? {
         pulse

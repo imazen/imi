@@ -324,7 +324,14 @@ impl<'a, 's, C: Fn() -> bool + Sync> LossyFile<'a, 's, C> {
             )?;
             Ok(())
         })?;
-        pixelsum.verify_checked(0, &info, output, stride, || session.adapter_work(64 * 1024))?;
+        pixelsum.verify_checked_with_provider(
+            0,
+            &info,
+            output,
+            stride,
+            session.hash_provider(),
+            || session.adapter_work(64 * 1024),
+        )?;
         Ok(result)
     }
 }

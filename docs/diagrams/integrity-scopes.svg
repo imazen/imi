@@ -20,8 +20,8 @@
     </marker>
   </defs>
   <rect class="bg" width="960" height="360" rx="12"/>
-  <text x="24" y="34" class="title">Integrity Scopes &amp; Domain-Separated Digests (HashAlgorithm IDs 0..6)</text>
-  <text x="24" y="53" class="sub">Unified hash registry: 0=XXH3-64 · 1=XXH3-128 (default) · 2=BLAKE3-256 · 3=SHA-256 · 4=SHA-512 · 5=BLAKE3-512 · 6=BLAKE3-1024</text>
+  <text x="24" y="34" class="title">Integrity Scopes &amp; Domain-Separated Digests (HashAlgorithm IDs 1..5, 16+ DI)</text>
+  <text x="24" y="53" class="sub">Unified registry: 1=XXH3-128 (default) · 2=BLAKE3-256 · 3=SHA-256 (DI) · 4=SHA-384 (DI) · 5=SHA-512 (DI) · 16+=custom DI</text>
 
   <!-- Outer container checks -->
   <rect class="panel" x="20" y="68" width="920" height="104" rx="10"/>

@@ -1,14 +1,70 @@
 use imij::planes::{ReadAt, Rect, SliceReader};
+use imij::v4::CheckDescriptor;
 use imij::{
-    Channels, FrameConfig, FrameDecoder, FrameDuration, FrameEncoder, ImageInfo, ImageReference,
-    IndexedReference, Limits, Metadata, SampleType, SequenceEncoder, SequenceItem, SequenceKind,
-    decode_indexed_nested,
+    Channels, Digest, Error, FrameConfig, FrameDecoder, FrameDuration, FrameEncoder, HashProvider,
+    HashStream, ImageInfo, ImageReference, IndexedReference, Limits, Metadata, SampleType,
+    SequenceEncoder, SequenceItem, SequenceKind, decode_indexed_nested,
 };
 use imij_set::{
     EntryMetadata, HashAlgorithm, Reader, SequenceIndex, SequenceIndexRef, Summary, Value, Writer,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
+
+struct SyntheticShaProvider;
+
+struct SyntheticStream {
+    buf: Vec<u8>,
+    suite_id: u64,
+    width: usize,
+}
+
+impl HashStream for SyntheticStream {
+    fn update(&mut self, data: &[u8]) -> Result<(), Error> {
+        self.buf.extend_from_slice(data);
+        Ok(())
+    }
+
+    fn finish_into(&self, out: &mut [u8]) -> Result<usize, Error> {
+        if out.len() != self.width {
+            return Err(Error::InvalidInput("width"));
+        }
+        let mut seed = Digest::blake3_256(&self.buf);
+        let mut off = 0usize;
+        let mut ctr = 0u8;
+        while off < self.width {
+            let mut inp = [0u8; 41];
+            inp[..32].copy_from_slice(seed.as_bytes());
+            inp[32..40].copy_from_slice(&self.suite_id.to_le_bytes());
+            inp[40] = ctr;
+            seed = Digest::blake3_256(&inp);
+            let take = (self.width - off).min(32);
+            out[off..off + take].copy_from_slice(&seed.as_bytes()[..take]);
+            off += take;
+            ctr = ctr.wrapping_add(1);
+        }
+        Ok(self.width)
+    }
+
+    fn reset(&mut self) -> Result<(), Error> {
+        self.buf.clear();
+        Ok(())
+    }
+}
+
+impl HashProvider for SyntheticShaProvider {
+    fn start(&self, desc: CheckDescriptor<'_>) -> Result<Option<Box<dyn HashStream>>, Error> {
+        match desc.suite_id {
+            3..=5 => Ok(Some(Box::new(SyntheticStream {
+                buf: Vec::new(),
+                suite_id: desc.suite_id,
+                width: desc.result_bytes,
+            }))),
+            _ => Ok(None),
+        }
+    }
+}
 
 fn image() -> Vec<u8> {
     image_with_fillers(0)
@@ -19,7 +75,7 @@ fn image_with_fillers(fillers: u8) -> Vec<u8> {
 }
 
 fn image_with_fillers_raw(fillers: u8) -> Vec<u8> {
-    image_with_reference_hash(fillers, HashAlgorithm::DEFAULT)
+    image_with_reference_hash(fillers, HashAlgorithm::DEFAULT, None)
 }
 
 fn sample_pixels(info: &ImageInfo) -> Vec<u8> {
@@ -34,7 +90,11 @@ fn sample_pixels(info: &ImageInfo) -> Vec<u8> {
         .collect()
 }
 
-fn image_with_reference_hash(fillers: u8, algorithm: HashAlgorithm) -> Vec<u8> {
+fn image_with_reference_hash(
+    fillers: u8,
+    algorithm: HashAlgorithm,
+    provider: Option<Arc<dyn HashProvider>>,
+) -> Vec<u8> {
     let info = ImageInfo::new(129, 33, Channels::Rgb, SampleType::U8);
     let first = sample_pixels(&info);
     let mut changed = first.clone();
@@ -45,7 +105,11 @@ fn image_with_reference_hash(fillers: u8, algorithm: HashAlgorithm) -> Vec<u8> {
             let mut cfg = imij::ImiEncoderConfig::default();
             cfg = cfg.with_effort(4.0);
             cfg = cfg.with_threads(1);
-            cfg.with_hash_algorithm(algorithm)
+            cfg = cfg.with_hash_algorithm(algorithm);
+            if let Some(p) = provider {
+                cfg = cfg.with_hash_provider(p);
+            }
+            cfg
         }),
     );
     for (index, pixels) in [&first, &first, &changed].into_iter().enumerate() {
@@ -76,19 +140,23 @@ fn image_with_reference_hash(fillers: u8, algorithm: HashAlgorithm) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 fn archive(image: &[u8]) -> (Vec<u8>, SequenceIndexRef) {
-    archive_with_hash(image, HashAlgorithm::DEFAULT, false)
+    archive_with_hash(image, HashAlgorithm::DEFAULT, false, None)
 }
 
 fn archive_with_hash(
     image: &[u8],
     algorithm: HashAlgorithm,
     packed: bool,
+    provider: Option<Arc<dyn HashProvider>>,
 ) -> (Vec<u8>, SequenceIndexRef) {
     let mut writer = Writer::new(Vec::new())
         .with_hash_algorithm(algorithm)
         .unwrap()
         .with_packed_index(packed)
         .unwrap();
+    if let Some(p) = provider {
+        writer = writer.with_hash_provider(p).unwrap();
+    }
     let reference = writer
         .insert_sequence_index(10, image, &Limits::DEFAULT)
         .unwrap();
@@ -109,10 +177,11 @@ fn archive_with_hash(
     (writer.finish().unwrap().0, reference)
 }
 
-#[cfg(any(feature = "blake3", feature = "sha2"))]
-fn check_wide_sequence(algorithm: HashAlgorithm) {
-    let image = image_with_reference_hash(0, algorithm);
-    let mut native = FrameDecoder::new(&image).unwrap();
+fn check_wide_sequence(algorithm: HashAlgorithm, provider: Arc<dyn HashProvider>) {
+    let image = image_with_reference_hash(0, algorithm, Some(Arc::clone(&provider)));
+    let mut native = FrameDecoder::new(&image)
+        .unwrap()
+        .with_hash_provider(Arc::clone(&provider));
     let full_digest = native.frame_seek_info(2).unwrap().reference_hash.unwrap();
     assert_eq!(full_digest.algorithm(), algorithm);
     let info = native.info().clone();
@@ -138,23 +207,42 @@ fn check_wide_sequence(algorithm: HashAlgorithm) {
         .into_iter()
         .flat_map(|algorithm| [(algorithm, false), (algorithm, true)])
     {
-        let (bytes, binding) = archive_with_hash(&image, archive_algorithm, packed);
+        let (bytes, binding) = archive_with_hash(
+            &image,
+            archive_algorithm,
+            packed,
+            Some(Arc::clone(&provider)),
+        );
         if packed {
             let footer = &bytes[bytes.len() - 136..];
             let root = u64::from_le_bytes(footer[24..32].try_into().unwrap()) as usize;
             assert_eq!(&bytes[root..root + 2], &[8, 3]);
         }
-        let index = extracted(&bytes);
+        let mut reader =
+            Reader::open_with_provider(SliceReader::new(&bytes), 64 * 1024, Arc::clone(&provider))
+                .unwrap();
+        let idx_entry = reader.get(10).unwrap().unwrap();
+        let mut index = Vec::new();
+        reader.copy_to(&idx_entry, &mut index).unwrap();
         assert_eq!(&index[..8], b"IMIJSEQ\x05");
         let suffix = algorithm.width() - 32;
         assert_eq!(usize::from(index[18]), suffix);
         assert_eq!(index.len(), 96 + 3 * (96 + suffix));
-        assert_eq!(binding.checksum(), archive_algorithm.digest(&index));
+        assert_eq!(
+            binding.checksum(),
+            archive_algorithm
+                .try_digest(&index, Some(&*provider))
+                .unwrap()
+        );
 
-        let mut reader = Reader::open(SliceReader::new(&bytes)).unwrap();
         let (upgraded, _) = imij_set::upgrade_container(&mut reader, Vec::new()).unwrap();
         for file in [&bytes, &upgraded] {
-            let mut reader = Reader::open(SliceReader::new(file)).unwrap();
+            let mut reader = Reader::open_with_provider(
+                SliceReader::new(file),
+                64 * 1024,
+                Arc::clone(&provider),
+            )
+            .unwrap();
             let image_entry = reader.get(20).unwrap().unwrap();
             let index_entry = reader.get(10).unwrap().unwrap();
             let binding = SequenceIndexRef::from_metadata(image_entry.metadata())
@@ -181,10 +269,13 @@ fn check_wide_sequence(algorithm: HashAlgorithm) {
         // The 32-byte check covers the full record, including its suffix.
         let mut damaged = index;
         damaged[96 + 2 * (96 + suffix) + 64] ^= 1;
-        let mut reader = SequenceIndex::open(
+        let mut reader = SequenceIndex::open_with_provider(
             SliceReader::new(&damaged),
             image.len() as u64,
-            archive_algorithm.digest(&image),
+            archive_algorithm
+                .try_digest(&image, Some(&*provider))
+                .unwrap(),
+            Some(Arc::clone(&provider)),
         )
         .unwrap();
         assert!(reader.get(1).is_ok());
@@ -192,17 +283,11 @@ fn check_wide_sequence(algorithm: HashAlgorithm) {
     }
 }
 
-#[cfg(feature = "blake3")]
 #[test]
-fn indexed_sequences_preserve_blake3_reference_suffixes() {
-    check_wide_sequence(HashAlgorithm::Blake3_512);
-    check_wide_sequence(HashAlgorithm::Blake3_1024);
-}
-
-#[cfg(feature = "sha2")]
-#[test]
-fn indexed_sequences_preserve_sha512_reference_suffixes() {
-    check_wide_sequence(HashAlgorithm::Sha512);
+fn indexed_sequences_preserve_sha384_and_sha512_reference_suffixes() {
+    let provider: Arc<dyn HashProvider> = Arc::new(SyntheticShaProvider);
+    check_wide_sequence(HashAlgorithm::Sha384, Arc::clone(&provider));
+    check_wide_sequence(HashAlgorithm::Sha512, provider);
 }
 fn extracted(bytes: &[u8]) -> Vec<u8> {
     let mut reader = Reader::open(SliceReader::new(bytes)).unwrap();
@@ -316,12 +401,8 @@ fn direct_seek_reads_only_the_header_and_requested_record() {
         bytes: &blob,
         reads: reads.clone(),
     };
-    let mut index = SequenceIndex::open(
-        source,
-        image.len() as u64,
-        imij::HashAlgorithm::DEFAULT.digest(&image),
-    )
-    .unwrap();
+    let mut index =
+        SequenceIndex::open(source, image.len() as u64, Digest::xxh3_128(&image)).unwrap();
     assert_eq!(index.get(2).unwrap().index, 2);
     assert_eq!(&*reads.borrow(), &[(0, 96), (288, 96)]);
 }
@@ -623,7 +704,7 @@ fn retired_sequence_index_versions_and_suffix_widths_fail_closed() {
     // Unified format always writes IMIJSEQ\x05 (with suffix_len = 0 for <=32 B reference digests).
     assert_eq!(&original[..8], b"IMIJSEQ\x05");
     assert_eq!(original[18], 0);
-    let digest = imij::HashAlgorithm::DEFAULT.digest(&image);
+    let digest = Digest::xxh3_128(&image);
     for retired_version in [3u8, 4] {
         let mut old = original.clone();
         old[7] = retired_version;
@@ -633,7 +714,7 @@ fn retired_sequence_index_versions_and_suffix_widths_fail_closed() {
             "retired IMIJSEQ version {retired_version} must fail closed"
         );
     }
-    for bad_suffix in [1u8, 16, 64, 128] {
+    for bad_suffix in [1u8, 64, 96, 128] {
         let mut bad = original.clone();
         bad[18] = bad_suffix;
         repair_header(&mut bad);
@@ -744,14 +825,14 @@ fn index_algo(bytes: &[u8]) -> imij::HashAlgorithm {
     imij::HashAlgorithm::from_wire(bytes[16]).unwrap()
 }
 fn repair_header(bytes: &mut [u8]) {
-    let digest = index_algo(bytes).digest(&bytes[..64]);
+    let digest = index_algo(bytes).try_digest(&bytes[..64], None).unwrap();
     bytes[64..96].copy_from_slice(&digest.to_slot());
 }
 fn repair_record(bytes: &mut [u8], ordinal: usize) {
     let start = 96 + ordinal * 96;
     let mut data = (ordinal as u64).to_le_bytes().to_vec();
     data.extend_from_slice(&bytes[start..start + 64]);
-    let digest = index_algo(bytes).digest(&data);
+    let digest = index_algo(bytes).try_digest(&data, None).unwrap();
     bytes[start + 64..start + 96].copy_from_slice(&digest.to_slot());
 }
 fn flipped(d: imij::Digest) -> imij::Digest {
@@ -764,7 +845,7 @@ fn malformed_indices_reject_before_using_coordinates() {
     let image = image();
     let (bytes, _) = archive(&image);
     let original = extracted(&bytes);
-    let digest = imij::HashAlgorithm::DEFAULT.digest(&image);
+    let digest = Digest::xxh3_128(&image);
     fn open(
         bytes: &[u8],
         length: u64,
@@ -829,7 +910,7 @@ fn malformed_indices_reject_before_using_coordinates() {
 fn container_upgrade_preserves_sequence_bindings_across_digest_generations() {
     let image = image();
     let mut writer = Writer::new(Vec::new())
-        .with_hash_algorithm(imij::HashAlgorithm::Xxh3_64)
+        .with_hash_algorithm(imij::HashAlgorithm::Blake3_256)
         .unwrap();
     let reference = writer
         .insert_sequence_index(10, &image, &Limits::DEFAULT)
@@ -883,7 +964,7 @@ fn container_upgrade_preserves_sequence_bindings_across_digest_generations() {
 fn compaction_preserves_sequence_digest_identities_or_refuses_before_writing() {
     let image = image();
     let mut writer = Writer::new(Vec::new())
-        .with_hash_algorithm(imij::HashAlgorithm::Xxh3_64)
+        .with_hash_algorithm(imij::HashAlgorithm::Blake3_256)
         .unwrap();
     let reference = writer
         .insert_sequence_index(10, &image, &Limits::DEFAULT)

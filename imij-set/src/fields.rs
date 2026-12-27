@@ -1,7 +1,8 @@
 //! One description per blob. Standard fields keep their compact index columns.
 use crate::{
-    Digest, Entry, EntryMetadata, HashAlgorithm, Reader, SetResult, Summary, Value, trace_io,
-    wire::bad,
+    Digest, Entry, EntryMetadata, HashAlgorithm, HashProvider, Reader, SetResult, Summary, Value,
+    trace_io,
+    wire::{bad, hash_err},
 };
 use imij::science::{CborLimits, CborReader};
 use std::io;
@@ -24,12 +25,25 @@ impl BlobRef {
     /// Bind a later key when its exact bytes are already known. Use the
     /// target segment's algorithm. Prefer the receipt from `Writer::insert_blob`
     /// for a target that was written earlier, to avoid a second digest pass.
-    pub fn for_bytes(key: u64, algorithm: HashAlgorithm, bytes: &[u8]) -> Self {
-        Self {
-            key,
-            length: bytes.len() as u64,
-            checksum: algorithm.digest(bytes),
-        }
+    pub fn for_bytes(key: u64, algorithm: HashAlgorithm, bytes: &[u8]) -> SetResult<Self> {
+        Self::for_bytes_with_provider(key, algorithm, bytes, None)
+    }
+
+    /// Like [`Self::for_bytes`], consulting `provider` for DI-only algorithms
+    /// (`SHA-256`, `SHA-384`, `SHA-512`) or hardware-accelerated overrides.
+    pub fn for_bytes_with_provider(
+        key: u64,
+        algorithm: HashAlgorithm,
+        bytes: &[u8],
+        provider: Option<&dyn HashProvider>,
+    ) -> SetResult<Self> {
+        trace_io(|| {
+            Ok(Self {
+                key,
+                length: bytes.len() as u64,
+                checksum: algorithm.try_digest(bytes, provider).map_err(hash_err)?,
+            })
+        })
     }
 
     pub fn key(self) -> u64 {

@@ -1668,11 +1668,12 @@ pub(crate) fn encode_planar_with_configs_raw(
     } else {
         crate::container::put_data(&mut out, &data);
     }
-    crate::checksum::finish_file(
+    crate::checksum::finish_file_with_provider(
         out,
         plane_configs[0]
             .checksum()
             .then_some(plane_configs[0].hash_algorithm()),
+        plane_configs[0].hash_provider(),
     )
 }
 

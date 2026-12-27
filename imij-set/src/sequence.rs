@@ -1,15 +1,18 @@
 //! Optional sequence locations stored as an ordinary archive blob.
-use crate::wire::{NONE, SLOT, add, bad, digest_slot, slot_matches};
+use crate::wire::{NONE, SLOT, add, bad, digest_slot, hash_err, slot_matches};
 use crate::{BlobRef, Entry, EntryMetadata, EntrySource, Reader, Summary, Writer};
 use imij::planes::ReadAt;
 use imij::planes::Rect;
-use imij::{Digest, HashAlgorithm, Hasher, ImageInfo, IndexedReference, PixelChecksumStatus};
+use imij::{
+    Digest, HashAlgorithm, HashProvider, Hasher, ImageInfo, IndexedReference, PixelChecksumStatus,
+};
 use std::io::{self, Write};
+use std::sync::Arc;
 
 /// Unified sequence-index format (`IMIJSEQ\x05`): explicit `fRAM` offset and
 /// four-byte controls prefix length in every row, plus header byte 18 naming
-/// the wide-reference digest suffix width in `{0, 32, 96}` (row stride 96,
-/// 128, or 192 bytes).
+/// the wide-reference digest suffix width in `{0, 16, 32}` (row stride 96,
+/// 112, or 128 bytes).
 const MAGIC: &[u8; 8] = b"IMIJSEQ\x05";
 /// magic (8), image length (8), index algorithm id + image digest algorithm
 /// id + 6 zero bytes (8), image digest slot (32), image count (8), header
@@ -29,11 +32,16 @@ fn codec(error: impl std::error::Error + Send + Sync + 'static) -> io::Error {
 fn word(bytes: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())
 }
-fn record_hash(algo: HashAlgorithm, index: u64, bytes: &[u8]) -> Digest {
-    let mut hash = Hasher::new(algo);
-    hash.update(&index.to_le_bytes());
-    hash.update(bytes);
-    hash.finish()
+fn record_hash(
+    algo: HashAlgorithm,
+    index: u64,
+    bytes: &[u8],
+    provider: Option<&dyn HashProvider>,
+) -> io::Result<Digest> {
+    let mut hash = Hasher::try_new(algo, provider).map_err(hash_err)?;
+    hash.update(&index.to_le_bytes()).map_err(hash_err)?;
+    hash.update(bytes).map_err(hash_err)?;
+    hash.finish().map_err(hash_err)
 }
 fn slot(bytes: &[u8], at: usize) -> [u8; SLOT] {
     bytes[at..at + SLOT].try_into().unwrap()
@@ -90,7 +98,7 @@ impl SequenceIndexRef {
                 checksum: binding.checksum,
             };
             if result.length < HEADER + RECORD
-                || ![RECORD, RECORD + 32, RECORD + 96]
+                || ![RECORD, RECORD + 16, RECORD + 32]
                     .into_iter()
                     .any(|width| (result.length - HEADER).is_multiple_of(width))
             {
@@ -134,12 +142,14 @@ impl SequenceIndexRef {
             if entry.len() != self.length || entry.checksum() != self.checksum {
                 return Err(bad("sequence index replacement differs"));
             }
-            SequenceIndex::open(
+            let provider = archive.shared_hash_provider();
+            SequenceIndex::open_with_provider(
                 archive
                     .entry_source(&entry)
                     .map_err(crate::SetError::into_io)?,
                 image.len(),
                 image.checksum(),
+                provider,
             )
             .map_err(crate::SetError::into_io)
         })
@@ -169,14 +179,21 @@ pub struct SequenceIndex<S> {
     count: u64,
     algo: HashAlgorithm,
     suffix_len: usize,
+    hash_provider: Option<Arc<dyn HashProvider>>,
 }
 impl<S: ReadAt> SequenceIndex<S> {
     /// Open a standalone index against an expected immutable image identity.
     /// Digest is the archive entry's full-file digest, not a decoded pixel digest.
-    pub fn open(
+    pub fn open(source: S, image_length: u64, image_checksum: Digest) -> crate::SetResult<Self> {
+        Self::open_with_provider(source, image_length, image_checksum, None)
+    }
+
+    /// Like [`Self::open`], supplying an optional external [`HashProvider`].
+    pub fn open_with_provider(
         mut source: S,
         image_length: u64,
         image_checksum: Digest,
+        hash_provider: Option<Arc<dyn HashProvider>>,
     ) -> crate::SetResult<Self> {
         crate::trace_io(|| {
             let length = source.len().map_err(codec)?;
@@ -191,11 +208,14 @@ impl<S: ReadAt> SequenceIndex<S> {
             ) else {
                 return Err(bad("sequence index digest algorithm"));
             };
-            if &bytes[..8] != MAGIC || !matches!(bytes[18], 0 | 32 | 96) {
+            if &bytes[..8] != MAGIC || !matches!(bytes[18], 0 | 16 | 32) {
                 return Err(bad("sequence index version/reference width"));
             }
             let suffix_len = usize::from(bytes[18]);
-            if bytes[19..24] != [0; 5] || !slot_matches(&bytes[64..], algo.digest(&bytes[..64])) {
+            let hdr_digest = algo
+                .try_digest(&bytes[..64], hash_provider.as_deref())
+                .map_err(hash_err)?;
+            if bytes[19..24] != [0; 5] || !slot_matches(&bytes[64..], hdr_digest) {
                 return Err(bad("sequence index header/checksum"));
             }
             let count = word(&bytes, 56);
@@ -219,6 +239,7 @@ impl<S: ReadAt> SequenceIndex<S> {
                 count,
                 algo,
                 suffix_len,
+                hash_provider,
             })
         })
     }
@@ -247,7 +268,8 @@ impl<S: ReadAt> SequenceIndex<S> {
             let bytes = &mut storage[..record_len as usize];
             self.source.read_exact_at(at, bytes).map_err(codec)?;
             let (record, checksum) = bytes.split_at(64 + self.suffix_len);
-            if !slot_matches(checksum, record_hash(self.algo, index, record)) {
+            let expected = record_hash(self.algo, index, record, self.hash_provider.as_deref())?;
+            if !slot_matches(checksum, expected) {
                 return Err(bad("sequence index record checksum"));
             }
             let (start, len, reference) = (word(record, 0), word(record, 8), word(record, 16));
@@ -474,6 +496,7 @@ impl<S: ReadAt> Reader<S> {
             chain
         };
 
+        let hash_provider = self.shared_hash_provider();
         let source = self.entry_source(image).map_err(crate::SetError::into_io)?;
         let (mut primary, mut icc) = if ordinal == 0 && mode == ItemMode::VerifiedWithIcc {
             imij::region::RegionReader::open_with_icc(source, limits).map_err(codec)?
@@ -576,7 +599,7 @@ impl<S: ReadAt> Reader<S> {
                 None => None,
             };
             if location.index == ordinal && mode == ItemMode::VerifiedWithIcc {
-                (_, icc) = imij::decode_indexed_nested_with_icc(
+                (_, icc) = imij::decode_indexed_nested_with_icc_and_provider(
                     nested,
                     &outer,
                     reference,
@@ -584,11 +607,20 @@ impl<S: ReadAt> Reader<S> {
                     row,
                     threads,
                     usize::try_from(limits.max_bytes).unwrap_or(usize::MAX),
+                    hash_provider.as_deref(),
                 )
                 .map_err(codec)?;
             } else {
-                imij::decode_indexed_nested(nested, &outer, reference, &mut pixels, row, threads)
-                    .map_err(codec)?;
+                imij::decode_indexed_nested_with_provider(
+                    nested,
+                    &outer,
+                    reference,
+                    &mut pixels,
+                    row,
+                    threads,
+                    hash_provider.as_deref(),
+                )
+                .map_err(codec)?;
             }
             if verify_outer {
                 let ordinal = usize::try_from(location.index).map_err(io::Error::other)?;
@@ -655,7 +687,11 @@ impl<W: Write> Writer<W> {
                 .and_then(|n| n.checked_add(HEADER))
                 .ok_or_else(|| bad("sequence index size"))?;
             let algo = self.hash_algorithm();
-            let image_digest = algo.digest(image);
+            let provider = self.hash_provider().map(|_| ()).is_some();
+            let _ = provider;
+            let image_digest = algo
+                .try_digest(image, self.hash_provider())
+                .map_err(hash_err)?;
             let mut header = [0u8; HEADER as usize];
             header[..8].copy_from_slice(MAGIC);
             header[8..16].copy_from_slice(&(image.len() as u64).to_le_bytes());
@@ -664,14 +700,17 @@ impl<W: Write> Writer<W> {
             header[18] = suffix_len as u8;
             header[24..24 + SLOT].copy_from_slice(&digest_slot(image_digest));
             header[56..64].copy_from_slice(&count.to_le_bytes());
-            let hash = algo.digest(&header[..64]);
+            let hash = algo
+                .try_digest(&header[..64], self.hash_provider())
+                .map_err(hash_err)?;
             header[64..].copy_from_slice(&digest_slot(hash));
-            let mut all = Hasher::new(algo);
+            let mut all = Hasher::try_new(algo, self.hash_provider()).map_err(hash_err)?;
             let summary = Summary::default();
             let metadata = EntryMetadata::default();
+            let shared_provider = self.shared_hash_provider();
             self.insert_stream_with_metadata(key, 0, summary, &metadata, |out| {
                 out.write_all(&header)?;
-                all.update(&header);
+                all.update(&header).map_err(hash_err)?;
                 for index in 0..count {
                     // Use the ordinary selector so malformed nested metadata and
                     // container controls cannot be promoted into a successful cache.
@@ -708,9 +747,10 @@ impl<W: Write> Writer<W> {
                     }
                     bytes[58..62].copy_from_slice(&controls.to_le_bytes());
                     let (record, checksum) = bytes.split_at_mut(64 + suffix_len);
-                    checksum.copy_from_slice(&digest_slot(record_hash(algo, index, record)));
+                    let rec_digest = record_hash(algo, index, record, shared_provider.as_deref())?;
+                    checksum.copy_from_slice(&digest_slot(rec_digest));
                     out.write_all(bytes)?;
-                    all.update(bytes);
+                    all.update(bytes).map_err(hash_err)?;
                 }
                 Ok(())
             })
@@ -718,7 +758,7 @@ impl<W: Write> Writer<W> {
             Ok(SequenceIndexRef {
                 key,
                 length,
-                checksum: all.finish(),
+                checksum: all.finish().map_err(hash_err)?,
             })
         })
     }

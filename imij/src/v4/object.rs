@@ -1,6 +1,7 @@
 use alloc::vec::Vec;
 
 use crate::decode_resources::DecodeSession;
+use crate::hash::HashProvider;
 use crate::{ByteReader, Error, HashAlgorithm, Hasher, put_varint, varint_len};
 
 const WIDTH: usize = 16;
@@ -38,64 +39,100 @@ impl ObjectIntegrity {
 /// Construct this from semantic setup bytes, excluding mutable index slots,
 /// physical offsets and padding. The V4 setup serializer owns that declaration;
 /// callers must not substitute the entire relocatable file header.
+///
+/// Every registered cryptographic family hashes its own setup context at full
+/// algorithm width (`XXH3-128` 16 B, `BLAKE3-256` 32 B, `SHA-256` 32 B,
+/// `SHA-384` 48 B, `SHA-512` 64 B) so post-quantum suites (`SHA-384`/`SHA-512`)
+/// are never weakened by a narrower setup-context hash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SetupContext(
-    [u8; WIDTH],
-    #[cfg(feature = "blake3")] [u8; 32],
-    #[cfg(feature = "sha2")] [u8; 32],
-);
+pub struct SetupContext {
+    xxh3: [u8; WIDTH],
+    blake3: [u8; 32],
+    sha256: Option<[u8; 32]>,
+    sha384: Option<[u8; 48]>,
+    sha512: Option<[u8; 64]>,
+}
+
+const SHA_MASK_256: u8 = 1 << 0;
+const SHA_MASK_384: u8 = 1 << 1;
+const SHA_MASK_512: u8 = 1 << 2;
+const SHA_MASK_ALL: u8 = SHA_MASK_256 | SHA_MASK_384 | SHA_MASK_512;
 
 impl SetupContext {
-    /// Hash an already admitted canonical declaration without allocating.
+    /// Hash an already admitted canonical declaration without allocating
+    /// (built-in `XXH3-128` and `BLAKE3-256` setup contexts).
     pub fn from_declaration(declaration: &[u8]) -> Self {
-        Self::from_parts(&[], declaration)
+        Self::from_parts_with_provider(&[], declaration, None, 0)
+            .expect("built-in setup context hashing is infallible")
     }
 
-    fn from_parts(fields: &[u8], setup: &[u8]) -> Self {
-        let mut hash = Hasher::new(HashAlgorithm::Xxh3_128);
-        hash.update(b"IMI/v1/setup\0");
-        hash.update(fields);
-        hash.update(setup);
-        #[cfg(feature = "blake3")]
-        let strong_blake3 = {
-            let mut hash = blake3::Hasher::new();
-            hash.update(b"IMI/v1/setup-blake3\0");
-            hash.update(fields);
-            hash.update(setup);
-            *hash.finalize().as_bytes()
-        };
-        #[cfg(feature = "sha2")]
-        let strong_sha2 = {
-            use sha2::Digest as _;
-            let mut hash = sha2::Sha256::new();
-            hash.update(b"IMI/v1/setup-sha2\0");
-            hash.update(fields);
-            hash.update(setup);
-            let out: [u8; 32] = hash.finalize().into();
-            out
-        };
-        Self(
-            hash.finish().as_bytes().try_into().unwrap(),
-            #[cfg(feature = "blake3")]
-            strong_blake3,
-            #[cfg(feature = "sha2")]
-            strong_sha2,
-        )
+    /// Like [`Self::from_declaration`], also populating DI-backed SHA-2 setup
+    /// contexts (`SHA-256` 32 B, `SHA-384` 48 B, `SHA-512` 64 B) when
+    /// `provider` accepts those suites.
+    pub fn from_declaration_with_provider(
+        declaration: &[u8],
+        provider: Option<&dyn HashProvider>,
+    ) -> Result<Self, Error> {
+        Self::from_parts_with_provider(&[], declaration, provider, SHA_MASK_ALL)
     }
 
-    pub(super) fn for_encoded_suite(&self, _suite_id: u64) -> &[u8] {
-        #[cfg(feature = "blake3")]
-        if matches!(_suite_id, 2 | 5 | 6) {
-            return &self.1;
+    fn from_parts_with_provider(
+        fields: &[u8],
+        setup: &[u8],
+        provider: Option<&dyn HashProvider>,
+        sha_mask: u8,
+    ) -> Result<Self, Error> {
+        let mut xxh3_h = Hasher::xxh3_128();
+        xxh3_h.update(b"IMI/v1/setup\0")?;
+        xxh3_h.update(fields)?;
+        xxh3_h.update(setup)?;
+        let xxh3: [u8; WIDTH] = xxh3_h.finish()?.as_bytes().try_into().unwrap();
+
+        let mut blake3_h = Hasher::blake3_256();
+        blake3_h.update(b"IMI/v1/setup-blake3\0")?;
+        blake3_h.update(fields)?;
+        blake3_h.update(setup)?;
+        let blake3: [u8; 32] = blake3_h.finish()?.as_bytes().try_into().unwrap();
+
+        let hash_sha = |algo: HashAlgorithm, bit: u8| -> Result<Option<crate::Digest>, Error> {
+            if sha_mask & bit == 0 || provider.is_none() {
+                return Ok(None);
+            }
+            let Some(mut h) = Hasher::try_start_optional(algo, provider)? else {
+                return Ok(None);
+            };
+            h.update(b"IMI/v1/setup-sha2\0")?;
+            h.update(fields)?;
+            h.update(setup)?;
+            Ok(Some(h.finish()?))
+        };
+
+        let sha256 = hash_sha(HashAlgorithm::Sha256, SHA_MASK_256)?
+            .map(|d| d.as_bytes().try_into().unwrap());
+        let sha384 = hash_sha(HashAlgorithm::Sha384, SHA_MASK_384)?
+            .map(|d| d.as_bytes().try_into().unwrap());
+        let sha512 = hash_sha(HashAlgorithm::Sha512, SHA_MASK_512)?
+            .map(|d| d.as_bytes().try_into().unwrap());
+
+        Ok(Self {
+            xxh3,
+            blake3,
+            sha256,
+            sha384,
+            sha512,
+        })
+    }
+
+    pub(super) fn for_encoded_suite(&self, suite_id: u64) -> Option<&[u8]> {
+        match suite_id {
+            1 => Some(&self.xxh3),
+            2 => Some(&self.blake3),
+            3 => self.sha256.as_ref().map(|b| b.as_slice()),
+            4 => self.sha384.as_ref().map(|b| b.as_slice()),
+            5 => self.sha512.as_ref().map(|b| b.as_slice()),
+            16.. => Some(&self.blake3),
+            _ => None,
         }
-        #[cfg(feature = "sha2")]
-        if matches!(_suite_id, 3 | 4) {
-            #[cfg(feature = "blake3")]
-            return &self.2;
-            #[cfg(not(feature = "blake3"))]
-            return &self.1;
-        }
-        &self.0
     }
 
     /// Bind immutable setup to the stored image interpretation. Mutable front
@@ -107,6 +144,71 @@ impl SetupContext {
         coding: crate::Coding,
         color: Option<crate::LossyColor>,
         immutable_setup: &[u8],
+    ) -> Result<Self, Error> {
+        Self::from_image_declaration_masked(info, coding, color, immutable_setup, None, 0)
+    }
+
+    /// Like [`Self::from_image_declaration`], also populating DI-backed SHA-2
+    /// setup contexts (`SHA-256`/`SHA-384`/`SHA-512`) from `provider`.
+    pub fn from_image_declaration_with_provider(
+        info: &crate::ImageInfo,
+        coding: crate::Coding,
+        color: Option<crate::LossyColor>,
+        immutable_setup: &[u8],
+        provider: Option<&dyn HashProvider>,
+    ) -> Result<Self, Error> {
+        Self::from_image_declaration_masked(
+            info,
+            coding,
+            color,
+            immutable_setup,
+            provider,
+            SHA_MASK_ALL,
+        )
+    }
+
+    pub(crate) fn from_image_declaration_for_checks(
+        info: &crate::ImageInfo,
+        coding: crate::Coding,
+        color: Option<crate::LossyColor>,
+        immutable_setup: &[u8],
+        checks: Option<&super::OwnedChecks>,
+        provider: Option<&dyn HashProvider>,
+    ) -> Result<Self, Error> {
+        let mut sha_mask = 0u8;
+        if let Some(c) = checks {
+            let parsed = c.get();
+            for scope in [
+                super::CheckScope::EncodedObject,
+                super::CheckScope::EncodedTile,
+            ] {
+                for d in parsed.list(scope).iter() {
+                    match d.suite_id {
+                        3 => sha_mask |= SHA_MASK_256,
+                        4 => sha_mask |= SHA_MASK_384,
+                        5 => sha_mask |= SHA_MASK_512,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Self::from_image_declaration_masked(
+            info,
+            coding,
+            color,
+            immutable_setup,
+            provider,
+            sha_mask,
+        )
+    }
+
+    fn from_image_declaration_masked(
+        info: &crate::ImageInfo,
+        coding: crate::Coding,
+        color: Option<crate::LossyColor>,
+        immutable_setup: &[u8],
+        provider: Option<&dyn HashProvider>,
+        sha_mask: u8,
     ) -> Result<Self, Error> {
         if coding.is_lossy() != color.is_some() {
             return Err(Error::InvalidInput("V4 coding/color declaration"));
@@ -135,18 +237,18 @@ impl SetupContext {
             put_varint(&mut fields, color as u64);
         }
         put_varint(&mut fields, immutable_setup.len() as u64);
-        Ok(Self::from_parts(&fields, immutable_setup))
+        Self::from_parts_with_provider(&fields, immutable_setup, provider, sha_mask)
     }
 
-    /// Canonical big-endian context bytes.
+    /// Canonical big-endian `XXH3-128` context bytes.
     pub const fn as_bytes(&self) -> &[u8; WIDTH] {
-        &self.0
+        &self.xxh3
     }
 
-    pub(crate) fn encoded_xxh3_128_hash(self) -> Hasher {
-        let mut hash = Hasher::new(HashAlgorithm::Xxh3_128);
-        hash.update(b"IMI/v1/encoded-check\0");
-        hash.update(&self.0);
+    pub(crate) fn encoded_xxh3_128_hash(&self) -> Hasher {
+        let mut hash = Hasher::xxh3_128();
+        let _ = hash.update(b"IMI/v1/encoded-check\0");
+        let _ = hash.update(&self.xxh3);
         hash
     }
 }
@@ -155,7 +257,7 @@ impl SetupContext {
 /// before decoding that object's entropy.
 #[derive(Clone, Copy)]
 pub(crate) struct DeferredDigest<'a> {
-    context: SetupContext,
+    xxh3_context: [u8; WIDTH],
     payload: &'a [u8],
     expected: &'a [u8],
 }
@@ -165,12 +267,14 @@ impl DeferredDigest<'_> {
         &self,
         session: &DecodeSession<C>,
     ) -> Result<(), Error> {
-        let mut hash = self.context.encoded_xxh3_128_hash();
+        let mut hash = Hasher::xxh3_128();
+        hash.update(b"IMI/v1/encoded-check\0")?;
+        hash.update(&self.xxh3_context)?;
         for chunk in self.payload.chunks(HASH_CHUNK) {
             session.adapter_work(chunk.len() as u128)?;
-            hash.update(chunk);
+            hash.update(chunk)?;
         }
-        if hash.finish().as_bytes() != self.expected {
+        if hash.finish()?.as_bytes() != self.expected {
             return Err(Error::Corrupt("V4 encoded check mismatch"));
         }
         Ok(())
@@ -300,6 +404,7 @@ impl<'s, C: Fn() -> bool + Sync> ObjectReader<'s, C> {
         let (integrity_verified, deferred_digest) = if let Some(checks) = &self.checks {
             if defer_unit_digest
                 && unit
+                && self.session.hash_provider().is_none()
                 && self
                     .session
                     .v4_pixel_checks(super::CheckScope::EncodedObject)
@@ -308,7 +413,7 @@ impl<'s, C: Fn() -> bool + Sync> ObjectReader<'s, C> {
                 (
                     false,
                     Some(DeferredDigest {
-                        context: self.context,
+                        xxh3_context: *self.context.as_bytes(),
                         payload: &data[..checked_end],
                         expected: &data[checked_end..total],
                     }),
@@ -400,8 +505,8 @@ pub(crate) fn append_object_parts(
     }
     if mode.trailer_len() != 0 {
         let mut hash = context.encoded_xxh3_128_hash();
-        hash.update(&out[start..]);
-        out.extend_from_slice(hash.finish().as_bytes());
+        hash.update(&out[start..])?;
+        out.extend_from_slice(hash.finish()?.as_bytes());
     }
     Ok(())
 }

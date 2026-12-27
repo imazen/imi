@@ -98,7 +98,7 @@ pub fn check(input: &[u8]) {
     }
 
     let mut base = Writer::new(Vec::new())
-        .with_hash_algorithm(HashAlgorithm::Xxh3_64)
+        .with_hash_algorithm(HashAlgorithm::Xxh3_128)
         .unwrap();
     base.insert(1, 4, 0, Summary::default(), &mut b"base".as_slice())
         .unwrap();

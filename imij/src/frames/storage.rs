@@ -124,6 +124,7 @@ impl FrameDecoder<'static> {
             cur,
             cur_page,
             reference,
+            hash_provider,
         } = decoder;
         Ok(FrameDecoder {
             data: Cow::Owned(data),
@@ -144,6 +145,7 @@ impl FrameDecoder<'static> {
             cur,
             cur_page,
             reference,
+            hash_provider,
         })
     }
 }

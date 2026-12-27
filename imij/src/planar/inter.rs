@@ -701,12 +701,13 @@ impl PlanarFrameEncoder {
     pub fn finish(self) -> Result<Vec<u8>, Error> {
         let (first, duration) = self.first.ok_or(Error::InvalidInput("no frames"))?;
         if self.frames.is_empty() {
-            return crate::checksum::finish_file(
+            return crate::checksum::finish_file_with_provider(
                 first,
                 self.config
                     .coding
                     .checksum()
                     .then_some(self.config.coding.hash_algorithm()),
+                self.config.coding.hash_provider(),
             );
         }
         let mut control = vec![1u8]; // aNIM v1
@@ -721,6 +722,7 @@ impl PlanarFrameEncoder {
             &[(ANIM, control.as_slice())],
             Features::EMPTY,
             self.config.coding.checksum_algorithm(),
+            self.config.coding.hash_provider(),
             &how_far::NoPulse,
         )
     }
@@ -1006,6 +1008,7 @@ impl PlanarSequenceEncoder {
             &[(ANIM, control.as_slice())],
             Features::EMPTY,
             self.config.coding.checksum_algorithm(),
+            self.config.coding.hash_provider(),
             &how_far::NoPulse,
         )
     }

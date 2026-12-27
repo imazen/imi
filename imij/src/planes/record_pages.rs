@@ -1,6 +1,6 @@
 //! Direct record pages: one small root, bounded independently checked leaves.
 use super::*;
-use crate::{ByteReader, HashAlgorithm, Hasher, put_varint};
+use crate::{ByteReader, Hasher, put_varint};
 
 pub(super) const RECORD_TAG: [u8; 4] = *b"pREC";
 pub(super) const PAGE_TAG: [u8; 4] = *b"pIPG";
@@ -404,11 +404,11 @@ pub(super) fn page_digest(
     for n in [first, count, p.data_offset, p.data_bytes] {
         put_varint(&mut context, n)
     }
-    let mut hash = Hasher::new(HashAlgorithm::Xxh3_128);
-    hash.update(b"IMI/v1/plane-record-page\0");
-    hash.update(&context);
-    hash.update(packed);
-    Ok(hash.finish().as_bytes().try_into().unwrap())
+    let mut hash = Hasher::xxh3_128();
+    hash.update(b"IMI/v1/plane-record-page\0")?;
+    hash.update(&context)?;
+    hash.update(packed)?;
+    Ok(hash.finish()?.as_bytes().try_into().unwrap())
 }
 
 #[cfg(all(test, feature = "encode"))]

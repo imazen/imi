@@ -404,7 +404,10 @@ fn streaming_pixel_checksums_do_not_read_or_write_scratch() {
             Ok(0)
         }
     }
-    for algorithm in [imij::HashAlgorithm::Xxh3_64, imij::HashAlgorithm::Xxh3_128] {
+    for algorithm in [
+        imij::HashAlgorithm::Xxh3_128,
+        imij::HashAlgorithm::Blake3_256,
+    ] {
         let bytes = imij::add_pixel_checksum_with(image(), algorithm).unwrap();
         let mut limits = ValidationLimits::default();
         limits.max_scratch_bytes = 0;

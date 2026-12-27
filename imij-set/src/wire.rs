@@ -1,5 +1,5 @@
 use crate::EntryMetadata;
-use imij::{Digest, HashAlgorithm};
+use imij::{Digest, HashAlgorithm, HashProvider};
 use std::io::{self, ErrorKind};
 use std::sync::Arc;
 
@@ -14,6 +14,13 @@ pub(crate) const NONE: u64 = u64::MAX;
 
 pub(crate) fn bad(message: &'static str) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, message)
+}
+
+pub(crate) fn hash_err(error: imij::Error) -> io::Error {
+    match error {
+        imij::Error::Unsupported(msg) => io::Error::new(ErrorKind::Unsupported, msg),
+        other => io::Error::new(ErrorKind::InvalidData, other),
+    }
 }
 
 /// Compact `O(n log n)` unstable heapsort over an arbitrary slice without
@@ -486,7 +493,14 @@ impl Snapshot {
     /// root digest (32-byte slot), entries, level, generation, algorithm id
     /// (padded to 8), then the footer's own digest (32-byte slot) of the
     /// 104 bytes before it.
+    #[cfg(test)]
     pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
+        self.encode_with_provider(None)
+    }
+    pub(crate) fn encode_with_provider(
+        &self,
+        provider: Option<&dyn HashProvider>,
+    ) -> io::Result<Vec<u8>> {
         let mut out = MAGIC.to_vec();
         for n in [self.end, self.previous, self.root.offset, self.root.len] {
             out.extend_from_slice(&n.to_le_bytes());
@@ -497,11 +511,16 @@ impl Snapshot {
         }
         out.push(self.algo.wire());
         out.extend_from_slice(&[0; 7]);
-        out.extend_from_slice(&digest_slot(self.algo.digest(&out)));
+        let digest = self.algo.try_digest(&out, provider).map_err(hash_err)?;
+        out.extend_from_slice(&digest_slot(digest));
         debug_assert_eq!(out.len(), FOOTER);
         Ok(out)
     }
-    pub(crate) fn parse(bytes: &[u8], at: u64) -> io::Result<Self> {
+    pub(crate) fn parse_with_provider(
+        bytes: &[u8],
+        at: u64,
+        provider: Option<&dyn HashProvider>,
+    ) -> io::Result<Self> {
         if bytes.len() != FOOTER || !bytes.starts_with(MAGIC) {
             return Err(bad("archive footer magic/version"));
         }
@@ -528,7 +547,10 @@ impl Snapshot {
         }
         let root_hash = PageHash::from_slot(algo, slot)?;
         let hash = c.take(SLOT)?;
-        let checked = slot_matches(hash, algo.digest(&bytes[..FOOTER - SLOT]));
+        let computed = algo
+            .try_digest(&bytes[..FOOTER - SLOT], provider)
+            .map_err(hash_err)?;
+        let checked = slot_matches(hash, computed);
         c.end()?;
         let root = Node {
             max: None,

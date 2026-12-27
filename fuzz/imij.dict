@@ -97,10 +97,12 @@
 "\x81"
 "\x83"
 "\x84"
-# Registered digest IDs for cSUM/pSUM, scoped checks and archive v2.
-digest_xxh3_64="\x00"
+# Registered digest IDs for cSUM/pSUM, scoped checks and archive v2 (0 retired).
 digest_xxh3_128="\x01"
 digest_blake3_256="\x02"
+digest_sha256="\x03"
+digest_sha384="\x04"
+digest_sha512="\x05"
 
 # V4 header records 31 (parametric CICP) and 33 (planar layout).
 parametric_cicp_record="\x1f"

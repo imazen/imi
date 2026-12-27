@@ -85,7 +85,11 @@ pub(crate) fn verify_interval<R: ReadAt, C: Fn() -> bool + Sync>(
         .checked_add(tile.1.len() as u64)
         .ok_or(Error::TooLarge)?;
     for i in pending {
-        let mut hash = crate::Hasher::new(pieces.algo());
+        let Some(mut hash) =
+            crate::Hasher::try_start_optional(pieces.algo(), session.hash_provider())?
+        else {
+            return Ok(());
+        };
         for (mut at, end) in pieces.segments(i) {
             while at < end {
                 session.adapter_work(0)?;
@@ -93,7 +97,7 @@ pub(crate) fn verify_interval<R: ReadAt, C: Fn() -> bool + Sync>(
                     let n = (end.min(tile_end) - at) as usize;
                     let start = (at - tile.0) as usize;
                     session.adapter_work(n as u128 + 1)?;
-                    hash.update(&tile.1[start..start + n]);
+                    hash.update(&tile.1[start..start + n])?;
                     at += n as u64;
                 } else {
                     let next = if at < tile.0 { end.min(tile.0) } else { end };
@@ -109,12 +113,12 @@ pub(crate) fn verify_interval<R: ReadAt, C: Fn() -> bool + Sync>(
                     session.v4_input(n)?;
                     session.adapter_work(n as u128 + 1)?;
                     source.read_exact_at(at, &mut buffer[..n])?;
-                    hash.update(&buffer[..n]);
+                    hash.update(&buffer[..n])?;
                     at += n as u64;
                 }
             }
         }
-        pieces.check(i, &hash.finish())?;
+        pieces.check(i, &hash.finish()?)?;
     }
     drop(buffer_memory);
     Ok(())
@@ -438,7 +442,12 @@ impl<R: ReadAt> IndexedFile<R> {
                             .get(offset..offset + algo.width())
                             .ok_or(Error::Corrupt("short pSUM"))?,
                     );
-                    pixel_status = crate::PixelChecksumStatus::Pending;
+                    if algo.is_builtin()
+                        || crate::Hasher::try_start_optional(algo, session.hash_provider())?
+                            .is_some()
+                    {
+                        pixel_status = crate::PixelChecksumStatus::Pending;
+                    }
                 }
             }
             if kind == chunks::Kind::Anim {
@@ -488,11 +497,13 @@ impl<R: ReadAt> IndexedFile<R> {
                     &setup,
                     session,
                 )?);
-                let context = super::SetupContext::from_image_declaration(
+                let context = super::SetupContext::from_image_declaration_for_checks(
                     &parsed.header.info,
                     crate::Coding::Lossy,
                     Some(color),
                     &setup,
+                    semantic.checks.as_deref(),
+                    session.hash_provider(),
                 )?;
                 Root::Lossy {
                     setup: semantic,
@@ -665,7 +676,12 @@ impl<R: ReadAt> IndexedFile<R> {
                             .get(offset..offset + algo.width())
                             .ok_or(Error::Corrupt("short pSUM"))?,
                     );
-                    pixel_status = crate::PixelChecksumStatus::Pending;
+                    if algo.is_builtin()
+                        || crate::Hasher::try_start_optional(algo, session.hash_provider())?
+                            .is_some()
+                    {
+                        pixel_status = crate::PixelChecksumStatus::Pending;
+                    }
                 }
             }
             if kind == chunks::Kind::Anim {
@@ -730,7 +746,7 @@ impl<R: ReadAt> IndexedFile<R> {
                     usize::try_from(count).map_err(|_| Error::TooLarge)?,
                     &table_memory,
                 )?;
-                if pieces.set_table(&table)? {
+                if pieces.set_table_with_provider(&table, session.hash_provider())? {
                     Some(FileCheck {
                         pieces,
                         opened: input.used.take().unwrap_or_default(),

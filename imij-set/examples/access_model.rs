@@ -209,8 +209,7 @@ fn main() -> Result<(), Failure> {
                     }
                     for (i, entry) in batch.iter().enumerate() {
                         let (out, rect) = if batched {
-                            if imij::HashAlgorithm::DEFAULT.digest(&buffers[i]) != entry.checksum()
-                            {
+                            if imij::Digest::xxh3_128(&buffers[i]) != entry.checksum() {
                                 return Err("batched entry checksum mismatch".into());
                             }
                             let mut region = RegionReader::open(SliceReader::new(&buffers[i]))?;

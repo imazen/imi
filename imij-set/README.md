@@ -8,7 +8,7 @@ Install the archive CLI with `cargo install --path imij-set --features cli --loc
 or run it in the checkout with `just imij-set`:
 
 ```sh
-imij-set pack --hash blake3-512 images.imijset first.imij second.imij
+imij-set pack --hash blake3-256 images.imijset first.imij second.imij
 imij-set list images.imijset
 imij-set verify images.imijset
 ```

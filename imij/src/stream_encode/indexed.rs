@@ -235,7 +235,7 @@ pub(super) fn stream_unit_object(
     head.extend_from_slice(&id_bytes[..id_len]);
 
     let mut hash = context.encoded_xxh3_128_hash();
-    hash.update(&head);
+    hash.update(&head)?;
     writer.write_all(&head)?;
 
     let mut remaining = entropy_len;
@@ -243,11 +243,11 @@ pub(super) fn stream_unit_object(
     while remaining != 0 {
         let count = remaining.min(REPLAY_BYTES as u64) as usize;
         read_chunk(&mut block[..count])?;
-        hash.update(&block[..count]);
+        hash.update(&block[..count])?;
         writer.write_all(&block[..count])?;
         remaining -= count as u64;
     }
-    writer.write_all(hash.finish().as_bytes())?;
+    writer.write_all(hash.finish()?.as_bytes())?;
     Ok(total_len)
 }
 

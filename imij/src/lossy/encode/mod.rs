@@ -74,7 +74,11 @@ pub(crate) fn encode_lossy_v4_with_progress(
         }
         stages.run(|p| {
             p.check().map_err(|_| Error::Cancelled)?;
-            let out = crate::checksum::finish_file(out, Some(cfg.hash))?;
+            let out = crate::checksum::finish_file_with_provider(
+                out,
+                Some(cfg.hash),
+                cfg.hash_provider.as_ref().map(|p| p.as_dyn()),
+            )?;
             p.check().map_err(|_| Error::Cancelled)?;
             Ok(out)
         })

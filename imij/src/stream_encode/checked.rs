@@ -142,7 +142,7 @@ impl<S: Read + Write + Seek> Pieces<S> {
     ) -> Result<Self, StreamEncodeError> {
         Ok(Self {
             digests: Spool::new(scratch, limit, "group checksum scratch changed")?,
-            hash: crate::Hasher::new(algo),
+            hash: crate::Hasher::try_new(algo, None)?,
             piece_bytes: 0,
             covered: 0,
             log2,
@@ -155,7 +155,7 @@ impl<S: Read + Write + Seek> Pieces<S> {
             .ok_or(Error::TooLarge)?;
         while !bytes.is_empty() {
             let count = ((1u64 << self.log2) - self.piece_bytes).min(bytes.len() as u64) as usize;
-            self.hash.update(&bytes[..count]);
+            self.hash.update(&bytes[..count])?;
             self.piece_bytes += count as u64;
             bytes = &bytes[count..];
             if self.piece_bytes == 1u64 << self.log2 {
@@ -166,8 +166,8 @@ impl<S: Read + Write + Seek> Pieces<S> {
     }
     pub(crate) fn finish_piece(&mut self) -> Result<(), StreamEncodeError> {
         if self.piece_bytes != 0 {
-            self.digests.append(self.hash.finish().as_bytes())?;
-            self.hash.reset();
+            self.digests.append(self.hash.finish()?.as_bytes())?;
+            self.hash.reset()?;
             self.piece_bytes = 0;
         }
         Ok(())

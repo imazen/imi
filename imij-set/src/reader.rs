@@ -1,6 +1,6 @@
 use crate::wire::*;
 use imij::planes::ReadAt;
-use imij::{HashAlgorithm, Hasher};
+use imij::{HashAlgorithm, HashProvider, Hasher};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 use std::io::{self, Write};
@@ -122,6 +122,7 @@ pub struct Reader<S> {
     limits: Limits,
     index_cache: Arc<Mutex<IndexCache>>,
     unpacker: imij::byte_pack::MinlzUnpacker,
+    hash_provider: Option<Arc<dyn HashProvider>>,
 }
 
 // Retain fetched buffers, including merged batches, without copying raw pages.
@@ -212,6 +213,7 @@ impl<S: Clone> Reader<S> {
             limits: self.limits,
             index_cache: Arc::clone(&self.index_cache),
             unpacker: imij::byte_pack::MinlzUnpacker::new(),
+            hash_provider: self.hash_provider.clone(),
         }
     }
 }
@@ -222,7 +224,23 @@ impl<S: ReadAt> Reader<S> {
     /// [`Self::open`] reading the last `tail_bytes` (at least 64 KiB) in its
     /// one read. Index pages inside the tail cost no further read; this
     /// memory is held while the reader lives.
-    pub fn open_with_tail(mut source: S, tail_bytes: u64) -> crate::SetResult<Self> {
+    pub fn open_with_tail(source: S, tail_bytes: u64) -> crate::SetResult<Self> {
+        Self::open_inner(source, tail_bytes, None)
+    }
+    /// Open an archive using an external [`HashProvider`] for DI-only digest
+    /// algorithms (`SHA-256`, `SHA-384`, `SHA-512`) or overrides.
+    pub fn open_with_provider(
+        source: S,
+        tail_bytes: u64,
+        provider: Arc<dyn HashProvider>,
+    ) -> crate::SetResult<Self> {
+        Self::open_inner(source, tail_bytes, Some(provider))
+    }
+    fn open_inner(
+        mut source: S,
+        tail_bytes: u64,
+        hash_provider: Option<Arc<dyn HashProvider>>,
+    ) -> crate::SetResult<Self> {
         crate::trace_io(|| {
             let len = source.len().map_err(source_error)?;
             if len < FOOTER as u64 {
@@ -238,7 +256,11 @@ impl<S: ReadAt> Reader<S> {
             source
                 .read_exact_at(start, &mut tail)
                 .map_err(source_error)?;
-            let snapshot = Snapshot::parse(&tail[tail.len() - FOOTER..], len - FOOTER as u64)?;
+            let snapshot = Snapshot::parse_with_provider(
+                &tail[tail.len() - FOOTER..],
+                len - FOOTER as u64,
+                hash_provider.as_deref(),
+            )?;
             let mut out = Self {
                 source,
                 snapshot,
@@ -249,6 +271,7 @@ impl<S: ReadAt> Reader<S> {
                 limits: Limits::default(),
                 index_cache: Arc::new(Mutex::new(IndexCache::default())),
                 unpacker: imij::byte_pack::MinlzUnpacker::new(),
+                hash_provider,
             };
             out.page(&out.snapshot.clone(), out.snapshot.root, out.snapshot.level)?;
             Ok(out)
@@ -256,7 +279,22 @@ impl<S: ReadAt> Reader<S> {
     }
     /// Find the last valid footer within an explicit tail scan budget after a torn append.
     /// No old bytes are changed. Callers may increase the budget or retain a known snapshot.
-    pub fn recover(mut source: S, max_scan_bytes: u64) -> crate::SetResult<Self> {
+    pub fn recover(source: S, max_scan_bytes: u64) -> crate::SetResult<Self> {
+        Self::recover_inner(source, max_scan_bytes, None)
+    }
+    /// Like [`Self::recover`], supplying an external [`HashProvider`].
+    pub fn recover_with_provider(
+        source: S,
+        max_scan_bytes: u64,
+        provider: Arc<dyn HashProvider>,
+    ) -> crate::SetResult<Self> {
+        Self::recover_inner(source, max_scan_bytes, Some(provider))
+    }
+    fn recover_inner(
+        mut source: S,
+        max_scan_bytes: u64,
+        hash_provider: Option<Arc<dyn HashProvider>>,
+    ) -> crate::SetResult<Self> {
         crate::trace_io(|| {
             let mut unpacker = imij::byte_pack::MinlzUnpacker::new();
             let len = source.len().map_err(source_error)?;
@@ -276,13 +314,18 @@ impl<S: ReadAt> Reader<S> {
                     if !footer.starts_with(MAGIC) {
                         continue;
                     }
-                    if let Ok(snapshot) = Snapshot::parse(footer, start + i as u64) {
+                    if let Ok(snapshot) = Snapshot::parse_with_provider(
+                        footer,
+                        start + i as u64,
+                        hash_provider.as_deref(),
+                    ) {
                         let root = match read_page(
                             &mut source,
                             &mut unpacker,
                             &snapshot,
                             snapshot.root,
                             snapshot.level,
+                            hash_provider.as_deref(),
                         ) {
                             Ok((bytes, _)) => bytes,
                             Err(error) if error.kind() == io::ErrorKind::InvalidData => continue,
@@ -299,6 +342,7 @@ impl<S: ReadAt> Reader<S> {
                             limits: Limits::default(),
                             index_cache: Arc::new(Mutex::new(IndexCache::default())),
                             unpacker,
+                            hash_provider,
                         });
                     }
                 }
@@ -309,6 +353,12 @@ impl<S: ReadAt> Reader<S> {
             }
             Err(bad("no committed footer in recovery budget"))
         })
+    }
+    pub fn hash_provider(&self) -> Option<&dyn HashProvider> {
+        self.hash_provider.as_deref()
+    }
+    pub(crate) fn shared_hash_provider(&self) -> Option<Arc<dyn HashProvider>> {
+        self.hash_provider.clone()
     }
     pub fn snapshot(&self) -> &Snapshot {
         &self.snapshot
@@ -365,6 +415,7 @@ impl<S: ReadAt> Reader<S> {
     }
     fn page(&mut self, segment: &Snapshot, node: Node, level: u8) -> io::Result<Page> {
         let end = add(node.offset, node.len)?;
+        let provider = self.hash_provider.as_deref();
         if node.offset >= self.tail_start && end <= add(self.tail_start, self.tail.len() as u64)? {
             validate_page(
                 &self.tail
@@ -374,6 +425,7 @@ impl<S: ReadAt> Reader<S> {
                 segment.before(),
                 segment.algo,
                 &mut self.unpacker,
+                provider,
             )
         } else if let Some((buf, start, end)) = self.cached_index(node) {
             let page = validate_page(
@@ -383,12 +435,19 @@ impl<S: ReadAt> Reader<S> {
                 segment.before(),
                 segment.algo,
                 &mut self.unpacker,
+                provider,
             )?;
             self.touch_index(node);
             Ok(page)
         } else {
-            let (bytes, page) =
-                read_page(&mut self.source, &mut self.unpacker, segment, node, level)?;
+            let (bytes, page) = read_page(
+                &mut self.source,
+                &mut self.unpacker,
+                segment,
+                node,
+                level,
+                provider,
+            )?;
             self.retain_index(node.offset, bytes)?;
             Ok(page)
         }
@@ -405,7 +464,7 @@ impl<S: ReadAt> Reader<S> {
         self.source
             .read_exact_at(at, &mut bytes)
             .map_err(source_error)?;
-        let prev = Snapshot::parse(&bytes, at)?;
+        let prev = Snapshot::parse_with_provider(&bytes, at, self.hash_provider.as_deref())?;
         if prev.generation.checked_add(1) != Some(current.generation) {
             return Err(bad("generation chain"));
         }
@@ -442,6 +501,9 @@ impl<S: ReadAt> Reader<S> {
                 Some(previous) => crate::Writer::append(sink, previous, previous.end())?,
             };
             let mut writer = writer.with_hash_algorithm(segment.algo)?;
+            if let Some(provider) = self.hash_provider.clone() {
+                writer = writer.with_hash_provider(provider)?;
+            }
             let mut scan = Scan::new(segment);
             while let Some(entry) = crate::trace_io(|| scan.next(self))? {
                 writer.insert_stream_with_metadata(
@@ -763,6 +825,7 @@ impl<S: ReadAt> Reader<S> {
                 before,
                 segment.algo,
                 &mut self.unpacker,
+                self.hash_provider.as_deref(),
             )?;
             visit(*node, page)?;
         }
@@ -931,7 +994,8 @@ impl<S: ReadAt> Reader<S> {
         self.check_public_entry(entry)
             .map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
         let mut buffer = [0; 64 * 1024];
-        let mut hash = Hasher::new(entry.checksum.algorithm());
+        let mut hash = Hasher::try_new(entry.checksum.algorithm(), self.hash_provider.as_deref())
+            .map_err(|e| whereat::at!(crate::SetError::Io(hash_err(e))))?;
         let mut pos = 0;
         while pos < entry.length {
             crate::check_pulse(pulse)?;
@@ -940,12 +1004,16 @@ impl<S: ReadAt> Reader<S> {
             self.source
                 .read_exact_at(off, &mut buffer[..n])
                 .map_err(|e| whereat::at!(crate::SetError::Io(source_error(e))))?;
-            hash.update(&buffer[..n]);
+            hash.update(&buffer[..n])
+                .map_err(|e| whereat::at!(crate::SetError::Io(hash_err(e))))?;
             out.write_all(&buffer[..n])
                 .map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
             pos += n as u64;
         }
-        if hash.finish() != entry.checksum {
+        let got = hash
+            .finish()
+            .map_err(|e| whereat::at!(crate::SetError::Io(hash_err(e))))?;
+        if got != entry.checksum {
             return Err(whereat::at!(crate::SetError::Io(bad(
                 "entry checksum mismatch"
             ))));
@@ -977,7 +1045,9 @@ impl<S: ReadAt> Reader<S> {
             let mut bytes = Vec::new();
             bytes.try_reserve_exact(len).map_err(io::Error::other)?;
             bytes.resize(len, 0);
-            let mut hash = Hasher::new(entry.checksum.algorithm());
+            let mut hash =
+                Hasher::try_new(entry.checksum.algorithm(), self.hash_provider.as_deref())
+                    .map_err(hash_err)?;
             // The caller has already accepted the complete entry in memory. One
             // positional read lets an HTTP ReadAt source use one range request.
             // Keep the digest check before exposing any of the returned bytes.
@@ -986,8 +1056,8 @@ impl<S: ReadAt> Reader<S> {
                     .read_exact_at(entry.offset, &mut bytes)
                     .map_err(source_error)?;
             }
-            hash.update(&bytes);
-            if hash.finish() != entry.checksum {
+            hash.update(&bytes).map_err(hash_err)?;
+            if hash.finish().map_err(hash_err)? != entry.checksum {
                 return Err(bad("entry checksum mismatch"));
             }
             Ok(bytes)
@@ -1090,7 +1160,11 @@ impl<S: ReadAt> Reader<S> {
             reserved(unique.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
         for (idx, &(_, len, digest)) in unique.iter().enumerate() {
             if len == 0 {
-                if Hasher::new(digest.algorithm()).finish() != digest {
+                let empty = digest
+                    .algorithm()
+                    .try_digest(&[], self.hash_provider.as_deref())
+                    .map_err(|e| whereat::at!(crate::SetError::Io(hash_err(e))))?;
+                if empty != digest {
                     return Err(whereat::at!(crate::SetError::Io(bad(
                         "entry checksum mismatch"
                     ))));
@@ -1164,9 +1238,11 @@ impl<S: ReadAt> Reader<S> {
             {
                 crate::check_stop(stop)?;
                 let digest = unique[members[0]].2;
-                let mut hash = Hasher::new(digest.algorithm());
-                hash.update(&buf);
-                if hash.finish() != digest {
+                let got = digest
+                    .algorithm()
+                    .try_digest(&buf, self.hash_provider.as_deref())
+                    .map_err(|e| whereat::at!(crate::SetError::Io(hash_err(e))))?;
+                if got != digest {
                     return Err(whereat::at!(crate::SetError::Io(bad(
                         "entry checksum mismatch"
                     ))));
@@ -1179,9 +1255,11 @@ impl<S: ReadAt> Reader<S> {
                 let (off, len, digest) = unique[uid];
                 let rel = (off - start) as usize;
                 let slice = &buf[rel..rel + len as usize];
-                let mut hash = Hasher::new(digest.algorithm());
-                hash.update(slice);
-                if hash.finish() != digest {
+                let got = digest
+                    .algorithm()
+                    .try_digest(slice, self.hash_provider.as_deref())
+                    .map_err(|e| whereat::at!(crate::SetError::Io(hash_err(e))))?;
+                if got != digest {
                     return Err(whereat::at!(crate::SetError::Io(bad(
                         "entry checksum mismatch"
                     ))));
@@ -1319,8 +1397,10 @@ impl<S: ReadAt> Reader<S> {
             if receipt.trim().is_empty() {
                 return Err(crate::policy::denied());
             }
-            let mut nested = Reader::open(self.bounded_entry_source(&entry))
-                .map_err(crate::SetError::into_io)?;
+            let provider = self.hash_provider.clone();
+            let mut nested =
+                Reader::open_inner(self.bounded_entry_source(&entry), MAX_PAGE as u64, provider)
+                    .map_err(crate::SetError::into_io)?;
             nested.audit_receipt = Some(receipt);
             Ok(nested)
         })
@@ -1346,12 +1426,15 @@ fn validate_page(
     before: u64,
     algo: HashAlgorithm,
     unpacker: &mut imij::byte_pack::MinlzUnpacker,
+    provider: Option<&dyn HashProvider>,
 ) -> io::Result<Page> {
     if node.len < 4
         || node.len > MAX_PAGE as u64
         || add(node.offset, node.len)? > before
         || bytes.len() as u64 != node.len
-        || !node.hash.matches(algo.digest(bytes))
+        || !node
+            .hash
+            .matches(algo.try_digest(bytes, provider).map_err(hash_err)?)
     {
         return Err(bad("index page bounds/checksum"));
     }
@@ -1403,6 +1486,7 @@ fn read_page<S: ReadAt>(
     snapshot: &Snapshot,
     node: Node,
     level: u8,
+    provider: Option<&dyn HashProvider>,
 ) -> io::Result<(Vec<u8>, Page)> {
     if node.len < 4 || node.len > MAX_PAGE as u64 || add(node.offset, node.len)? > snapshot.before()
     {
@@ -1419,6 +1503,7 @@ fn read_page<S: ReadAt>(
         snapshot.before(),
         snapshot.algo,
         unpacker,
+        provider,
     )?;
     Ok((bytes, page))
 }
@@ -1774,7 +1859,7 @@ mod structural_tests {
                     max: None,
                     offset: 0,
                     len: bytes.len() as u64,
-                    hash: algorithm.digest(bytes).into(),
+                    hash: algorithm.try_digest(bytes, None).unwrap().into(),
                     bounds: None,
                     cicp_bounds: None,
                     filename_bounds: None,
@@ -1783,6 +1868,7 @@ mod structural_tests {
                 MAX_PAGE as u64,
                 algorithm,
                 &mut imij::byte_pack::MinlzUnpacker::new(),
+                None,
             )
         };
         let entries = (0..256)
@@ -1792,7 +1878,7 @@ mod structural_tests {
                 offset: 0,
                 length: 0,
                 head: 0,
-                checksum: algorithm.digest(b""),
+                checksum: algorithm.try_digest(b"", None).unwrap(),
                 fields: crate::BlobMetadata {
                     summary: Summary::default(),
                     metadata: crate::EntryMetadata::default(),
@@ -1838,8 +1924,7 @@ mod structural_tests {
                 offset,
                 length: 1,
                 head: 0,
-                checksum: HashAlgorithm::Xxh3_64
-                    .digest(&bytes[offset as usize..offset as usize + 1]),
+                checksum: imij::Digest::xxh3_128(&bytes[offset as usize..offset as usize + 1]),
                 fields: crate::BlobMetadata {
                     summary: Summary::default(),
                     metadata,
@@ -1849,7 +1934,7 @@ mod structural_tests {
                 max: Some(if wrong_max && i == 0 { 0 } else { i + 1 }),
                 offset: bytes.len() as u64,
                 len: data.len() as u64,
-                hash: HashAlgorithm::Xxh3_64.digest(&data).into(),
+                hash: imij::Digest::xxh3_128(&data).into(),
                 bounds: None,
                 cicp_bounds: None,
                 filename_bounds: None,
@@ -1880,7 +1965,7 @@ mod structural_tests {
             max: None,
             offset: bytes.len() as u64,
             len: branch.len() as u64,
-            hash: HashAlgorithm::Xxh3_64.digest(&branch).into(),
+            hash: imij::Digest::xxh3_128(&branch).into(),
             bounds: None,
             cicp_bounds: None,
             filename_bounds: None,
@@ -1893,7 +1978,7 @@ mod structural_tests {
             entries: 2,
             level: 1,
             generation: 1,
-            algo: HashAlgorithm::Xxh3_64,
+            algo: HashAlgorithm::Xxh3_128,
         };
         bytes.extend_from_slice(&footer.encode().unwrap());
         bytes
@@ -1942,7 +2027,7 @@ mod structural_tests {
             offset: 0,
             length: 1,
             head: 0,
-            checksum: HashAlgorithm::Xxh3_64.digest(b"x"),
+            checksum: imij::Digest::xxh3_128(b"x"),
             fields: crate::BlobMetadata {
                 summary,
                 metadata: crate::EntryMetadata::default(),
@@ -1952,7 +2037,7 @@ mod structural_tests {
             max: Some(1),
             offset: 1,
             len: bytes.len() as u64,
-            hash: HashAlgorithm::Xxh3_64.digest(&bytes).into(),
+            hash: imij::Digest::xxh3_128(&bytes).into(),
             bounds: None,
             cicp_bounds: Some(CicpBounds { min: 0, max: 0 }),
             filename_bounds: None,
@@ -1963,8 +2048,9 @@ mod structural_tests {
                 node,
                 0,
                 node.offset + node.len,
-                HashAlgorithm::Xxh3_64,
+                HashAlgorithm::Xxh3_128,
                 &mut imij::byte_pack::MinlzUnpacker::new(),
+                None,
             )
             .unwrap_err()
             .to_string(),
@@ -1981,7 +2067,7 @@ mod structural_tests {
             offset: 0,
             length: 1,
             head: 0,
-            checksum: HashAlgorithm::Xxh3_64.digest(b"x"),
+            checksum: imij::Digest::xxh3_128(b"x"),
             fields: crate::BlobMetadata {
                 summary: Summary::default(),
                 metadata,
@@ -1991,7 +2077,7 @@ mod structural_tests {
             max: Some(1),
             offset: 1,
             len: bytes.len() as u64,
-            hash: HashAlgorithm::Xxh3_64.digest(&bytes).into(),
+            hash: imij::Digest::xxh3_128(&bytes).into(),
             bounds: None,
             cicp_bounds: None,
             filename_bounds: Some(FilenameBounds { min: 0, max: 0 }),
@@ -2002,8 +2088,9 @@ mod structural_tests {
                 node,
                 0,
                 node.offset + node.len,
-                HashAlgorithm::Xxh3_64,
+                HashAlgorithm::Xxh3_128,
                 &mut imij::byte_pack::MinlzUnpacker::new(),
+                None,
             )
             .unwrap_err()
             .to_string(),

@@ -1,15 +1,12 @@
 //! Canonical reconstructed bitmap checksums (SPEC 1.4.1).
-use crate::hash::{Digest, HashAlgorithm, Hasher};
+use crate::hash::{Digest, HashAlgorithm, HashProvider, Hasher};
 use crate::{ByteReader, Error, ImageInfo};
 use alloc::{boxed::Box, vec::Vec};
 
 pub(crate) const PSUM: [u8; 4] = *b"pSUM";
 pub(crate) const MAX_COUNT: u64 = 1_000_000;
 pub(crate) const MAX_PAYLOAD: u64 = 14 + Digest::MAX_RESULT_WIDTH as u64 * MAX_COUNT;
-#[cfg(any(feature = "blake3", feature = "sha2"))]
 pub(crate) const PREFIX_BYTES: usize = 14 + Digest::MAX_RESULT_WIDTH;
-#[cfg(not(any(feature = "blake3", feature = "sha2")))]
-pub(crate) const PREFIX_BYTES: usize = 30;
 pub(crate) fn width_of(algo: HashAlgorithm) -> usize {
     algo.width()
 }
@@ -74,11 +71,28 @@ impl LocatedTable {
 }
 impl Table<'_> {
     pub(crate) fn status(self) -> PixelChecksumStatus {
+        self.status_with_provider(None)
+    }
+    pub(crate) fn status_with_provider(
+        self,
+        provider: Option<&dyn HashProvider>,
+    ) -> PixelChecksumStatus {
         match self {
             Self::Absent => PixelChecksumStatus::Absent,
             Self::Unknown => PixelChecksumStatus::Unsupported,
             Self::Skipped => PixelChecksumStatus::Skipped,
-            Self::Known(..) => PixelChecksumStatus::Pending,
+            Self::Known(_, algo) => {
+                if algo.is_builtin()
+                    || Hasher::try_start_optional(algo, provider)
+                        .ok()
+                        .flatten()
+                        .is_some()
+                {
+                    PixelChecksumStatus::Pending
+                } else {
+                    PixelChecksumStatus::Unsupported
+                }
+            }
         }
     }
     pub(crate) fn skip(self) -> Self {
@@ -111,6 +125,7 @@ impl Table<'_> {
             _ => Ok(None),
         }
     }
+    #[cfg(test)]
     pub(crate) fn verify(
         self,
         ordinal: usize,
@@ -118,7 +133,8 @@ impl Table<'_> {
         pixels: &[u8],
         stride: usize,
     ) -> Result<(), Error> {
-        self.verify_checked(ordinal, info, pixels, stride, || Ok(()))
+        self.verify_checked_with_provider(ordinal, info, pixels, stride, None, || Ok(()))
+            .map(|_| ())
     }
     pub(crate) fn verify_checked(
         self,
@@ -126,23 +142,42 @@ impl Table<'_> {
         info: &ImageInfo,
         pixels: &[u8],
         stride: usize,
-        mut check: impl FnMut() -> Result<(), Error>,
+        check: impl FnMut() -> Result<(), Error>,
     ) -> Result<(), Error> {
+        self.verify_checked_with_provider(ordinal, info, pixels, stride, None, check)
+            .map(|_| ())
+    }
+    /// Verify ordinal `ordinal` using `provider` when supplied; returns `Ok(true)`
+    /// when a digest was verified, `Ok(false)` when absent/skipped/unprovided.
+    pub(crate) fn verify_checked_with_provider(
+        self,
+        ordinal: usize,
+        info: &ImageInfo,
+        pixels: &[u8],
+        stride: usize,
+        provider: Option<&dyn HashProvider>,
+        mut check: impl FnMut() -> Result<(), Error>,
+    ) -> Result<bool, Error> {
         if let Some(expected) = self.expected(ordinal)? {
-            let got = digest_checked(
+            let Some(got) = digest_checked_optional(
                 expected.algorithm(),
                 info,
                 ordinal as u64,
                 pixels,
                 stride,
+                provider,
                 &mut check,
-            )?;
+            )?
+            else {
+                return Ok(false);
+            };
             check()?;
             if got != expected {
                 return Err(MISMATCH);
             }
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 }
 
@@ -213,17 +248,38 @@ pub(crate) struct Raster {
     rows: u32,
 }
 impl Raster {
+    #[cfg(any(test, feature = "std"))]
     pub(crate) fn new(algo: HashAlgorithm, info: &ImageInfo, ordinal: u64) -> Result<Self, Error> {
+        Self::new_with_provider(algo, info, ordinal, None)
+    }
+    pub(crate) fn new_with_provider(
+        algo: HashAlgorithm,
+        info: &ImageInfo,
+        ordinal: u64,
+        provider: Option<&dyn HashProvider>,
+    ) -> Result<Self, Error> {
+        Self::try_new_optional(algo, info, ordinal, provider)?.ok_or(Error::Unsupported(
+            "digest algorithm requires a HashProvider",
+        ))
+    }
+    pub(crate) fn try_new_optional(
+        algo: HashAlgorithm,
+        info: &ImageInfo,
+        ordinal: u64,
+        provider: Option<&dyn HashProvider>,
+    ) -> Result<Option<Self>, Error> {
         let width = checked_row_bytes(info.width as usize, info.bytes_per_pixel())?;
-        let mut hash = Hasher::new(algo);
-        hash.update(&descriptor(info, ordinal));
-        Ok(Self {
+        let Some(mut hash) = Hasher::try_start_optional(algo, provider)? else {
+            return Ok(None);
+        };
+        hash.update(&descriptor(info, ordinal))?;
+        Ok(Some(Self {
             hash,
             width,
             sample_bytes: info.sample.bytes(),
             height: info.height,
             rows: 0,
-        })
+        }))
     }
     pub(crate) fn row(&mut self, row: &[u8]) -> Result<(), Error> {
         self.row_checked(row, &mut || Ok(()))
@@ -245,7 +301,7 @@ impl Raster {
                 block,
                 self.sample_bytes,
                 cfg!(target_endian = "big"),
-            );
+            )?;
         }
         self.rows += 1;
         check()
@@ -254,17 +310,21 @@ impl Raster {
         if self.rows != self.height {
             return Err(Error::Corrupt("pSUM incomplete raster"));
         }
-        Ok(self.hash.finish())
+        self.hash.finish()
     }
 }
 fn checked_row_bytes(width: usize, pixel_bytes: usize) -> Result<usize, Error> {
     width.checked_mul(pixel_bytes).ok_or(Error::TooLarge)
 }
 
-pub(crate) fn canonical_update(hash: &mut Hasher, row: &[u8], sample_bytes: usize, big: bool) {
+pub(crate) fn canonical_update(
+    hash: &mut Hasher,
+    row: &[u8],
+    sample_bytes: usize,
+    big: bool,
+) -> Result<(), Error> {
     if !big || sample_bytes == 1 {
-        hash.update(row);
-        return;
+        return hash.update(row);
     }
     // Byte operations alone preserve signaling NaNs and their payloads.
     let mut block = [0u8; 1024];
@@ -277,8 +337,33 @@ pub(crate) fn canonical_update(hash: &mut Hasher, row: &[u8], sample_bytes: usiz
                 *b = *a;
             }
         }
-        hash.update(&block[..source.len()]);
+        hash.update(&block[..source.len()])?;
     }
+    Ok(())
+}
+
+pub(crate) fn canonical_update_stream(
+    hash: &mut crate::hash::StreamHasher,
+    row: &[u8],
+    sample_bytes: usize,
+    big: bool,
+) -> Result<(), Error> {
+    if !big || sample_bytes == 1 {
+        return hash.update(row);
+    }
+    let mut block = [0u8; 1024];
+    for source in row.chunks(1024) {
+        for (sample, dest) in source
+            .chunks_exact(sample_bytes)
+            .zip(block.chunks_exact_mut(sample_bytes))
+        {
+            for (a, b) in sample.iter().rev().zip(dest.iter_mut()) {
+                *b = *a;
+            }
+        }
+        hash.update(&block[..source.len()])?;
+    }
+    Ok(())
 }
 pub(crate) fn hash_work(info: &ImageInfo) -> Result<u128, Error> {
     (info.width as u128)
@@ -312,8 +397,28 @@ pub(crate) fn digest_with(
     pixels: &[u8],
     stride: usize,
 ) -> Result<Digest, Error> {
-    digest_checked(algo, info, ordinal, pixels, stride, &mut || Ok(()))
+    digest_packed_with_provider(algo, info, ordinal, pixels, stride, None)
 }
+
+pub(crate) fn digest_packed_with_provider(
+    algo: HashAlgorithm,
+    info: &ImageInfo,
+    ordinal: u64,
+    pixels: &[u8],
+    stride: usize,
+    provider: Option<&dyn HashProvider>,
+) -> Result<Digest, Error> {
+    digest_checked_with_provider(
+        algo,
+        info,
+        ordinal,
+        pixels,
+        stride,
+        provider,
+        &mut || Ok(()),
+    )
+}
+
 pub(crate) fn digest_checked(
     algo: HashAlgorithm,
     info: &ImageInfo,
@@ -322,6 +427,32 @@ pub(crate) fn digest_checked(
     stride: usize,
     check: &mut impl FnMut() -> Result<(), Error>,
 ) -> Result<Digest, Error> {
+    digest_checked_with_provider(algo, info, ordinal, pixels, stride, None, check)
+}
+
+pub(crate) fn digest_checked_with_provider(
+    algo: HashAlgorithm,
+    info: &ImageInfo,
+    ordinal: u64,
+    pixels: &[u8],
+    stride: usize,
+    provider: Option<&dyn HashProvider>,
+    check: &mut impl FnMut() -> Result<(), Error>,
+) -> Result<Digest, Error> {
+    digest_checked_optional(algo, info, ordinal, pixels, stride, provider, check)?.ok_or(
+        Error::Unsupported("digest algorithm requires a HashProvider"),
+    )
+}
+
+pub(crate) fn digest_checked_optional(
+    algo: HashAlgorithm,
+    info: &ImageInfo,
+    ordinal: u64,
+    pixels: &[u8],
+    stride: usize,
+    provider: Option<&dyn HashProvider>,
+    check: &mut impl FnMut() -> Result<(), Error>,
+) -> Result<Option<Digest>, Error> {
     check()?;
     let extent = info
         .checked_stride_len(stride)
@@ -329,12 +460,14 @@ pub(crate) fn digest_checked(
     if pixels.len() < extent {
         return Err(Error::InvalidInput("pSUM output buffer too small"));
     }
-    let mut raster = Raster::new(algo, info, ordinal)?;
+    let Some(mut raster) = Raster::try_new_optional(algo, info, ordinal, provider)? else {
+        return Ok(None);
+    };
     for row in pixels.chunks(stride).take(info.height as usize) {
         raster.row_checked(row, check)?;
     }
     check()?;
-    raster.finish()
+    raster.finish().map(Some)
 }
 
 /// A row checksum has a sticky failure: retrying finalization cannot return EOF.
@@ -344,18 +477,44 @@ pub(crate) struct RowCheck {
     result: Option<Result<(), Error>>,
 }
 impl RowCheck {
+    #[cfg(any(test, feature = "std"))]
     pub(crate) fn new(table: Table<'_>, info: &ImageInfo) -> Result<Option<Self>, Error> {
+        Self::new_with_provider(table, info, None)
+    }
+    pub(crate) fn new_with_provider(
+        table: Table<'_>,
+        info: &ImageInfo,
+        provider: Option<&dyn HashProvider>,
+    ) -> Result<Option<Self>, Error> {
         let Some(expected) = table.expected(0)? else {
             return Ok(None);
         };
-        Self::for_digest(expected, info, 0).map(Some)
+        let Some(raster) = Raster::try_new_optional(expected.algorithm(), info, 0, provider)?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            raster: Box::new(raster),
+            expected,
+            result: None,
+        }))
     }
+    #[cfg(feature = "std")]
     pub(crate) fn for_digest(
         expected: Digest,
         info: &ImageInfo,
         ordinal: u64,
     ) -> Result<Self, Error> {
-        let raster = Raster::new(expected.algorithm(), info, ordinal)?;
+        Self::for_digest_with_provider(expected, info, ordinal, None)
+    }
+    #[cfg(feature = "std")]
+    pub(crate) fn for_digest_with_provider(
+        expected: Digest,
+        info: &ImageInfo,
+        ordinal: u64,
+        provider: Option<&dyn HashProvider>,
+    ) -> Result<Self, Error> {
+        let raster = Raster::new_with_provider(expected.algorithm(), info, ordinal, provider)?;
         Ok(Self {
             raster: Box::new(raster),
             expected,
@@ -419,7 +578,18 @@ pub fn digest_planar(
     ordinal: u64,
     planes: &[crate::PlaneSlice<'_>],
 ) -> Result<Digest, Error> {
-    digest_planar_checked(algo, info, ordinal, planes, &mut || Ok(()))
+    digest_planar_with_provider(algo, info, ordinal, planes, None)
+}
+
+/// Canonical planar raster digest using an optional external [`HashProvider`].
+pub fn digest_planar_with_provider(
+    algo: HashAlgorithm,
+    info: &crate::PlanarInfo,
+    ordinal: u64,
+    planes: &[crate::PlaneSlice<'_>],
+    provider: Option<&dyn HashProvider>,
+) -> Result<Digest, Error> {
+    digest_planar_checked_with_provider(algo, info, ordinal, planes, provider, &mut || Ok(()))
 }
 
 pub(crate) fn digest_planar_checked(
@@ -429,18 +599,29 @@ pub(crate) fn digest_planar_checked(
     planes: &[crate::PlaneSlice<'_>],
     check: &mut impl FnMut() -> Result<(), Error>,
 ) -> Result<Digest, Error> {
+    digest_planar_checked_with_provider(algo, info, ordinal, planes, None, check)
+}
+
+pub(crate) fn digest_planar_checked_with_provider(
+    algo: HashAlgorithm,
+    info: &crate::PlanarInfo,
+    ordinal: u64,
+    planes: &[crate::PlaneSlice<'_>],
+    provider: Option<&dyn HashProvider>,
+    check: &mut impl FnMut() -> Result<(), Error>,
+) -> Result<Digest, Error> {
     check()?;
     if planes.len() != info.plane_count() {
         return Err(Error::InvalidInput("planar pSUM plane count mismatch"));
     }
-    let mut hash = Hasher::new(algo);
-    hash.update(b"IMI/v1/pSUM/pl\0\0");
-    hash.update(&info.width().to_le_bytes());
-    hash.update(&info.height().to_le_bytes());
-    hash.update(&info.crop_origin().0.to_le_bytes());
-    hash.update(&info.crop_origin().1.to_le_bytes());
-    hash.update(&[info.plane_count() as u8]);
-    hash.update(&ordinal.to_le_bytes());
+    let mut hash = Hasher::try_new(algo, provider)?;
+    hash.update(b"IMI/v1/pSUM/pl\0\0")?;
+    hash.update(&info.width().to_le_bytes())?;
+    hash.update(&info.height().to_le_bytes())?;
+    hash.update(&info.crop_origin().0.to_le_bytes())?;
+    hash.update(&info.crop_origin().1.to_le_bytes())?;
+    hash.update(&[info.plane_count() as u8])?;
+    hash.update(&ordinal.to_le_bytes())?;
     for (k, spec) in info.planes().iter().enumerate() {
         let (pw, ph) = info.plane_dimensions(k)?;
         let sb = spec.sample().bytes();
@@ -458,39 +639,50 @@ pub(crate) fn digest_planar_checked(
         if slice.stride() < row_bytes || slice.data().len() < extent {
             return Err(Error::InvalidInput("planar pSUM plane buffer too small"));
         }
-        hash.update(&[spec.role().wire_kind()]);
-        hash.update(&spec.role().generic_id().to_le_bytes());
+        hash.update(&[spec.role().wire_kind()])?;
+        hash.update(&spec.role().generic_id().to_le_bytes())?;
         hash.update(&[
             spec.sample() as u8,
             spec.significant_bits(),
             spec.hx(),
             spec.vy(),
-        ]);
-        hash.update(&pw.to_le_bytes());
-        hash.update(&ph.to_le_bytes());
+        ])?;
+        hash.update(&pw.to_le_bytes())?;
+        hash.update(&ph.to_le_bytes())?;
         for y in 0..ph as usize {
             let row = &slice.data()[y * slice.stride()..y * slice.stride() + row_bytes];
             for block in row.chunks(64 * 1024) {
                 check()?;
-                canonical_update(&mut hash, block, sb, cfg!(target_endian = "big"));
+                canonical_update(&mut hash, block, sb, cfg!(target_endian = "big"))?;
             }
         }
     }
     check()?;
-    Ok(hash.finish())
+    hash.finish()
 }
 
 /// Adds a canonical planar `pSUM` chunk (`IMI/v1/pSUM/pl\0\0`) under the default algorithm.
 pub fn add_planar_pixel_checksum(file: Vec<u8>) -> Result<Vec<u8>, Error> {
-    add_planar_pixel_checksum_with(file, HashAlgorithm::DEFAULT)
+    add_planar_pixel_checksum_with_provider(file, HashAlgorithm::DEFAULT, None)
 }
 
 /// Adds a canonical planar `pSUM` chunk (`IMI/v1/pSUM/pl\0\0`) under `algo` to a complete
 /// planar still image, planar animation, or unified planar sequence.
 pub fn add_planar_pixel_checksum_with(
-    mut file: Vec<u8>,
+    file: Vec<u8>,
     algo: HashAlgorithm,
 ) -> Result<Vec<u8>, Error> {
+    add_planar_pixel_checksum_with_provider(file, algo, None)
+}
+
+/// Like [`add_planar_pixel_checksum_with`], using an optional external [`HashProvider`].
+pub fn add_planar_pixel_checksum_with_provider(
+    mut file: Vec<u8>,
+    algo: HashAlgorithm,
+    provider: Option<&dyn HashProvider>,
+) -> Result<Vec<u8>, Error> {
+    // Fail fast if `algo` requires a provider before decoding.
+    let _ = Hasher::try_new(algo, provider)?;
     let session = crate::decode_resources::DecodeSession::new(
         crate::decode_resources::DecodePolicy::default().with_output_limits(crate::Limits::NONE),
     );
@@ -519,7 +711,13 @@ pub fn add_planar_pixel_checksum_with(
             .and_then(|idx| retained.get(&idx).cloned());
         decoder.decode_into_with_reference(&mut canvas, ref_img.as_ref())?;
         let slices = canvas.plane_slices();
-        let digest = digest_planar(algo, canvas.info(), frame.index as u64, &slices)?;
+        let digest = digest_planar_with_provider(
+            algo,
+            canvas.info(),
+            frame.index as u64,
+            &slices,
+            provider,
+        )?;
         payload.extend_from_slice(digest.as_bytes());
         retained.insert(frame.index, canvas.clone());
     }
@@ -538,7 +736,7 @@ pub fn add_planar_pixel_checksum_with(
         .map_err(|_| Error::TooLarge)?;
     file.splice(at..at, chunk);
     if csum {
-        crate::checksum::refinish(file)
+        crate::checksum::refinish_with_provider(file, provider)
     } else {
         Ok(file)
     }
@@ -546,13 +744,24 @@ pub fn add_planar_pixel_checksum_with(
 
 /// Adds a `pSUM` table of `algo` digests of every decoded image to a complete
 /// file without one.
-pub fn add_pixel_checksum_with(mut file: Vec<u8>, algo: HashAlgorithm) -> Result<Vec<u8>, Error> {
+pub fn add_pixel_checksum_with(file: Vec<u8>, algo: HashAlgorithm) -> Result<Vec<u8>, Error> {
+    add_pixel_checksum_with_provider(file, algo, None)
+}
+
+/// Like [`add_pixel_checksum_with`], using an optional external [`HashProvider`].
+pub fn add_pixel_checksum_with_provider(
+    mut file: Vec<u8>,
+    algo: HashAlgorithm,
+    provider: Option<&dyn HashProvider>,
+) -> Result<Vec<u8>, Error> {
+    // Fail fast if `algo` requires a provider before decoding.
+    let _ = Hasher::try_new(algo, provider)?;
     let session = crate::decode_resources::DecodeSession::new(
         crate::decode_resources::DecodePolicy::default().with_output_limits(crate::Limits::NONE),
     );
     let f = crate::v4::file::parse_file(&file, &session)?;
     if f.header.planar.is_some() {
-        return add_planar_pixel_checksum_with(file, algo);
+        return add_planar_pixel_checksum_with_provider(file, algo, provider);
     }
     if !matches!(f.pixelsum, Table::Absent) {
         return Err(Error::InvalidInput("file already has pSUM"));
@@ -585,7 +794,7 @@ pub fn add_pixel_checksum_with(mut file: Vec<u8>, algo: HashAlgorithm) -> Result
     crate::put_varint(&mut payload, count);
     if f.anim.is_none() {
         let mut decoder = crate::StreamDecoder::new(&file).map_err(|err| err.decompose().0)?;
-        let mut raster = Raster::new(algo, decoder.info(), 0)?;
+        let mut raster = Raster::new_with_provider(algo, decoder.info(), 0, provider)?;
         let mut row = Vec::new();
         row.try_reserve_exact(raster.width)
             .map_err(|_| Error::TooLarge)?;
@@ -654,7 +863,15 @@ pub fn add_pixel_checksum_with(mut file: Vec<u8>, algo: HashAlgorithm) -> Result
                 references.insert(frame.index, retained);
             }
             payload.extend_from_slice(
-                digest_with(algo, &info, frame.index as u64, &pixels, info.row_bytes())?.as_bytes(),
+                digest_packed_with_provider(
+                    algo,
+                    &info,
+                    frame.index as u64,
+                    &pixels,
+                    info.row_bytes(),
+                    provider,
+                )?
+                .as_bytes(),
             );
         }
     }
@@ -672,7 +889,7 @@ pub fn add_pixel_checksum_with(mut file: Vec<u8>, algo: HashAlgorithm) -> Result
         .map_err(|_| Error::TooLarge)?;
     file.splice(at..at, chunk);
     if csum {
-        crate::checksum::refinish(file)
+        crate::checksum::refinish_with_provider(file, provider)
     } else {
         Ok(file)
     }
@@ -716,9 +933,10 @@ mod tests {
                     raster.as_ref().map(|r| r.width).map_err(Clone::clone),
                     expected.ok_or(Error::TooLarge)
                 );
-                let digest = 0u64.to_le_bytes();
+                let digest = 0u128.to_be_bytes();
                 assert_eq!(
-                    RowCheck::new(Table::Known(&digest, HashAlgorithm::Xxh3_64), &info).map(|_| ()),
+                    RowCheck::new(Table::Known(&digest, HashAlgorithm::Xxh3_128), &info)
+                        .map(|_| ()),
                     expected.map(|_| ()).ok_or(Error::TooLarge)
                 );
                 assert!(RowCheck::new(Table::Absent, &info).unwrap().is_none());
@@ -734,8 +952,8 @@ mod tests {
             .map(|i| (i * 37) as u8)
             .collect();
         let canonical = [&descriptor(&info, 0)[..], &pixels].concat();
-        let expected = xxhash_rust::xxh3::xxh3_64(&canonical).to_be_bytes();
-        let table = Table::Known(&expected, HashAlgorithm::Xxh3_64);
+        let expected = xxhash_rust::xxh3::xxh3_128(&canonical).to_be_bytes();
+        let table = Table::Known(&expected, HashAlgorithm::Xxh3_128);
         let mut checks = 0;
         table
             .verify_checked(0, &info, &pixels, info.row_bytes(), || {
@@ -860,17 +1078,18 @@ mod tests {
                     }
                 })
                 .collect();
+            let expected128 = xxhash_rust::xxh3::xxh3_128(&bytes).to_be_bytes();
             assert_eq!(
                 digest_with(
-                    HashAlgorithm::Xxh3_64,
+                    HashAlgorithm::Xxh3_128,
                     &info,
                     ordinal,
                     &native,
                     info.row_bytes()
                 )
                 .unwrap()
-                .low_u64(),
-                expected,
+                .as_bytes(),
+                expected128,
                 "canonical {name}"
             );
             let stride = info.row_bytes() + 13;
@@ -882,20 +1101,24 @@ mod tests {
                 dst[..src.len()].copy_from_slice(src);
             }
             assert_eq!(
-                digest_with(HashAlgorithm::Xxh3_64, &info, ordinal, &padded, stride)
+                digest_with(HashAlgorithm::Xxh3_128, &info, ordinal, &padded, stride)
                     .unwrap()
-                    .low_u64(),
-                expected,
+                    .as_bytes(),
+                expected128,
                 "stride {name}"
             );
             let be: Vec<u8> = bytes[34..]
                 .chunks_exact(bps)
                 .flat_map(|p| p.iter().rev().copied())
                 .collect();
-            let mut hash = Hasher::new(HashAlgorithm::Xxh3_64);
-            hash.update(&descriptor(&info, ordinal));
-            canonical_update(&mut hash, &be, bps, true);
-            assert_eq!(hash.finish().low_u64(), expected, "big endian {name}");
+            let mut hash = Hasher::xxh3_128();
+            hash.update(&descriptor(&info, ordinal)).unwrap();
+            canonical_update(&mut hash, &be, bps, true).unwrap();
+            assert_eq!(
+                hash.finish().unwrap().as_bytes(),
+                expected128,
+                "big endian {name}"
+            );
         }
     }
 
@@ -938,25 +1161,33 @@ mod tests {
                         .collect();
                     input.extend_from_slice(&canonical);
                     assert_eq!(
-                        digest_with(HashAlgorithm::Xxh3_64, &info, 0, &pixels, info.row_bytes())
-                            .unwrap()
-                            .low_u64(),
-                        xxhash_rust::xxh3::xxh3_64(&input)
-                    );
-                    assert_eq!(
                         digest(&info, 0, &pixels, info.row_bytes())
                             .unwrap()
                             .as_bytes(),
                         xxhash_rust::xxh3::xxh3_128(&input).to_be_bytes()
                     );
+                    assert_eq!(
+                        digest_with(
+                            HashAlgorithm::Blake3_256,
+                            &info,
+                            0,
+                            &pixels,
+                            info.row_bytes()
+                        )
+                        .unwrap(),
+                        Digest::blake3_256(&input)
+                    );
                     let be: Vec<u8> = canonical
                         .chunks_exact(sample.bytes())
                         .flat_map(|p| p.iter().rev().copied())
                         .collect();
-                    let mut hash = Hasher::new(HashAlgorithm::Xxh3_64);
-                    hash.update(&descriptor(&info, 0));
-                    canonical_update(&mut hash, &be, sample.bytes(), true);
-                    assert_eq!(hash.finish().low_u64(), xxhash_rust::xxh3::xxh3_64(&input));
+                    let mut hash = Hasher::xxh3_128();
+                    hash.update(&descriptor(&info, 0)).unwrap();
+                    canonical_update(&mut hash, &be, sample.bytes(), true).unwrap();
+                    assert_eq!(
+                        hash.finish().unwrap().as_bytes(),
+                        xxhash_rust::xxh3::xxh3_128(&input).to_be_bytes()
+                    );
                 }
             }
         }

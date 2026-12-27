@@ -1212,7 +1212,7 @@ impl PlaneCheck {
                 crate::checksum::digest_of(
                     self.pieces.algo(),
                     [&out[(r.start - a) as usize..(r.end - a) as usize]],
-                )
+                )?
             } else {
                 self.read_covered(source, i)?
             };
@@ -1247,7 +1247,7 @@ fn read_covered<R: ReadAt>(
     source: &mut R,
     i: u64,
 ) -> Result<crate::Digest, Error> {
-    let mut h = crate::Hasher::new(pieces.algo());
+    let mut h = crate::Hasher::try_new(pieces.algo(), None)?;
     let parts = pieces.segments(i);
     let longest = parts.iter().map(|r| r.1 - r.0).max().unwrap_or(0);
     let mut buf = buffer(longest.min(1 << 20) as usize)?;
@@ -1255,11 +1255,11 @@ fn read_covered<R: ReadAt>(
         while pos < end {
             let n = (end - pos).min(buf.len() as u64) as usize;
             source.read_exact_at(pos, &mut buf[..n])?;
-            h.update(&buf[..n]);
+            h.update(&buf[..n])?;
             pos += n as u64;
         }
     }
-    Ok(h.finish())
+    h.finish()
 }
 
 pub(super) fn buffer(n: usize) -> Result<Vec<u8>, Error> {
@@ -1669,10 +1669,10 @@ mod tests {
     #[test]
     fn primary_prefix_covers_every_supported_table_count_boundary() {
         for count in [1u64, 127, 128, 16383, 16384, 262143, 262144, 1_000_000] {
-            let mut payload = vec![1, 0, 8, 0];
+            let mut payload = vec![1, 1, 16, 0];
             crate::put_varint(&mut payload, count);
-            let payload_len = payload.len() as u64 + count * 8;
-            payload.extend_from_slice(&0u64.to_le_bytes());
+            let payload_len = payload.len() as u64 + count * 16;
+            payload.extend_from_slice(&[0u8; 16]);
             let mut bytes = b"pSUM".to_vec();
             crate::put_varint(&mut bytes, payload_len + 1);
             bytes.extend_from_slice(&payload);
@@ -1722,12 +1722,12 @@ mod tests {
             at,
             16,
             k,
-            crate::HashAlgorithm::Xxh3_64.wire(),
+            crate::HashAlgorithm::Xxh3_128.wire(),
             covered_len + 16,
         )
         .unwrap();
         pieces.set_owned_table(crate::checksum::OwnedTable {
-            algo: crate::HashAlgorithm::Xxh3_64,
+            algo: crate::HashAlgorithm::Xxh3_128,
             width: 8,
             log2: k,
             covered_len,

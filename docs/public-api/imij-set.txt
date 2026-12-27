@@ -3,6 +3,7 @@ pub use imij_set::At
 pub use imij_set::Digest
 pub use imij_set::EntryMetadata
 pub use imij_set::HashAlgorithm
+pub use imij_set::HashProvider
 pub use imij_set::NoPulse
 pub use imij_set::Pulse
 pub use imij_set::Stop
@@ -85,7 +86,8 @@ pub fn imij_set::BlobMetadata::with_filename(self, alloc::string::String) -> imi
 pub fn imij_set::BlobMetadata::with_score(self, &str, f64, &str, imij_set::BlobRef) -> imij_set::SetResult<Self>
 pub struct imij_set::BlobRef
 impl imij_set::BlobRef
-pub fn imij_set::BlobRef::for_bytes(u64, imij::hash::HashAlgorithm, &[u8]) -> Self
+pub fn imij_set::BlobRef::for_bytes(u64, imij::hash::HashAlgorithm, &[u8]) -> imij_set::SetResult<Self>
+pub fn imij_set::BlobRef::for_bytes_with_provider(u64, imij::hash::HashAlgorithm, &[u8], core::option::Option<&dyn imij::hash::HashProvider>) -> imij_set::SetResult<Self>
 pub fn imij_set::BlobRef::key(self) -> u64
 pub struct imij_set::CicpListing(_)
 impl imij_set::CicpListing
@@ -185,17 +187,20 @@ pub fn imij_set::Reader<S>::filename_listing(&mut self, &str) -> imij_set::SetRe
 pub fn imij_set::Reader<S>::get(&mut self, u64) -> imij_set::SetResult<core::option::Option<imij_set::Entry>>
 pub fn imij_set::Reader<S>::get_many(&mut self, &[u64]) -> imij_set::SetResult<alloc::vec::Vec<core::option::Option<imij_set::Entry>>>
 pub fn imij_set::Reader<S>::get_many_with_stop(&mut self, &[u64], &dyn enough::Stop) -> imij_set::SetResult<alloc::vec::Vec<core::option::Option<imij_set::Entry>>>
+pub fn imij_set::Reader<S>::hash_provider(&self) -> core::option::Option<&dyn imij::hash::HashProvider>
 pub fn imij_set::Reader<S>::into_inner(self) -> S
 pub fn imij_set::Reader<S>::listing(&mut self) -> imij_set::SetResult<imij_set::Listing>
 pub fn imij_set::Reader<S>::listing_from(&mut self, u64) -> imij_set::SetResult<imij_set::Listing>
 pub fn imij_set::Reader<S>::open(S) -> imij_set::SetResult<Self>
 pub fn imij_set::Reader<S>::open_governed_scope(&mut self, u64, imij_set::EvaluationRun<'_>, &mut impl imij_set::HeldOutAccess) -> imij_set::SetResult<imij_set::Reader<imij_set::EntrySource<'_, S>>>
+pub fn imij_set::Reader<S>::open_with_provider(S, u64, alloc::rcs::arc::Arc<dyn imij::hash::HashProvider>) -> imij_set::SetResult<Self>
 pub fn imij_set::Reader<S>::open_with_tail(S, u64) -> imij_set::SetResult<Self>
 pub fn imij_set::Reader<S>::read_entries_bounded(&mut self, &[&imij_set::Entry], usize) -> imij_set::SetResult<alloc::vec::Vec<alloc::vec::Vec<u8>>>
 pub fn imij_set::Reader<S>::read_entries_bounded_with_stop(&mut self, &[&imij_set::Entry], usize, &dyn enough::Stop) -> imij_set::SetResult<alloc::vec::Vec<alloc::vec::Vec<u8>>>
 pub fn imij_set::Reader<S>::read_entry_bounded(&mut self, &imij_set::Entry, usize) -> imij_set::SetResult<alloc::vec::Vec<u8>>
 pub fn imij_set::Reader<S>::read_entry_bounded_with_stop(&mut self, &imij_set::Entry, usize, &dyn enough::Stop) -> imij_set::SetResult<alloc::vec::Vec<u8>>
 pub fn imij_set::Reader<S>::recover(S, u64) -> imij_set::SetResult<Self>
+pub fn imij_set::Reader<S>::recover_with_provider(S, u64, alloc::rcs::arc::Arc<dyn imij::hash::HashProvider>) -> imij_set::SetResult<Self>
 pub fn imij_set::Reader<S>::snapshot(&self) -> &imij_set::Snapshot
 pub fn imij_set::Reader<S>::with_limits(self, imij_set::Limits) -> Self
 impl<S: imij::planes::io::ReadAt> imij_set::Reader<S>
@@ -220,6 +225,7 @@ pub fn imij_set::SequenceIndex<S>::get(&mut self, u64) -> imij_set::SetResult<im
 pub fn imij_set::SequenceIndex<S>::image_count(&self) -> u64
 pub fn imij_set::SequenceIndex<S>::into_inner(self) -> S
 pub fn imij_set::SequenceIndex<S>::open(S, u64, imij::hash::Digest) -> imij_set::SetResult<Self>
+pub fn imij_set::SequenceIndex<S>::open_with_provider(S, u64, imij::hash::Digest, core::option::Option<alloc::rcs::arc::Arc<dyn imij::hash::HashProvider>>) -> imij_set::SetResult<Self>
 pub struct imij_set::SequenceIndexRef
 impl imij_set::SequenceIndexRef
 pub fn imij_set::SequenceIndexRef::checksum(&self) -> imij::hash::Digest
@@ -255,6 +261,7 @@ impl<W: core::io::write::Write> imij_set::Writer<W>
 pub fn imij_set::Writer<W>::append(W, &imij_set::Snapshot, u64) -> imij_set::SetResult<Self>
 pub fn imij_set::Writer<W>::finish(self) -> imij_set::SetResult<(W, imij_set::Snapshot)>
 pub fn imij_set::Writer<W>::hash_algorithm(&self) -> imij::hash::HashAlgorithm
+pub fn imij_set::Writer<W>::hash_provider(&self) -> core::option::Option<&dyn imij::hash::HashProvider>
 pub fn imij_set::Writer<W>::insert<R: alloc::io::read::Read>(&mut self, u64, u64, u64, imij_set::Summary, &mut R) -> imij_set::SetResult<()>
 pub fn imij_set::Writer<W>::insert_blob(&mut self, u64, &imij_set::BlobMetadata, &[u8]) -> imij_set::SetResult<imij_set::BlobRef>
 pub fn imij_set::Writer<W>::insert_blob_stream<F>(&mut self, u64, u64, &imij_set::BlobMetadata, F) -> imij_set::SetResult<imij_set::BlobRef> where F: core::ops::function::FnOnce(&mut dyn core::io::write::Write) -> core::io::error::Result<()>
@@ -265,6 +272,7 @@ pub fn imij_set::Writer<W>::insert_with_metadata<R: alloc::io::read::Read>(&mut 
 pub fn imij_set::Writer<W>::insert_with_stop<R: alloc::io::read::Read>(&mut self, u64, u64, u64, imij_set::Summary, &imij::item_metadata::ItemMetadata, &mut R, &dyn enough::Stop) -> imij_set::SetResult<()>
 pub fn imij_set::Writer<W>::new(W) -> Self
 pub fn imij_set::Writer<W>::with_hash_algorithm(self, imij::hash::HashAlgorithm) -> imij_set::SetResult<Self>
+pub fn imij_set::Writer<W>::with_hash_provider(self, alloc::rcs::arc::Arc<dyn imij::hash::HashProvider>) -> imij_set::SetResult<Self>
 pub fn imij_set::Writer<W>::with_index_placement(self, imij_set::IndexPlacement) -> imij_set::SetResult<Self>
 pub fn imij_set::Writer<W>::with_packed_index(self, bool) -> imij_set::SetResult<Self>
 impl<W: core::io::write::Write> imij_set::Writer<W>

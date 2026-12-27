@@ -219,7 +219,7 @@ impl StreamSum {
             algo,
             hold: hold.div_ceil(1 << log2) << log2,
             held: Vec::new(),
-            hash: crate::Hasher::new(algo),
+            hash: crate::Hasher::try_new(algo, None)?,
             piece: 0,
             covered: 0,
             digests: Range::new(
@@ -250,7 +250,7 @@ impl StreamSum {
         let size = 1u64 << self.log2;
         while !bytes.is_empty() {
             let n = (size - self.piece).min(bytes.len() as u64) as usize;
-            self.hash.update(&bytes[..n]);
+            self.hash.update(&bytes[..n])?;
             self.piece += n as u64;
             bytes = &bytes[n..];
             if self.piece == size {
@@ -265,9 +265,9 @@ impl StreamSum {
         x: &mut X,
     ) -> Result<(), crate::stream_encode::StreamEncodeError> {
         if self.piece != 0 {
-            let d = self.hash.finish();
+            let d = self.hash.finish()?;
             self.digests.append(x, d.as_bytes()).await?;
-            self.hash.reset();
+            self.hash.reset()?;
             self.piece = 0;
         }
         Ok(())
@@ -287,7 +287,7 @@ impl StreamSum {
         self.end_piece(x).await?;
         let mut first = Vec::new();
         for piece in self.held.chunks(1 << self.log2) {
-            first.extend_from_slice(crate::checksum::digest_of(self.algo, [piece]).as_bytes());
+            first.extend_from_slice(crate::checksum::digest_of(self.algo, [piece])?.as_bytes());
         }
         let payload = (first.len() as u64)
             .checked_add(self.digests.len)
@@ -467,11 +467,7 @@ impl<X: StreamIo> PassIo for Drive<'_, X> {
     }
 
     async fn store<'a>(&'a mut self, kind: Spooled, rec: &'a [u8]) -> Result<(), Error> {
-        let entry = (
-            self.spool.len,
-            rec.len(),
-            crate::checksum::digest_of(crate::HashAlgorithm::Xxh3_64, [rec]),
-        );
+        let entry = (self.spool.len, rec.len(), crate::Digest::xxh3_128(rec));
         match kind {
             Spooled::Exact => self.exact_at.push(entry),
             Spooled::Dc => self.dc_at.push(entry),
@@ -496,7 +492,7 @@ impl<X: StreamIo> PassIo for Drive<'_, X> {
         if let Err(e) = index.read_before(self.x, self.spool.start + at, buf).await {
             return Err(self.fail(e));
         }
-        if crate::checksum::digest_of(crate::HashAlgorithm::Xxh3_64, [&buf[..]]) != digest {
+        if crate::Digest::xxh3_128(&buf[..]) != digest {
             return Err(Error::InvalidInput("bounded lossy exact scratch changed"));
         }
         Ok(())

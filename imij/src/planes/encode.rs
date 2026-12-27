@@ -771,7 +771,8 @@ impl PlaneSetBuilder {
             k,
             algo,
             width,
-        );
+            None,
+        )?;
         debug_assert_eq!(chunk.len() as u64, table);
         self.bytes
             .try_reserve(chunk.len())
