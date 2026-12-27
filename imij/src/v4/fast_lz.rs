@@ -113,9 +113,9 @@ pub enum FastLzPreset {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum FastLzBackend {
-    /// Automatic backend selection: MinLZ for `UltraFast`/`CompactFast`
-    /// (fastest encode), `misa77` for `Light`/`Heavy` (peak zero-alloc decode),
-    /// and per-group smallest between `misa77` and MinLZ on `Compact`.
+    /// Automatic backend selection: MinLZ for `UltraFast`/`CompactFast`/`Compact`
+    /// (fastest encode + PivCo-Shaped `SmallestSimd` entropy coding), and
+    /// `misa77` for `Light`/`Heavy` (peak zero-alloc LZ77 decode).
     #[default]
     Auto,
     /// Pure-safe `misa77` (`method 4`) across all tiers.
@@ -201,14 +201,15 @@ impl FastLzPreset {
         matches!(self, Self::Heavy)
     }
 
-    /// Whether `Auto` backend routes directly to MinLZ for peak encode speed.
+    /// Whether `Auto` backend routes directly to MinLZ for peak encode speed
+    /// and PivCo-Shaped entropy coding.
     const fn auto_prefers_minlz(self) -> bool {
-        matches!(self, Self::UltraFast | Self::CompactFast)
+        matches!(self, Self::UltraFast | Self::CompactFast | Self::Compact)
     }
 
     /// Whether `Auto` backend compares both `misa77` and MinLZ per group.
     const fn auto_compare_both(self) -> bool {
-        matches!(self, Self::Compact)
+        false
     }
 
     /// Whether groups use planar per-row predictor filters rather than PGD.
@@ -3271,7 +3272,10 @@ fn encode_group_exact(
             continue;
         }
         if !exhaustive
-            && !matches!(spec.id, FILTER_PALETTE | FILTER_BYTE_PLANES_SMART)
+            && !matches!(
+                spec.id,
+                FILTER_PALETTE | FILTER_BYTE_PLANES_SMART | FILTER_RAW
+            )
             && estimated_filter_cost(filtered) > natural_cost
         {
             continue;
@@ -3333,11 +3337,11 @@ fn compress_minlz_packet(
     if let Some(level) = preset.minlz_level() {
         minlz.set_simd_knobs(preset.minlz_simd_knobs());
         encode_minlz_block(minlz, pkt, filtered, level, pulse)?;
-        // On high-entropy photo strips where classic SuperFast LZ77 saves <30%,
+        // On photo/continuous strips where classic SuperFast LZ77 saves <55%,
         // try a pure PivCo-Huffman literals-only SIMD block (~2.6 GB/s C, ~15 GB/s D).
         if matches!(preset, FastLzPreset::UltraFast | FastLzPreset::Light)
             && filtered.len() >= 32_768
-            && (pkt.len() - prefix) * 100 >= filtered.len() * 70
+            && (pkt.len() - prefix) * 100 >= filtered.len() * 45
         {
             minlz_simd.clear();
             encode_minlz_block(
@@ -3347,7 +3351,7 @@ fn compress_minlz_packet(
                 super::minlz::encode::Level::SuperFastSimd,
                 pulse,
             )?;
-            if minlz_simd.len() * 100 < (pkt.len() - prefix) * 90 {
+            if minlz_simd.len() * 100 < (pkt.len() - prefix) * 92 {
                 pkt.truncate(prefix);
                 pkt.extend_from_slice(minlz_simd);
             }

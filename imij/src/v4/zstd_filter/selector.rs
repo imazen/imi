@@ -211,10 +211,14 @@ pub(crate) fn select_group_candidate_rect_with_mode(
     // Keep only the winning body while traversing the registry.
     let mut screen = dict::GroupCompressor::new(level.min(1));
     let mut best = None;
+    let mut raw_screen_len: Option<usize> = None;
     let mut consider = |candidate: Candidate| -> Result<(), Error> {
         check_cancel(pulse)?;
         if candidate.body.len() <= MAX_ZSTD_GROUP_RAW_BYTES {
             let len = screen.compressed_len_with_pulse(&candidate.body, pulse)?;
+            if candidate.filter == FILTER_RAW {
+                raw_screen_len = Some(len);
+            }
             if best.as_ref().is_none_or(|&(_, best_len)| len < best_len) {
                 best = Some((candidate, len));
             }
@@ -306,7 +310,44 @@ pub(crate) fn select_group_candidate_rect_with_mode(
         sample,
         pulse,
     )?;
-    let (winner, _) = best.ok_or(Error::TooLarge)?;
+    let (mut winner, best_screen_len) = best.ok_or(Error::TooLarge)?;
+    // Zstd L1's fast hash table can under-rate `FILTER_RAW` on multi-byte
+    // samples (e.g. 16-bit HDR with exact 6-byte pixel repeats) relative to
+    // spatial predictors that gain less at higher levels. Re-rank `FILTER_RAW`
+    // against the L1 winner at L5 when it screened within 35% of the winner.
+    if full
+        && level >= 5
+        && winner.filter != FILTER_RAW
+        && let Some(raw_len) = raw_screen_len
+        && (raw_len as u64) * 100 <= (best_screen_len as u64) * 135
+        && let Some(raw_spec) = registry::lookup(FILTER_RAW)
+    {
+        let mut raw_body = Vec::new();
+        if raw_spec
+            .forward(
+                pixels,
+                stride,
+                width,
+                height,
+                channels,
+                sample,
+                &mut raw_body,
+                pulse,
+            )
+            .is_ok()
+            && raw_body.len() <= MAX_ZSTD_GROUP_RAW_BYTES
+        {
+            let mut rerank = dict::GroupCompressor::new(level.min(5));
+            let win_l5 = rerank.compressed_len_with_pulse(&winner.body, pulse)?;
+            let raw_l5 = rerank.compressed_len_with_pulse(&raw_body, pulse)?;
+            if raw_l5 < win_l5 {
+                winner = Candidate {
+                    filter: FILTER_RAW,
+                    body: raw_body,
+                };
+            }
+        }
+    }
     check_cancel(pulse)?;
     let packet = winner.emit_pulse(level, pulse)?;
     check_cancel(pulse)?;
