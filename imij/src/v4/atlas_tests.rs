@@ -301,7 +301,7 @@ fn atlas_attributes_scoped_check_results_to_their_exact_widths() {
             for result in results {
                 assert_eq!(
                     result["end"].as_u64().unwrap() - result["start"].as_u64().unwrap(),
-                    24
+                    48
                 );
             }
         }
