@@ -18,7 +18,16 @@ pub(crate) struct RawWriter {
 
 #[cfg(feature = "encode")]
 impl RawWriter {
+    pub(crate) fn with_capacity(bytes: usize) -> Self {
+        Self {
+            buf: Vec::with_capacity(bytes),
+            acc: 0,
+            n: 0,
+        }
+    }
+
     /// Appends the low `n` (<= 32) bits of `v`.
+    #[inline(always)]
     pub(crate) fn put(&mut self, v: u32, n: u32) {
         debug_assert!(n <= 32 && (n == 32 || v >> n == 0));
         self.acc |= (v as u64) << self.n;
@@ -29,6 +38,19 @@ impl RawWriter {
             // The field's bits above the emitted word are not retained by
             // the left shift. Keep them for the next word; self.n < n <= 32.
             self.acc = u64::from(v) >> (n - self.n);
+        }
+    }
+
+    /// Appends the low `n` (<= 57) bits of `v`.
+    #[inline(always)]
+    pub(crate) fn put_u64(&mut self, v: u64, n: u32) {
+        debug_assert!(n <= 57 && (v >> n) == 0);
+        self.acc |= v << self.n;
+        self.n += n;
+        if self.n >= 64 {
+            self.buf.extend_from_slice(&self.acc.to_le_bytes());
+            self.n -= 64;
+            self.acc = v >> (n - self.n);
         }
     }
 
@@ -127,5 +149,33 @@ mod tests {
             pos += n as u64;
         }
         assert_eq!(get(&buf, pos + 100, 20), 0);
+    }
+
+    #[test]
+    fn put_u64_matches_put_at_all_phases() {
+        let mut s = 0x9e37_79b9_7f4a_7c15u64;
+        for prefix in 0..64u32 {
+            let mut a = RawWriter::with_capacity(64);
+            let mut b = RawWriter::default();
+            for _ in 0..prefix {
+                a.put(1, 1);
+                b.put(1, 1);
+            }
+            for i in 0..512u32 {
+                s ^= s >> 12;
+                s ^= s << 25;
+                s ^= s >> 27;
+                let n = i % 58;
+                let v = if n == 0 { 0 } else { s & ((1u64 << n) - 1) };
+                a.put_u64(v, n);
+                if n <= 32 {
+                    b.put(v as u32, n);
+                } else {
+                    b.put(v as u32, 32);
+                    b.put((v >> 32) as u32, n - 32);
+                }
+            }
+            assert_eq!(a.finish(), b.finish(), "prefix {prefix}");
+        }
     }
 }

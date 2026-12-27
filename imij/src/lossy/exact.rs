@@ -285,6 +285,53 @@ fn block_residuals(
         let (y0, bh) = (by * 8, (h - by * 8).min(8));
         for bx in 0..bw {
             let (x0, bwd) = (bx * 8, (w - bx * 8).min(8));
+            if bh == 8 && bwd == 8 {
+                if bpp == 3 {
+                    for dy in 0..8 {
+                        let row = &px[(y0 + dy) * stride + x0 * 3..][..24];
+                        for (dx, p) in row.as_chunks::<3>().0.iter().enumerate() {
+                            let g = p[1] as i32;
+                            ch[0][dy][dx] = g;
+                            ch[1][dy][dx] = p[0] as i32 - g;
+                            ch[2][dy][dx] = p[2] as i32 - g;
+                        }
+                    }
+                } else {
+                    for dy in 0..8 {
+                        let row = &px[(y0 + dy) * stride + x0 * 4..][..32];
+                        for (dx, p) in row.as_chunks::<4>().0.iter().enumerate() {
+                            let g = p[1] as i32;
+                            ch[0][dy][dx] = g;
+                            ch[1][dy][dx] = p[0] as i32 - g;
+                            ch[2][dy][dx] = p[2] as i32 - g;
+                        }
+                    }
+                }
+                for (c, v) in ch.iter().enumerate() {
+                    let start = if c == 0 { 128 } else { 0 };
+                    res[0] = (v[0][0] - start + 512) as u16;
+                    for dx in 1..8 {
+                        res[dx] = (v[0][dx] - v[0][dx - 1] + 512) as u16;
+                    }
+                    for dy in 1..8 {
+                        let cur = &v[dy];
+                        let prev = &v[dy - 1];
+                        let base = dy * 8;
+                        res[base] = (cur[0] - prev[0] + 512) as u16;
+                        for dx in 1..8 {
+                            let a = cur[dx - 1];
+                            let b = prev[dx];
+                            let d = prev[dx - 1];
+                            let pred = (a + b - d).clamp(a.min(b), a.max(b));
+                            res[base + dx] = (cur[dx] - pred + 512) as u16;
+                        }
+                    }
+                    if !f(by * bw + bx, c, &res) {
+                        break;
+                    }
+                }
+                continue;
+            }
             for dy in 0..bh {
                 let row = &px[(y0 + dy) * stride + x0 * bpp..][..bwd * bpp];
                 for (dx, p) in row.chunks_exact(bpp).enumerate() {
