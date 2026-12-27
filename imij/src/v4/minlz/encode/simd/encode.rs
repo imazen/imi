@@ -24,6 +24,7 @@ use alloc::vec::Vec;
 use super::super::format::{put_uvarint, put_uvarint_at};
 use super::super::load_store::{load8, load64};
 use super::super::{Tables, alloc_array};
+use super::parse_best::BestTables;
 use crate::Error as ImijError;
 use crate::v4::minlz::pivco;
 use crate::v4::minlz::{
@@ -62,6 +63,9 @@ const RECORD_MAX: usize = 1 + 5 * 3 + 68 + 17 + 88 + 128;
 pub(super) const TABLE_BITS: usize = 64 * 8;
 /// The step of the literal block splits of LevelSmallestSIMD.
 const LIT_SEG: usize = 8192;
+
+/// What `op_cost(n)` adds to the cost of an operation in `SmallestSimd`, in bits.
+pub(super) const OP_COSTS: [usize; 5] = [0, 4, 8, 16, 32];
 
 /// The size of the class lengths of each layout.
 const CLASS_BYTES: [usize; 6] = [11, 6, 12, 8, 7, 5];
@@ -108,6 +112,12 @@ pub(crate) struct Knobs {
     pub(crate) shape_tables: bool,
     /// Emits SIMD chunks of at most `16,384` ops instead of `32,768` (`minio/minlz#154`).
     pub(crate) small_chunks: bool,
+    /// Emits a pure PivCo-Huffman literals-only SIMD block with zero LZ77 operations
+    /// (`minio/minlz#145`, wire-exact MinLZ v1.1).
+    pub(crate) literals_only: bool,
+    /// Operation cost penalty step `0..=4` (`0/4/8/16/32` bits) for `SmallestSimd`
+    /// (`minio/minlz#145`). Step `2` trades ~0.1–0.3% size for +28–39% decode speed on photos.
+    pub(crate) op_cost: u8,
 }
 
 /// A table with its code lengths and its serialized form.
@@ -172,6 +182,7 @@ pub(crate) struct Scratch {
     chunk_recs: Vec<u8>,
     split: LitSplit,
     pub(super) c: Coder,
+    best_tables: Option<Box<BestTables>>,
 }
 
 impl Scratch {
@@ -200,6 +211,7 @@ impl Scratch {
                 hist: alloc_array()?,
                 sample: alloc_array()?,
             },
+            best_tables: None,
         }))
     }
 }
@@ -450,6 +462,10 @@ impl<'a> Encoder<'a> {
         F: FnMut() -> Result<(), crate::Error>,
     {
         assert!(src.len() > MIN_SAVING);
+        if self.knobs.literals_only {
+            self.literals_only(src, level);
+            return Ok(());
+        }
         let delta = if level & LEVEL_DELTA != 0 { -1 } else { 0 };
         self.split_lits = level == LEVEL_SMALLEST || level == LEVEL_ULTRA;
         (self.fast_code, self.lit_save) = (0, 0);
@@ -476,7 +492,17 @@ impl<'a> Encoder<'a> {
                     self.encode_block::<F, CANCEL>(src, &mut tables.u32_15, check)?;
                 }
             }
-            _ => unreachable!("only the SuperFastSimd and FastestSimd levels are ported"),
+            LEVEL_SMALLEST => {
+                self.reset(src, delta, 0);
+                let mut best = match self.s.best_tables.take() {
+                    Some(b) => b,
+                    None => BestTables::new()?,
+                };
+                let res = self.encode_block_best::<F, CANCEL>(src, &mut best, check);
+                self.s.best_tables = Some(best);
+                res?;
+            }
+            _ => unreachable!("only SuperFastSimd, FastestSimd and SmallestSimd levels are ported"),
         }
         if self.n_tok > 0 {
             self.end_chunk();
@@ -529,6 +555,23 @@ impl<'a> Encoder<'a> {
         (self.src, self.tail, self.pos, self.rep) = (src, &[], 0, 1);
         self.delta_div = delta_div;
         s.c.have = [false; LITS + 1];
+    }
+
+    /// Makes the block of `src` literals-only (`literals_only`): zero LZ77 operations, pure
+    /// PivCo-Huffman coding. Wire-exact MinLZ v1.1.
+    fn literals_only(&mut self, src: &'a [u8], level: i32) {
+        let n = src.len();
+        let mut save = n >> 5;
+        self.split_lits = false;
+        (self.fast_code, self.lit_save) = (0, 0);
+        match level & !LEVEL_DELTA {
+            LEVEL_SUPER_FAST => (self.fast_code, self.lit_save, save) = (1, 4, n >> 3),
+            LEVEL_FASTEST => (self.fast_code, self.lit_save) = (4096, 5),
+            LEVEL_SMALLEST | LEVEL_ULTRA => save = 0,
+            _ => {}
+        }
+        self.reset(src, 0, save);
+        self.emit_literals(&src[self.pos..]);
     }
 
     /// Adds the literals after the last operation.

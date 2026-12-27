@@ -159,8 +159,41 @@ impl FastLzPreset {
     const fn minlz_level(self) -> Option<super::minlz::encode::Level> {
         match self {
             Self::UltraFast | Self::Light => Some(super::minlz::encode::Level::SuperFast),
-            Self::CompactFast | Self::Compact => Some(super::minlz::encode::Level::FastestSimd),
+            Self::CompactFast => Some(super::minlz::encode::Level::FastestSimd),
+            Self::Compact => Some(super::minlz::encode::Level::SmallestSimd),
             Self::Heavy => None,
+        }
+    }
+
+    const fn minlz_simd_knobs(self) -> super::minlz::encode::SimdKnobs {
+        match self {
+            Self::Compact => super::minlz::encode::SimdKnobs {
+                no_overlap: false,
+                split_cost: false,
+                long_runs: false,
+                shape_tables: true,
+                small_chunks: false,
+                literals_only: false,
+                op_cost: 2,
+            },
+            Self::CompactFast | Self::Heavy => super::minlz::encode::SimdKnobs {
+                no_overlap: false,
+                split_cost: false,
+                long_runs: false,
+                shape_tables: true,
+                small_chunks: false,
+                literals_only: false,
+                op_cost: 0,
+            },
+            Self::UltraFast | Self::Light => super::minlz::encode::SimdKnobs {
+                no_overlap: false,
+                split_cost: false,
+                long_runs: false,
+                shape_tables: true,
+                small_chunks: false,
+                literals_only: true,
+                op_cost: 0,
+            },
         }
     }
 
@@ -274,6 +307,7 @@ fn encode_minlz_adaptive(
         return Ok(false);
     }
     simd_scratch.clear();
+    encoder.set_simd_knobs(FastLzPreset::Heavy.minlz_simd_knobs());
     encode_minlz_block(
         encoder,
         simd_scratch,
@@ -3297,7 +3331,28 @@ fn compress_minlz_packet(
     pkt.resize(prefix, 0);
     pkt[0] = super::group_header(MINLZ, filter);
     if let Some(level) = preset.minlz_level() {
-        encode_minlz_block(minlz, pkt, filtered, level, pulse)
+        minlz.set_simd_knobs(preset.minlz_simd_knobs());
+        encode_minlz_block(minlz, pkt, filtered, level, pulse)?;
+        // On high-entropy photo strips where classic SuperFast LZ77 saves <30%,
+        // try a pure PivCo-Huffman literals-only SIMD block (~2.6 GB/s C, ~15 GB/s D).
+        if matches!(preset, FastLzPreset::UltraFast | FastLzPreset::Light)
+            && filtered.len() >= 32_768
+            && (pkt.len() - prefix) * 100 >= filtered.len() * 70
+        {
+            minlz_simd.clear();
+            encode_minlz_block(
+                minlz,
+                minlz_simd,
+                filtered,
+                super::minlz::encode::Level::SuperFastSimd,
+                pulse,
+            )?;
+            if minlz_simd.len() * 100 < (pkt.len() - prefix) * 90 {
+                pkt.truncate(prefix);
+                pkt.extend_from_slice(minlz_simd);
+            }
+        }
+        Ok(())
     } else if preset.minlz_adaptive() {
         encode_minlz_adaptive(minlz, pkt, minlz_simd, filtered, prefix, pulse).map(|_| ())
     } else {

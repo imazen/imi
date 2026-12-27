@@ -27,6 +27,8 @@ mod hash;
 mod load_store;
 mod simd;
 
+pub(crate) use simd::Knobs as SimdKnobs;
+
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
@@ -45,6 +47,8 @@ pub(crate) enum Level {
     SuperFastSimd,
     /// SIMD MinLZ v1.1 block, upstream `LevelFastestSimd` (5).
     FastestSimd,
+    /// SIMD MinLZ v1.1 block, upstream `LevelSmallestSimd` (7).
+    SmallestSimd,
 }
 
 /// Spare bytes the encoders get past `max_encoded_len`, as upstream.
@@ -128,6 +132,10 @@ impl Encoder {
     pub(crate) fn with_simd_knobs(mut self, knobs: simd::Knobs) -> Self {
         self.simd_knobs = knobs;
         self
+    }
+
+    pub(crate) fn set_simd_knobs(&mut self, knobs: simd::Knobs) {
+        self.simd_knobs = knobs;
     }
 
     /// Appends one MinLZ v1.1 block for `src` to `dst`, byte-identically to
@@ -264,7 +272,7 @@ impl Encoder {
                 };
                 Ok(if n > 0 && h + n <= room { h + n } else { 0 })
             }
-            Level::SuperFastSimd | Level::FastestSimd => {
+            Level::SuperFastSimd | Level::FastestSimd | Level::SmallestSimd => {
                 if self.simd_scratch.is_none() {
                     self.simd_scratch = Some(simd::Scratch::new()?);
                 }
@@ -275,6 +283,7 @@ impl Encoder {
                 let level = match level {
                     Level::SuperFastSimd => simd::LEVEL_SUPER_FAST,
                     Level::FastestSimd => simd::LEVEL_FASTEST,
+                    Level::SmallestSimd => simd::LEVEL_SMALLEST,
                     _ => unreachable!(),
                 };
                 simd::encode_block_simd_knobs::<F, CANCEL, TIGHT>(
@@ -560,7 +569,11 @@ mod tests {
             small_chunks: true,
             ..Default::default()
         };
-        for level in [Level::SuperFastSimd, Level::FastestSimd] {
+        for level in [
+            Level::SuperFastSimd,
+            Level::FastestSimd,
+            Level::SmallestSimd,
+        ] {
             let mut enc = Vec::new();
             Encoder::new()
                 .with_simd_knobs(knobs)
@@ -581,5 +594,34 @@ mod tests {
                 "expected chunk_limit <= 4 with small_chunks, got {k}"
             );
         }
+
+        // Verify literals_only + shape_tables and SmallestSimd + op_cost(2) + shape_tables.
+        let lits_knobs = super::simd::Knobs {
+            shape_tables: true,
+            literals_only: true,
+            ..Default::default()
+        };
+        let mut enc_lits = Vec::new();
+        Encoder::new()
+            .with_simd_knobs(lits_knobs)
+            .encode_block_tight(&mut enc_lits, &src, Level::SuperFastSimd, || Ok(()))
+            .unwrap();
+        let mut dec_lits = Vec::new();
+        Decoder::new().decode(&mut dec_lits, &enc_lits).unwrap();
+        assert_eq!(dec_lits, src, "literals_only+shape roundtrip");
+
+        let opt_knobs = super::simd::Knobs {
+            shape_tables: true,
+            op_cost: 2,
+            ..Default::default()
+        };
+        let mut enc_opt = Vec::new();
+        Encoder::new()
+            .with_simd_knobs(opt_knobs)
+            .encode_block_tight(&mut enc_opt, &src, Level::SmallestSimd, || Ok(()))
+            .unwrap();
+        let mut dec_opt = Vec::new();
+        Decoder::new().decode(&mut dec_opt, &enc_opt).unwrap();
+        assert_eq!(dec_opt, src, "SmallestSimd+op_cost(2)+shape roundtrip");
     }
 }
