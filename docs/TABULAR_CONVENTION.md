@@ -22,10 +22,10 @@
 ## 2. Container, Key Addressing, Appends & Compaction
 
 ### 2.1 File Extensions & Co-Location
-- **`.imitab`** (MIME `application/vnd.imij.table+v1`): Standalone single-table file. Physically a standard **`imij-set` v2** archive (`IMIJSET\x02` 136-byte commit footer).
+- **`.imitab`** (MIME `application/vnd.imij.table+v1`): Standalone single-table file. Physically a standard **`imij-set` v3** archive (`IMIJSET\x03` hash-chained commit footer; legacy v2 readers supported).
   - Reserved manifest key: **`TABLE_MANIFEST_KEY = u64::MAX`** (`0xFFFF_FFFF_FFFF_FFFF`), with archive entry attribute `imij.tabular.manifest = "imi.tabular.v1"`.
   - Default index placement: `imij_set::IndexPlacement::AtCommit` (a single tail read fetches the commit footer + branch levels + manifest lookup).
-- **`.imiset`** (multimodal archive): One or more named tables co-located inside an ordinary `imij-set` v2 archive alongside IMI images, `PlaneSet`s, and governed held-out scopes.
+- **`.imiset`** (multimodal archive): One or more named tables co-located inside an ordinary `imij-set` v3 archive alongside IMI images, `PlaneSet`s, and governed held-out scopes.
   - Each named table has a manifest entry tagged with `imij.tabular.manifest = "imi.tabular.v1"` and `imij.tabular.table = "<table_name>"`, plus a disjoint `key_base: u64` recorded inside its manifest (with manifest key strictly greater than every chunk and dict key in its range, or `TABLE_MANIFEST_KEY` for a standalone `.imitab`).
 
 ### 2.2 Streaming-Friendly Deterministic Key Layout
@@ -41,7 +41,7 @@ Built directly on `imij_set::Writer::append(sink, &previous_snapshot, start_offs
 1. Open existing `.imitab` with `imij_set::Reader::open`, read `TABLE_MANIFEST_KEY`, validate schema compatibility, and get `next_rg_id = manifest.row_groups.len()`, `next_row_offset = manifest.total_rows`.
 2. Start `imij_set::Writer::append` at `previous.end` (`IndexPlacement::AtCommit`).
 3. Stream only the new row groups' `.imi` column-chunk blobs (`key >= key_base + ((next_rg_id + 1) << 16)`), then the updated manifest blob at `manifest_key`.
-4. Call `writer.finish()` to write the 136-byte footer and flush the sink. A torn append may leave the previous generation recoverable via `imij_set::Reader::recover`. The caller serializes appenders and syncs the file before acknowledging durability. For atomic publication of a new or replaced file, finish and sync a staging file on the destination filesystem, then rename it and sync the containing directory where supported.
+4. Call `writer.finish()` to write the hash-chained `IMIJSET\x03` footer and flush the sink. A torn append may leave the previous generation recoverable via `imij_set::Reader::recover`. The caller serializes appenders and syncs the file before acknowledging durability. For atomic publication of a new or replaced file, finish and sync a staging file on the destination filesystem, then rename it and sync the containing directory where supported.
 5. Call `imij_set::compact()` / `compact_with_pulse()` periodically after many append generations to collapse segments into one sorted segment and reclaim superseded manifests.
 
 ---

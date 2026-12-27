@@ -1,8 +1,9 @@
 //! One description per blob. Standard fields keep their compact index columns.
+use crate::algo::{ArchiveAlgorithm, ArchiveDigest, CUSTOM_ALGO_WIRE};
 use crate::{
     Digest, Entry, EntryMetadata, HashAlgorithm, HashProvider, Reader, SetResult, Summary, Value,
     trace_io,
-    wire::{bad, hash_err},
+    wire::{Cursor, bad},
 };
 use imij::science::{CborLimits, CborReader};
 use std::io;
@@ -12,46 +13,105 @@ const CBOR: &str = "imij.cbor.";
 const SCORE: &str = "imij.score.";
 const VERSION: &str = "imij.version.";
 const REFERENCE: &str = "imij.reference.";
+pub(crate) const DIGEST_SAMPLES: &str = "imij.digest.samples";
+pub(crate) const DIGEST_INTERP: &str = "imij.digest.interp";
+pub(crate) const DIGEST_META: &str = "imij.digest.meta";
+
+fn encode_facet_digest(digest: Digest) -> Value {
+    let mut bytes = Vec::with_capacity(1 + digest.as_bytes().len());
+    bytes.push(digest.algorithm().wire());
+    bytes.extend_from_slice(digest.as_bytes());
+    Value::Bytes(bytes)
+}
+
+fn decode_facet_digest(value: &Value) -> io::Result<Digest> {
+    let Value::Bytes(bytes) = value else {
+        return Err(bad("expected facet digest bytes"));
+    };
+    let (&wire, rest) = bytes
+        .split_first()
+        .ok_or_else(|| bad("empty facet digest"))?;
+    let Some(algo) = HashAlgorithm::from_wire(wire) else {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("facet digest algorithm ID {wire} is not supported by this build"),
+        ));
+    };
+    Digest::from_bytes(algo, rest).ok_or_else(|| bad("invalid facet digest width"))
+}
+
+/// Indexed semantic facets of an IMI image stored in leaf metadata so tools can
+/// compare generations without reading or decoding image blobs.
+///
+/// The fourth facet (`raw`) is the entry's own [`Entry::checksum`].
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IndexedImageDigests {
+    samples: Option<Digest>,
+    interpretation: Digest,
+    metadata: Digest,
+}
+
+impl IndexedImageDigests {
+    /// Decoded pixel raster digest (`pSUM`), when indexed.
+    pub const fn samples(&self) -> Option<Digest> {
+        self.samples
+    }
+    /// Canonical visual/scientific interpretation digest.
+    pub const fn interpretation(&self) -> Digest {
+        self.interpretation
+    }
+    /// Canonical descriptive metadata digest (`eXIf`/`xMPp`/`sMDT`/ancillary).
+    pub const fn metadata(&self) -> Digest {
+        self.metadata
+    }
+}
 
 /// A content binding. Resolving it checks the current entry before returning it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlobRef {
     pub(crate) key: u64,
     pub(crate) length: u64,
-    pub(crate) checksum: Digest,
+    pub(crate) checksum: ArchiveDigest,
 }
 
 impl BlobRef {
     /// Bind a later key when its exact bytes are already known. Use the
     /// target segment's algorithm. Prefer the receipt from `Writer::insert_blob`
     /// for a target that was written earlier, to avoid a second digest pass.
-    pub fn for_bytes(key: u64, algorithm: HashAlgorithm, bytes: &[u8]) -> SetResult<Self> {
+    pub fn for_bytes(
+        key: u64,
+        algorithm: impl Into<ArchiveAlgorithm>,
+        bytes: &[u8],
+    ) -> SetResult<Self> {
         Self::for_bytes_with_provider(key, algorithm, bytes, None)
     }
 
     /// Like [`Self::for_bytes`], consulting `provider` for DI-only algorithms
-    /// (`SHA-256`, `SHA-384`, `SHA-512`) or hardware-accelerated overrides.
+    /// (`SHA-256`, `SHA-384`, `SHA-512`) or custom named algorithms.
     pub fn for_bytes_with_provider(
         key: u64,
-        algorithm: HashAlgorithm,
+        algorithm: impl Into<ArchiveAlgorithm>,
         bytes: &[u8],
         provider: Option<&dyn HashProvider>,
     ) -> SetResult<Self> {
+        let algorithm = algorithm.into();
         trace_io(|| {
             Ok(Self {
                 key,
                 length: bytes.len() as u64,
-                checksum: algorithm.try_digest(bytes, provider).map_err(hash_err)?,
+                checksum: algorithm.try_digest_io(bytes, provider)?,
             })
         })
     }
 
-    pub fn key(self) -> u64 {
+    pub fn key(&self) -> u64 {
         self.key
     }
 
-    pub(crate) fn encode(self) -> Value {
-        let mut bytes = vec![self.checksum.algorithm().wire()];
+    pub(crate) fn encode(&self) -> Value {
+        let mut bytes = Vec::new();
+        self.checksum.algorithm().encode_spec(&mut bytes);
         bytes.extend_from_slice(&self.key.to_le_bytes());
         bytes.extend_from_slice(&self.length.to_le_bytes());
         bytes.extend_from_slice(self.checksum.as_bytes());
@@ -62,22 +122,31 @@ impl BlobRef {
         let Value::Bytes(bytes) = value else {
             return Err(bad("expected blob binding"));
         };
-        let (head, body) = bytes
-            .split_at_checked(17)
-            .ok_or_else(|| bad("short blob binding"))?;
-        let Some(algo) = HashAlgorithm::from_wire(head[0]) else {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!(
-                    "blob binding digest algorithm ID {} is not supported by this build",
-                    head[0]
-                ),
-            ));
+        if bytes.is_empty() {
+            return Err(bad("short blob binding"));
+        }
+        let mut c = Cursor(bytes);
+        let algo = if bytes[0] == CUSTOM_ALGO_WIRE {
+            ArchiveAlgorithm::decode_spec(&mut c)?
+        } else {
+            let wire = c.byte()?;
+            let Some(std_algo) = HashAlgorithm::from_wire(wire) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    format!(
+                        "blob binding digest algorithm ID {wire} is not supported by this build"
+                    ),
+                ));
+            };
+            ArchiveAlgorithm::from_standard(std_algo)
         };
-        let checksum = Digest::from_bytes(algo, body).ok_or_else(|| bad("blob binding digest"))?;
+        let key = c.fixed()?;
+        let length = c.fixed()?;
+        let checksum = c.digest(&algo)?;
+        c.end()?;
         Ok(Self {
-            key: u64::from_le_bytes(head[1..9].try_into().unwrap()),
-            length: u64::from_le_bytes(head[9..17].try_into().unwrap()),
+            key,
+            length,
             checksum,
         })
     }
@@ -89,12 +158,18 @@ impl Entry {
         &self.fields
     }
 
+    /// Indexed semantic image digests (`samples`, `interpretation`, `metadata`),
+    /// if recorded on this entry. Never reads the payload.
+    pub fn image_digests(&self) -> SetResult<Option<IndexedImageDigests>> {
+        self.fields.image_digests()
+    }
+
     /// Use an existing entry as an attachment or a metric reference.
     pub fn binding(&self) -> BlobRef {
         BlobRef {
             key: self.key(),
             length: self.len(),
-            checksum: self.checksum(),
+            checksum: self.checksum.clone(),
         }
     }
 }
@@ -189,6 +264,41 @@ impl BlobMetadata {
         Ok(())
     }
 
+    /// Record the semantic image facets (`samples`, `interpretation`, `metadata`)
+    /// from [`imij::ImageDigests`] under reserved `imij.digest.*` keys so
+    /// [`Reader::diff_generations`] can classify changes without decoding blobs.
+    pub fn with_image_digests(mut self, digests: &imij::ImageDigests) -> SetResult<Self> {
+        trace_io(|| {
+            if let Some(samples) = digests.samples() {
+                self.add(DIGEST_SAMPLES.into(), encode_facet_digest(samples))?;
+            }
+            self.add(
+                DIGEST_INTERP.into(),
+                encode_facet_digest(digests.interpretation()),
+            )?;
+            self.add(DIGEST_META.into(), encode_facet_digest(digests.metadata()))?;
+            Ok(self)
+        })
+    }
+
+    /// Read indexed semantic image digests (`imij.digest.*`) without fetching the blob.
+    pub fn image_digests(&self) -> SetResult<Option<IndexedImageDigests>> {
+        trace_io(|| {
+            let samples = self.attribute(DIGEST_SAMPLES);
+            let interp = self.attribute(DIGEST_INTERP);
+            let meta = self.attribute(DIGEST_META);
+            match (samples, interp, meta) {
+                (None, None, None) => Ok(None),
+                (samples, Some(interp), Some(meta)) => Ok(Some(IndexedImageDigests {
+                    samples: samples.map(decode_facet_digest).transpose()?,
+                    interpretation: decode_facet_digest(interp)?,
+                    metadata: decode_facet_digest(meta)?,
+                })),
+                _ => Err(bad("incomplete imij.digest.* facet metadata")),
+            }
+        })
+    }
+
     /// Add a custom scalar or opaque bytes. Standard fields and imij.* have dedicated encodings.
     pub fn with_attribute(mut self, key: &str, value: Value) -> SetResult<Self> {
         trace_io(|| {
@@ -263,12 +373,14 @@ impl BlobMetadata {
     }
 
     /// A mixed-algorithm compaction must retain the target digest identities.
-    pub(crate) fn binding_algorithms(&self) -> impl Iterator<Item = SetResult<HashAlgorithm>> + '_ {
+    pub(crate) fn binding_algorithms(
+        &self,
+    ) -> impl Iterator<Item = SetResult<ArchiveAlgorithm>> + '_ {
         self.metadata
             .attributes()
             .iter()
             .filter(|(key, _)| key.starts_with(LINK) || key.starts_with(REFERENCE))
-            .map(|(_, value)| trace_io(|| Ok(BlobRef::decode(value)?.checksum.algorithm())))
+            .map(|(_, value)| trace_io(|| Ok(BlobRef::decode(value)?.checksum.algorithm().clone())))
     }
 }
 
@@ -348,31 +460,23 @@ impl<S: imij::planes::ReadAt> Reader<S> {
             })
             .transpose()
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn blob_ref_decode_reports_unsupported_for_unknown_algorithm_id() {
-        let mut raw = vec![99u8];
-        raw.extend_from_slice(&1u64.to_le_bytes());
-        raw.extend_from_slice(&4u64.to_le_bytes());
-        raw.extend_from_slice(&[0u8; 8]);
-        let err = BlobRef::decode(&Value::Bytes(raw)).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
-    }
-
-    #[test]
-    fn check_cbor_maps_corrupt_and_unsupported_errors_to_matching_io_kinds() {
-        assert_eq!(
-            check_cbor(&[0x61]).unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
-        assert_eq!(
-            check_cbor(&[0xff]).unwrap_err().kind(),
-            io::ErrorKind::Unsupported
-        );
+    /// Store one canonical sequence-index blob and bind it from `image_key` in
+    /// the same commit so the image entry and its index share one digest family.
+    pub fn sequence_index_for_entry(
+        &mut self,
+        entry: &Entry,
+    ) -> SetResult<Option<crate::SequenceIndexRef>> {
+        trace_io(|| {
+            self.check_public_entry(entry)?;
+            crate::SequenceIndexRef::from_metadata(entry.metadata()).map_err(|e| {
+                match e.decompose().0 {
+                    crate::SetError::Io(io_err) => io_err,
+                    crate::SetError::Cancelled => {
+                        io::Error::new(io::ErrorKind::Interrupted, "cancelled")
+                    }
+                }
+            })
+        })
     }
 }

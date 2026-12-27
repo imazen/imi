@@ -4,8 +4,6 @@ use imij::{Digest, Error, HashStream};
 use imij_set::{HashAlgorithm, HashProvider, IndexPlacement, Reader, Summary, Writer};
 use std::sync::Arc;
 
-const FOOTER: usize = 136;
-
 /// Deterministic pure safe-Rust DI test provider for SHA-256/384/512 widths
 /// (32/48/64 B) so archive wide-slot, suffix, and DI-enforcement behavior is
 /// exercised without external hash crate dependencies.
@@ -97,18 +95,27 @@ fn archive(
 }
 
 fn check_footer(file: &[u8], algorithm: HashAlgorithm, provider: Option<&dyn HashProvider>) {
-    let footer = &file[file.len() - FOOTER..];
-    let offset = word(footer, 24);
-    let length = word(footer, 32);
-    let width = algorithm.width().min(32);
+    let trailer = &file[file.len() - 16..];
+    assert_eq!(&trailer[..8], b"IMIJSET\x03");
+    let footer_len = u32::from_le_bytes(trailer[8..12].try_into().unwrap()) as usize;
+    let flags = u32::from_le_bytes(trailer[12..16].try_into().unwrap());
+    assert_eq!(flags, 0);
+    let footer = &file[file.len() - footer_len..];
+    let offset = word(footer, 16);
+    let length = word(footer, 24);
+    let width = algorithm.width();
+    assert_eq!(footer[49], algorithm.wire());
+    // Generation 1 v3 footer: 50 B header + full-width root digest + full-width footer digest + 16 B trailer.
+    assert_eq!(footer_len, 50 + width + width + 16);
     let root = algorithm
         .try_digest(&file[offset..offset + length], provider)
         .unwrap();
-    let digest = algorithm.try_digest(&footer[..104], provider).unwrap();
-    assert_eq!(&footer[40..40 + width], &root.as_bytes()[..width]);
-    assert_eq!(&footer[104..104 + width], &digest.as_bytes()[..width]);
-    assert!(footer[40 + width..72].iter().all(|&n| n == 0));
-    assert!(footer[104 + width..].iter().all(|&n| n == 0));
+    assert_eq!(&footer[50..50 + width], root.as_bytes());
+    let mut h = imij::Hasher::try_new(algorithm, provider).unwrap();
+    h.update(&footer[..50 + width]).unwrap();
+    h.update(trailer).unwrap();
+    let digest = h.finish().unwrap();
+    assert_eq!(&footer[50 + width..50 + 2 * width], digest.as_bytes());
 }
 
 #[test]
@@ -116,6 +123,7 @@ fn short_slots_keep_zero_padding_and_require_it() {
     let algorithm = HashAlgorithm::Xxh3_128;
     let mut file = archive(algorithm, 1, None);
     check_footer(&file, algorithm, None);
+    // Nonzero reserved flag bit in the v3 trailer must fail closed.
     let last = file.len() - 1;
     file[last] = 1;
     assert!(Reader::open(SliceReader::new(&file)).is_err());
@@ -187,11 +195,38 @@ fn check_wide(algorithm: HashAlgorithm, provider: Arc<dyn HashProvider>) {
     );
 
     let mut corrupt = file.clone();
-    let footer = corrupt.len() - FOOTER;
-    corrupt[footer + 104 + 31] ^= 1;
+    let footer_len = u32::from_le_bytes(
+        corrupt[corrupt.len() - 8..corrupt.len() - 4]
+            .try_into()
+            .unwrap(),
+    ) as usize;
+    let footer = corrupt.len() - footer_len;
+    let width = algorithm.width();
+    // Flip the VERY LAST byte of the full-width footer digest (byte 47 for SHA-384, byte 63 for SHA-512).
+    corrupt[footer + 50 + width + width - 1] ^= 1;
     assert!(
         Reader::open_with_provider(SliceReader::new(&corrupt), 64 * 1024, Arc::clone(&provider))
             .is_err()
+    );
+    // Flip the VERY LAST byte of the full-width root digest and recompute footer_digest -> open must fail!
+    let mut corrupt_root_tail = file.clone();
+    corrupt_root_tail[footer + 50 + width - 1] ^= 1;
+    let mut fh = imij::Hasher::try_new(algorithm, Some(&*provider)).unwrap();
+    fh.update(&corrupt_root_tail[footer..footer + 50 + width])
+        .unwrap();
+    fh.update(&corrupt_root_tail[corrupt_root_tail.len() - 16..])
+        .unwrap();
+    let new_fh = fh.finish().unwrap();
+    corrupt_root_tail[footer + 50 + width..footer + 50 + 2 * width]
+        .copy_from_slice(new_fh.as_bytes());
+    assert!(
+        Reader::open_with_provider(
+            SliceReader::new(&corrupt_root_tail),
+            64 * 1024,
+            Arc::clone(&provider)
+        )
+        .is_err(),
+        "v3 root digest must check full width including bytes past 32"
     );
     let recovered = Reader::recover_with_provider(
         SliceReader::new(&file),
@@ -202,22 +237,24 @@ fn check_wide(algorithm: HashAlgorithm, provider: Arc<dyn HashProvider>) {
     assert_eq!(recovered.snapshot().algorithm(), algorithm);
 
     // For wide digests (>32 B), modify only the suffix of a child hash,
-    // recompute the root prefix and footer, and show child validation requires
-    // the full suffix.
-    if algorithm.width() > 32 {
+    // recompute the full-width root and footer digests, and show child validation
+    // requires the full suffix.
+    if width > 32 {
         let mut corrupt = file.clone();
-        let root = word(&file[footer..], 24);
-        let len = word(&file[footer..], 32);
+        let root = word(&file[footer..], 16);
+        let len = word(&file[footer..], 24);
         assert_eq!(file[root], 6); // Filename-bounded branch, 4-byte page header.
         corrupt[root + 4 + 24 + 32] ^= 1;
         let root_hash = algorithm
             .try_digest(&corrupt[root..root + len], Some(&*provider))
             .unwrap();
-        corrupt[footer + 40..footer + 72].copy_from_slice(&root_hash.as_bytes()[..32]);
-        let footer_hash = algorithm
-            .try_digest(&corrupt[footer..footer + 104], Some(&*provider))
-            .unwrap();
-        corrupt[footer + 104..].copy_from_slice(&footer_hash.as_bytes()[..32]);
+        corrupt[footer + 50..footer + 50 + width].copy_from_slice(root_hash.as_bytes());
+        let mut fh = imij::Hasher::try_new(algorithm, Some(&*provider)).unwrap();
+        fh.update(&corrupt[footer..footer + 50 + width]).unwrap();
+        fh.update(&corrupt[corrupt.len() - 16..]).unwrap();
+        let footer_hash = fh.finish().unwrap();
+        corrupt[footer + 50 + width..footer + 50 + 2 * width]
+            .copy_from_slice(footer_hash.as_bytes());
         let mut reader = Reader::open_with_provider(
             SliceReader::new(&corrupt),
             64 * 1024,

@@ -110,30 +110,30 @@ fn cached_bytes_still_check_each_requested_node_binding() {
     let bytes = archive();
     let (mut reader, reads) = reader(&bytes);
     let snapshot = reader.snapshot.clone();
-    let mut node = snapshot.root;
+    let mut node = snapshot.root.clone();
     let mut level = snapshot.level;
     while level != 0 {
-        let Page::Branch(children) = reader.page(&snapshot, node, level).unwrap() else {
+        let Page::Branch(children) = reader.page(&snapshot, &node, level).unwrap() else {
             panic!()
         };
-        node = *children.iter().find(|n| n.max >= Some(5_000)).unwrap();
+        node = children.into_iter().find(|n| n.max >= Some(5_000)).unwrap();
         level -= 1;
     }
-    reader.page(&snapshot, node, level).unwrap();
-    assert!(reader.cached_index(node).is_some());
+    reader.page(&snapshot, &node, level).unwrap();
+    assert!(reader.cached_index(&node).is_some());
     let fetched = reads.get();
-    let mut bad = node;
+    let mut bad = node.clone();
     bad.hash = snapshot
         .algo
         .try_digest(b"different page", None)
         .unwrap()
         .into();
-    assert!(reader.page(&snapshot, bad, level).is_err());
-    bad = node;
+    assert!(reader.page(&snapshot, &bad, level).is_err());
+    bad = node.clone();
     bad.max = Some(u64::MAX);
-    assert!(reader.page(&snapshot, bad, level).is_err());
+    assert!(reader.page(&snapshot, &bad, level).is_err());
     assert_eq!(reads.get(), fetched);
-    assert!(reader.page(&snapshot, node, level).is_ok());
+    assert!(reader.page(&snapshot, &node, level).is_ok());
 }
 
 #[test]
@@ -176,7 +176,7 @@ fn batch_page_validation_checks_cancellation_between_pages() {
     let snapshot = reader.snapshot.clone();
     assert_eq!(snapshot.level, 1, "fixture must have one branch level");
     let Page::Branch(children) = reader
-        .page(&snapshot, snapshot.root, snapshot.level)
+        .page(&snapshot, &snapshot.root, snapshot.level)
         .unwrap()
     else {
         panic!("root must be a branch")

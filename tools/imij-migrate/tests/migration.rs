@@ -90,7 +90,7 @@ fn migrates_v1_with_a_v2_still_and_opaque_metadata() {
     let output = scratch.0.join("candidate");
     let published = fs::read(&output).unwrap();
     let mut reader = Reader::open(SliceReader::new(&published)).unwrap();
-    assert_eq!(reader.snapshot().footer_len(), 136);
+    assert_eq!(reader.snapshot().format_version(), 3);
     assert_eq!(reader.snapshot().algorithm(), HashAlgorithm::Xxh3_128);
     let image = reader.get(5).unwrap().unwrap();
     let image = reader.read_entry_bounded(&image, 1 << 20).unwrap();

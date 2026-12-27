@@ -141,7 +141,7 @@ fn malformed_and_ambiguous_fields_fail() {
     }
     let mut w = Writer::new(Vec::new());
     let target = w.insert_blob(1, &m(), b"x").unwrap();
-    assert!(m().with_score("x", 1.0, "", target).is_err());
+    assert!(m().with_score("x", 1.0, "", target.clone()).is_err());
     assert!(m().with_score("x", f64::INFINITY, "v", target).is_err());
     let mut attrs = EntryMetadata::default();
     attrs.insert("imij.cbor.x".into(), Value::Bytes(vec![0, 0]));

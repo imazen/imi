@@ -1,8 +1,21 @@
 # imij-set
 
-Append-only archives of standalone IMI files and opaque blobs. Entries are
-copied unchanged by ordinary writes; the archive does not decode images. `entry_source` presents
-an entry as `imij::planes::ReadAt`, including batched remote region reads.
+Append-only, tamper-evident versioned archives (`IMIJSET\x03`, with legacy
+`IMIJSET\x02` read compatibility) of standalone IMI files and opaque blobs.
+Entries are copied unchanged by ordinary writes; the archive does not decode
+images. `entry_source` presents an entry as `imij::planes::ReadAt`, including
+batched remote region reads.
+
+Each `IMIJSET\x03` generation stores full-width digests (16–64 bytes, including
+full 48-byte `SHA-384`, 64-byte `SHA-512`, and custom named `algo_id = 255` DI
+algorithms), hash-chains the preceding footer's exact bytes in
+`prev_footer_digest`, supports explicit key deletion via leaf kind 9 tombstones
+with historical time-travel (`Reader::open_at_generation`, `open_at_commit`,
+`verify_generation_chain`), optional `commit_meta` CBOR with detached DI
+signatures (`CommitSigner` / `CommitVerifier`, Ed25519 through 50 KiB PQ
+`SLH-DSA`, zero crypto dependencies), and four-facet image leaf indexing
+(`BlobMetadata::with_image_digests`) for O(delta) zero-decode semantic diffs
+(`Reader::diff_generations`).
 
 Install the archive CLI with `cargo install --path imij-set --features cli --locked`,
 or run it in the checkout with `just imij-set`:

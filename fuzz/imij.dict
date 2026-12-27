@@ -115,6 +115,7 @@ metadata_compression="mCMP"
 
 # Archive footer and deterministic tabular-manifest CBOR text keys.
 set_footer_v2="IMIJSET\x02"
+set_footer_v3="IMIJSET\x03"
 table_format="imi.tabular.v1"
 table_schema="\x66schema"
 table_groups="\x63rgs"

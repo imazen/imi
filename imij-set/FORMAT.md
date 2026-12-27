@@ -1,29 +1,34 @@
-# IMIJ-set version 2 — experimental, not frozen
+# IMIJ-set version 3 — tamper-evident versioned archive
 
 [Format guide](../SPEC.md)
 
 An IMIJ-set stores whole images and other byte sequences, called **blobs**.
-The index maps numeric keys to blobs. To find one image, start at the end
-of the archive.
+The index maps numeric keys to blobs across append-only, cryptographically
+hash-chained generations. To find one image, start at the end of the archive.
 
-![IMIJ-Set v2 archive layout, B-tree index, and extensions](../docs/diagrams/imijset-layout.svg)
+![IMIJ-Set v3 archive layout, B-tree index, and extensions](../docs/diagrams/imijset-layout.svg)
 
-1. Read the last 136 bytes. The [commit footer](#commit-footer) locates
-   the root [index page](#index-pages) of the newest segment.
+1. Read the trailing bytes (`IMIJSET\x03` 16-byte EOF trailer names the exact
+   `footer_len`, or legacy 136-byte `IMIJSET\x02`). The [commit footer](#commit-footer)
+   authenticates itself, locates the root [index page](#index-pages) of the
+   newest segment, and hash-chains the previous generation's footer.
 2. At each [branch](#branch-child-descriptors), choose the first child
    whose maximum key is at least the requested key. For example, with
    maxima 20, 50 and 90, look for key 37 in the second child.
-3. Check the [leaf](#leaf-columns) for an exact match. If the segment
-   lacks the key, follow the footer chain to the preceding segment.
+3. Check the [leaf](#leaf-columns) for an exact match. A tombstone record
+   (leaf kind 9) stops resolution and hides any older entry for that key.
+   Otherwise, if the segment lacks the key, follow the hash-chained footer
+   pointer to the preceding segment.
 4. Use the matching entry's offset and length to read just the blob.
    Verify each stored page before unpacking it and check the blob against
-   its digest.
+   its full-width digest.
 
 This is an outer format. It allocates no IMIJ feature bit or image record ID.
 Every current entry is an independent, byte-identical blob. Absolute offsets
 are u64; integers below are little-endian unless called unsigned LEB128.
-There is no leading header or per-blob framing. Index pages may occur between
-blobs. Never concatenate or decode index bytes as part of an image.
+There is no leading header or per-blob framing. Index pages and optional
+`commit_meta` blobs may occur between blobs. Never concatenate or decode index
+or commit-metadata bytes as part of an image.
 
 The archive is one logical byte stream. Its footer and page/blob offsets do
 not describe physical transport splitting; neither a part size nor a part count
@@ -33,21 +38,26 @@ grammar, offsets and digests unchanged. Part count and total logical length may
 be published after a forward writer commits its footer. Loose part files alone
 do not provide the mapping required by a random-access reader.
 
-Each append segment has an algorithm for its blobs, index pages, and footer.
-The footer names its IMIJ digest algorithm ID (IMIJ SPEC 1.4.2).
-ID `1` (`XXH3-128`, canonical big-endian `XXH128_canonicalFromHash`, writer
-default) and ID `2` (`BLAKE3-256`) are built in as Pure safe-Rust.
-IDs `3` (`SHA-256`), `4` (`SHA-384`), and `5` (`SHA-512`) are supported via an
-application-supplied `HashProvider` (`Writer::with_hash_provider`,
-`Reader::open_with_provider`). ID `0` (pre-freeze `XXH3-64`) is retired. A
-reader refuses algorithms it has no implementation or provider for.
+Each append segment has an algorithm for its blobs, index pages, optional
+`commit_meta`, `prev_footer_digest`, and footer:
 
-Index branches and leaves store the algorithm's complete digest. A 32-byte
-fixed checksum slot stores the first `min(width, 32)` bytes in wire order.
-Unused bytes are zero and readers enforce that padding. A slot containing a
-prefix verifies those bytes of the declared algorithm's digest. This rule
-preserves existing files. Older readers reject segments using the newly
-admitted algorithms wider than 32 bytes.
+- Registered IMI digest IDs (IMIJ SPEC 1.4.2):
+  - `1` (`XXH3-128`, 16 B, canonical big-endian `XXH128_canonicalFromHash`,
+    writer default) and `2` (`BLAKE3-256`, 32 B) are built in as Pure safe-Rust.
+  - `3` (`SHA-256`, 32 B), `4` (`SHA-384`, 48 B), and `5` (`SHA-512`, 64 B) are
+    supported via an application-supplied `HashProvider`
+    (`Writer::with_hash_provider`, `Reader::open_with_provider`).
+  - ID `0` (pre-freeze `XXH3-64`) is retired; `6..=15` are reserved.
+- Named custom DI algorithms (`algo_id = 255` in `IMIJSET\x03`):
+  - Encoded as `[255][name_len: u8 (1..=64)][name: ASCII [a-z0-9._-]][digest_width: u8 (1..=64)]`.
+  - Passed to `HashProvider::start` as `CheckDescriptor { suite_id: 255, result_bytes: digest_width, parameters: name.as_bytes() }`.
+- A reader refuses any algorithm it has no built-in implementation or provider for.
+
+Every `IMIJSET\x03` footer, branch, and leaf stores **complete, untruncated
+digests** at full `digest_width` (`1..=64` bytes — including full 48-byte
+`SHA-384` and 64-byte `SHA-512`). Legacy `IMIJSET\x02` archives remain readable
+and upgradeable via `upgrade_container`; their 136-byte footers truncated root
+and footer digests wider than 32 bytes to 32-byte slots.
 
 A split can be packaged as a [governed scope](extensions.md#governed-held-out-scopes).
 The outer archive indexes the scope as a blob. The scope has its own
@@ -56,39 +66,117 @@ directory for images, scores, and other associated data.
 ## Metadata for any blob
 
 Each entry has [one set of metadata](../docs/spec/metadata.md). Width and
-height, filename, scores, CBOR documents and attachment bindings can all
-be read without fetching the blob. The leaf columns below describe how
-the writer encodes these fields. See [archive extensions](extensions.md)
-for datasets and sequence seeking.
+height, filename, scores, CBOR documents, attachment bindings, and four-facet
+image identity digests can all be read without fetching the blob.
+
+### Four-facet image digest attributes (`imij.digest.*`)
+
+Writers can index canonical semantic image digests ([SPEC 1.4.3](../docs/spec/integrity.md))
+in leaf metadata via `BlobMetadata::with_image_digests(&ImageDigests)`:
+
+| Reserved attribute | Value | Meaning |
+|---|---|---|
+| `imij.digest.samples` | `Bytes([algo_wire: u8] \|\| digest)` | Decoded pixel raster digest (`pSUM`), optional |
+| `imij.digest.interp` | `Bytes([algo_wire: u8] \|\| digest)` | Canonical visual/scientific interpretation digest |
+| `imij.digest.meta` | `Bytes([algo_wire: u8] \|\| digest)` | Canonical descriptive metadata digest (`eXIf`/`xMPp`/`sMDT`/ancillary) |
+
+The fourth facet (`raw`) is the entry's own blob checksum (`Entry::checksum()`).
+`Reader::diff_generations(from_gen, to_gen)` uses these leaf attributes to
+classify per-key changes across generations (added, deleted, recompression-only,
+metadata-only, interpretation-only, or sample-changed) in O(delta) time without
+reading or decoding any blobs.
+
+The leaf columns below describe how the writer encodes these fields. See
+[archive extensions](extensions.md) for datasets and sequence seeking.
 
 ## Commit footer
 
-The last 136 bytes of a complete generation contain:
+### Version 3 self-describing full-width footer (`IMIJSET\x03`)
 
-| Bytes | Field |
-|---|---|
-| 8 | `IMIJSET` followed by byte 2 |
-| 8 | committed end offset, immediately after this footer |
-| 8 | previous footer's committed end, or u64::MAX |
-| 8 each | root page offset, length |
-| 32 | root page digest slot |
-| 8 | number of entries in this append segment |
-| 8 | root level, 0..15 |
-| 8 | generation, starting at 1 |
-| 1 + 7 | digest algorithm id, then seven zero bytes |
-| 32 | digest slot of the preceding 104 bytes under that algorithm |
+Writers emit `IMIJSET\x03` footers. Total footer length is bounded to
+`68..=1024` bytes and declared in the fixed 16-byte EOF trailer:
 
-The archive runtime contract is the v2 footer (`IMIJSET\x02`, 136 bytes)
-with canonical big-endian XXH3 digest bytes. Historical v1 archives (80-byte
-`IMIJSET\x01` footers) are retired and fail closed on open and recovery; use
-the standalone `imij-migrate` tooling to migrate them.
+```
+[body: variable]
+[footer_digest: digest_width bytes]     // H_algo(body || trailer)
+[trailer: 16 bytes]                     // "IMIJSET\x03" (8) || footer_len (u32 LE) || flags (u32 LE)
+```
+
+Fields of `body` in wire order:
+
+| Bytes | Field | Notes |
+|---|---|---|
+| 8 | `end` | Committed end offset, immediately after the 16-byte trailer |
+| 8 | `previous_end` | Previous footer's committed end, or `u64::MAX` at generation 1 |
+| 8 each | `root_offset`, `root_len` | Root index page location (`4..=65536` bytes, `< footer_start`) |
+| 8 | `entries` | Entry count in this segment, including replacements and tombstones |
+| 8 | `generation` | 1-based generation number (`(generation == 1) == (previous_end == u64::MAX)`) |
+| 1 | `level` | Root index page level (`0..=15`) |
+| 1 or `3 + name_len` | `algo_spec` | `1..=5`, or `255 \|\| name_len(1..=64) \|\| ascii_name \|\| digest_width(1..=64)` |
+| `digest_width` | `root_page_digest` | Complete, untruncated digest of the root index page |
+| `digest_width` *(if `previous_end != u64::MAX`)* | `prev_footer_digest` | Complete digest (under this segment's algorithm) of the preceding footer's exact raw bytes |
+| `8 + 8 + digest_width` *(if `flags & 1 != 0`)* | `commit_meta_offset`, `commit_meta_len`, `commit_meta_digest` | Authenticated location of optional `commit_meta` CBOR blob (`1..=1,048,576` bytes, `< footer_start`) |
+
+Trailer flags: bit 0 (`0x01`) = `FLAG_COMMIT_META`. Bits `1..=31` are reserved
+and must be zero.
+
+**Tamper-evident hash chaining:** Every generation `G > 1` binds the exact raw
+bytes of generation `G - 1`'s footer in `prev_footer_digest` under generation
+`G`'s own algorithm. Replacing or altering any earlier generation — even with a
+valid self-consistent footer at the same `previous_end` — breaks the chain and
+fails closed on traversal, `verify_generation_chain()`, time-travel opens
+(`open_at_generation` / `open_at_commit`), and `diff_generations()`. Appending
+a v3 segment onto a legacy v2 snapshot chains the exact 136-byte v2 footer.
+
+### Optional `commit_meta` CBOR blob and detached DI signatures
+
+When `FLAG_COMMIT_META` is set, the footer points to a deterministic RFC 8949
+§4.2.1 CBOR map blob (`<= 1 MiB`) written before the footer and verified against
+`commit_meta_digest` before decoding:
+
+| CBOR key | Type | Meaning |
+|---|---|---|
+| `"v"` | unsigned (`1`) | Required schema version |
+| `"ts"` | integer | Optional commit timestamp (Unix epoch milliseconds, `i64`) |
+| `"author"` | text | Optional author string (`<= 1024` bytes, no NUL) |
+| `"message"` | text | Optional commit message (`<= 64 KiB`, no NUL) |
+| `"attrs"` | map | Optional custom typed attributes (`String -> Value`, up to 256 entries) |
+| `"signatures"` | array of maps | Optional 1..=16 detached signatures `{ "key_id": text, "scheme": text, "sig": bytes (1..=65536 B) }` |
+
+Each detached signature (produced via `CommitSigner` and verified via
+`CommitVerifier`, zero signature crypto dependencies in `imij-set`, supporting
+64-byte Ed25519 through ~50 KiB post-quantum `SLH-DSA` and hybrid multi-signatures)
+signs the domain-separated canonical commit statement:
+
+```
+"IMIJSET/v3/commit-sig\0"
+  || generation (u64 LE)
+  || entries (u64 LE)
+  || algo_spec
+  || root_page_digest (digest_width bytes)
+  || prev_footer_digest_len (u8: 0 or digest_width) || prev_footer_digest
+  || unsigned_commit_meta_cbor_len (u32 LE) || unsigned_commit_meta_cbor
+```
+
+where `unsigned_commit_meta_cbor` is the deterministic CBOR encoding of
+`commit_meta` with the `"signatures"` key omitted.
+
+### Legacy version 2 compatibility (`IMIJSET\x02`) and retired v1
+
+`Reader::open`, `Reader::recover`, `Writer::append`, and `upgrade_container`
+continue to accept legacy 136-byte `IMIJSET\x02` footers (32-byte fixed digest
+slots, no `prev_footer_digest`, no `commit_meta`, no tombstones). Historical v1
+archives (80-byte `IMIJSET\x01` footers) are retired and fail closed; use the
+standalone `imij-migrate` tooling to migrate them.
 
 A footer references only earlier bytes. Previous-generation end positions
 strictly decrease and generation numbers decrease by exactly one. A snapshot
 is valid independently of any later, incomplete append. A reader may find it
 by backward scanning with an explicit byte budget; bytes after its end are
-uncommitted. Recovery checks the root page, not every descendant. Checksums
-provide accidental-corruption detection, not authenticity.
+uncommitted. Recovery checks the root page, not every descendant. Unkeyed
+checksums alone provide accidental-corruption detection; pair a cryptographic
+digest (`BLAKE3-256`, `SHA-256/384/512`, or custom PQ suite) with detached
+`CommitSigner` signatures for authenticity.
 
 The writer flushes its supplied sink on successful `finish`. Flush passes
 bytes to that sink's next layer and provides no durability guarantee. For a
@@ -120,7 +208,7 @@ bounds (80 bytes per child before digest width):
 | Field | Bytes | Meaning |
 |---|---:|---|
 | Maximum key, offset, length | 24 | 3 × u64 |
-| Child digest | `algo.width()` | Complete digest of stored child bytes |
+| Child digest | `digest_width` | Complete digest of stored child bytes |
 | Dimension bounds | 16 | 4 × u32 (`width_min`, `width_max`, `height_min`, `height_max`) |
 | CICP bounds | 8 | 2 × u32 (`min`, `max`) |
 | Filename bounds | 32 | 2 × big-endian u128 (`min`, `max` 16-byte UTF-8 prefix) |
@@ -143,19 +231,21 @@ A complete listing validates every page. Writers build bottom-up with at most
 
 ### Leaf columns
 
-A basic leaf begins with six unsigned LEB128 column lengths, followed by the six
-columns. Each column has exactly `count` values, with no trailing bytes:
+A basic leaf (kind 0, level 0) begins with six unsigned LEB128 column lengths,
+followed by the six columns. Each column has exactly `count` values, with no
+trailing bytes:
 
 1. key deltas, unsigned LEB128 (first relative to zero);
 2. absolute blob-offset deltas, unsigned LEB128 (first relative to zero);
 3. blob lengths, unsigned LEB128;
 4. image prefix/head sizes, unsigned LEB128 (zero unknown);
-5. blob digests, each at the algorithm's width;
+5. blob digests, each at full `digest_width`;
 6. summaries: width and height unsigned LEB128 (u32), channels/sample/coding
    each u8, known feature-mask low 64 bits unsigned LEB128.
 
-A metadata leaf (kind 2, level 0) instead has eight column lengths. The first
-six columns retain exactly the basic layout, followed by:
+A metadata leaf (kind 2, level 0) or governed leaf (kind 7, level 0) instead
+has eight column lengths. The first six columns retain exactly the basic layout,
+followed by:
 
 7. Per-entry CICP presence byte (0/1), four code-point bytes when present
    (primaries, transfer, matrix, full-range 0/1), then image count unsigned
@@ -163,29 +253,42 @@ six columns retain exactly the basic layout, followed by:
 8. One unsigned LEB128 byte length and a [typed map](../docs/spec/metadata.md#typed-map)
    per entry. Zero length means no filename or attributes. The map has no version byte.
 
-Writers use basic leaves if all new fields are absent; metadata leaves can
-hold entries with absent fields. Page-size limits may close a leaf before
-256 entries. Basic and metadata leaves may coexist within a segment and across
-appends; old experimental readers reject kind 2 rather than misinterpret it.
-All indexed metadata is covered by the page digest. Compaction preserves it.
+A **tombstone leaf (kind 9, level 0)** has nine column lengths: columns 1–8
+identical to kind 2/7, plus:
 
-Keys increase strictly; blobs in a segment are nonoverlapping and in write
-order. Each blob ends before its leaf. A zero-length blob is allowed. A prefix
-hint cannot exceed its blob. Summaries are caller-supplied cached descriptions,
-not permission to bypass an image's header or feature admission. Zero dimensions
-represent opaque/unknown content. Future feature bits not expressible in the
-summary must be read from the standalone image; this cache is not authoritative.
+9. Per-entry tombstone flag byte (`count` bytes: `0` = live entry, `1` = tombstone;
+   any other byte fails closed).
+
+Kind 9 must contain at least one tombstone. Every tombstone entry must be
+canonical: offset delta 0, length 0, head size 0, all-zero digest, default zero
+summary, absent CICP/image count, and empty metadata. Live entries inside a kind
+9 leaf may carry governed-scope declarations, which readers enforce identically
+to kind 7.
+
+Writers choose the narrowest canonical leaf kind for each leaf (0, 2, 7, or 9).
+Page-size limits may close a leaf before 256 entries. Different leaf kinds may
+coexist within a segment and across appends. All indexed metadata and tombstones
+are covered by the page digest. Compaction removes superseded entries and
+tombstones; `upgrade_container` preserves generation history including tombstones.
+
+Keys increase strictly; live blobs in a segment are nonoverlapping and in write
+order. Each live blob ends before its leaf. A zero-length blob is allowed. A
+prefix hint cannot exceed its blob. Summaries are caller-supplied cached
+descriptions, not permission to bypass an image's header or feature admission.
+Zero dimensions represent opaque/unknown content. Future feature bits not
+expressible in the summary must be read from the standalone image; this cache
+is not authoritative.
 
 LEB128 must be shortest-form, at most ten bytes, and fit u64. Checked arithmetic
 precedes range conversion/allocation. The page-size, level and count bounds
-apply before entry allocation. Full scans verify the segment entry count, key order and cross-leaf blob
-order/nonoverlap. Each fetched child page must match its advertised maximum;
-point lookup verifies the pages it traverses.
+apply before entry allocation. Full scans verify the segment entry count, key
+order and cross-leaf live-blob order/nonoverlap. Each fetched child page must
+match its advertised maximum; point lookup verifies the pages it traverses.
 
 ### Packed index pages
 
 A packed page is byte `08` followed by one [byte pack](../docs/spec/byte-pack.md)
-using method 3. Its output is a complete direct page of kind 0, 2, 6, or 7,
+using method 3. Its output is a complete direct page of kind 0, 2, 6, 7, or 9,
 including its kind, level and count. Packed pages have no other header or trailer.
 Both stored length and decoded length are at most 65,536 bytes. The stored
 length includes byte `08`. Recursively packed pages are invalid.
@@ -201,35 +304,40 @@ The writer's packed-index option only emits this form when it shrinks the
 whole stored page. Direct pages can coexist with packed pages. Readers that
 predate kind 8 reject it. Writers default to direct pages.
 
-## Appending and scale
+## Appending, time-travel, and scale
 
-An append batch has a new sorted index and footer linked to the prior commit.
-Newer entries replace older entries with the same numeric key. Listing merges
-sorted segment cursors and filters only after resolving replacements. No
-rewritten directory proportional to the archive size is required for append.
-Lookup cost grows with segment count; compaction creates one new sorted segment.
-The format does not require a footer after every tiny blob: batch commits amortize
-footer and index overhead.
+An append batch has a new sorted index, optional `commit_meta`, and hash-chained
+v3 footer linked to the prior commit. Newer entries replace older entries with
+the same numeric key; tombstones delete keys from the latest view without
+rewriting prior generations. `Reader::open_at_generation`,
+`Reader::open_at_commit`, and `Reader::into_generation` open any historical
+generation after verifying the hash chain back to it. Listing merges sorted
+segment cursors and resolves replacements and tombstones before emitting live
+entries. No rewritten directory proportional to the archive size is required
+for append. Lookup cost grows with segment count; compaction creates one new
+sorted segment without tombstones. The format does not require a footer after
+every tiny blob: batch commits amortize footer and index overhead.
 
 Dimension, exact CICP, and exact filename queries all prune disjoint kind 6
 subtrees using their branch bounds; every filename candidate checks its full
 UTF-8 filename at the leaf. A query for absent CICP uses key zero. Results
 are newest-segment first and ascending by key within each segment, not globally
 key-sorted. For older candidate entries, point lookup checks the latest
-generation before returning them; a newer nonmatching replacement hides an old
+generation before returning them; a newer replacement or tombstone hides an old
 match. Bounds filter cached declarations only. An image header remains the
 authority for dimensions and other semantics.
 
-Independent leaf requests may be batched. Root and footer usually fit in the
-same tail request.
+Independent leaf requests may be batched. Root, optional `commit_meta`, and
+footer usually fit in the same tail request.
 
 Page placement is the writer's choice; the grammar above holds either way. The
 default writer emits each page as soon as it fills, between blobs. A writer may
 instead emit a segment's pages after its last blob, in level order: every leaf in
-key order, then each branch level in key order, the root last, then the footer.
-The branch levels then sit together just before the footer (one tail read), and
-the leaves of a key range form one contiguous byte range. An IMIJ entry is fetched through an entry-relative bounded
-ReadAt adapter; its own DATA locator/unit index governs region requests. Archive
+key order, then each branch level in key order, the root last, then optional
+`commit_meta` and the footer. The branch levels then sit together just before
+the footer (one tail read), and the leaves of a key range form one contiguous
+byte range. An IMIJ entry is fetched through an entry-relative bounded ReadAt
+adapter; its own DATA locator/unit index governs region requests. Archive
 head-size hints do not alter IMIJ offsets, framing, checksums or interpretation.
 
 Object-store segments can each use this format without append support. A future

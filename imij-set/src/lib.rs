@@ -21,6 +21,8 @@
 
 whereat::define_at_crate_info!(path = "imij-set/");
 
+mod algo;
+mod commit;
 mod fields;
 mod file_io;
 mod metadata;
@@ -30,7 +32,9 @@ mod reader;
 mod sequence;
 mod wire;
 mod writer;
-pub use fields::{BlobMetadata, BlobRef, Score};
+pub use algo::{ArchiveAlgorithm, ArchiveDigest};
+pub use commit::{CommitMetadata, CommitSignature, CommitSigner, CommitVerifier};
+pub use fields::{BlobMetadata, BlobRef, IndexedImageDigests, Score};
 pub use file_io::FileSource;
 use how_far::ProgressExt;
 pub use how_far::{NoPulse, Pulse, Stop, Unstoppable};
@@ -42,7 +46,8 @@ pub use pyramid::{
     morton_encode_2d,
 };
 pub use reader::{
-    CicpListing, DimensionListing, EntrySource, FilenameListing, Limits, Listing, Reader,
+    CicpListing, DimensionListing, EntrySource, FacetChange, FilenameListing, KeyChange, Limits,
+    Listing, Reader,
 };
 pub use sequence::{SequenceIndex, SequenceIndexRef, SequenceLocation};
 pub use whereat::At;
@@ -133,30 +138,32 @@ pub fn compact_with_pulse<S: imij::planes::ReadAt, W: std::io::Write>(
     pulse: &dyn Pulse,
 ) -> SetResult<(W, Snapshot)> {
     check_pulse(pulse)?;
-    let mut algorithm = None;
+    let mut algorithm: Option<ArchiveAlgorithm> = None;
     let mut mixed = false;
     let mut listing = reader.listing()?;
     while let Some(entry) = listing.next(reader)? {
         check_pulse(pulse)?;
-        let next = entry.checksum().algorithm();
-        mixed |= algorithm.is_some_and(|prior| prior != next);
+        let next = entry.checksum().algorithm().clone();
+        mixed |= algorithm.as_ref().is_some_and(|prior| *prior != next);
         algorithm.get_or_insert(next);
     }
     if mixed {
-        let mut required = None;
+        let mut required: Option<ArchiveAlgorithm> = None;
         let mut listing = reader.listing()?;
         while let Some(entry) = listing.next(reader)? {
             check_pulse(pulse)?;
             let sequence = SequenceIndexRef::from_metadata(entry.metadata())?;
             let algorithms = sequence.into_iter().flat_map(|reference| {
                 [
-                    Ok(entry.checksum().algorithm()),
-                    Ok(reference.checksum().algorithm()),
+                    Ok(entry.checksum().algorithm().clone()),
+                    Ok(ArchiveAlgorithm::from_standard(
+                        reference.checksum().algorithm(),
+                    )),
                 ]
             });
             for next in algorithms.chain(entry.fields().binding_algorithms()) {
                 let next = next?;
-                if required.is_some_and(|prior| prior != next) {
+                if required.as_ref().is_some_and(|prior| *prior != next) {
                     return Err(whereat::at!(SetError::Io(std::io::Error::new(
                         std::io::ErrorKind::Unsupported,
                         "bindings need different digest algorithms; use upgrade_container to retain generations",
@@ -167,8 +174,7 @@ pub fn compact_with_pulse<S: imij::planes::ReadAt, W: std::io::Write>(
         }
         algorithm = required;
     }
-    let mut writer =
-        Writer::new(sink).with_hash_algorithm(algorithm.unwrap_or(HashAlgorithm::DEFAULT))?;
+    let mut writer = Writer::new(sink).with_hash_algorithm(algorithm.unwrap_or_default())?;
     if let Some(provider) = reader.shared_hash_provider() {
         writer = writer.with_hash_provider(provider)?;
     }

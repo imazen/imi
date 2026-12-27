@@ -214,8 +214,11 @@ fn check_wide_sequence(algorithm: HashAlgorithm, provider: Arc<dyn HashProvider>
             Some(Arc::clone(&provider)),
         );
         if packed {
-            let footer = &bytes[bytes.len() - 136..];
-            let root = u64::from_le_bytes(footer[24..32].try_into().unwrap()) as usize;
+            let footer_len =
+                u32::from_le_bytes(bytes[bytes.len() - 8..bytes.len() - 4].try_into().unwrap())
+                    as usize;
+            let footer = &bytes[bytes.len() - footer_len..];
+            let root = u64::from_le_bytes(footer[16..24].try_into().unwrap()) as usize;
             assert_eq!(&bytes[root..root + 2], &[8, 3]);
         }
         let mut reader =
@@ -347,7 +350,7 @@ fn identity_binding_rejects_wrong_image_and_latest_replacement() {
         SequenceIndex::open(
             SliceReader::new(&blob),
             image.len() as u64 + 1,
-            entry.checksum()
+            entry.checksum().as_standard().unwrap()
         )
         .is_err()
     );
@@ -355,7 +358,7 @@ fn identity_binding_rejects_wrong_image_and_latest_replacement() {
         SequenceIndex::open(
             SliceReader::new(&blob),
             image.len() as u64,
-            flipped(entry.checksum())
+            flipped(entry.checksum().as_standard().unwrap())
         )
         .is_err()
     );
