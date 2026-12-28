@@ -25,6 +25,6 @@ decoding behavior is.
 | `imij/src/lossy/huf.rs` | 027d1e5051fa3374298e8355ed6866f8 | SplitHuf AC layout and 4-stream Huffman ([transforms.md](transforms.md#283-splithuf-ac-entropy-ac_coder--1)) |
 | `imij/src/lossy/dct.rs` | 85efaf8b02efcec2eda9fde00490e695 | 8×8 dequantization factors and AAN IDCT ([transforms.md](transforms.md#28-lossy-quantization-and-matrices-0-and-1)) |
 | `imij/src/lossy/color.rs` | 601371611c4e625d153bb3951213758e | inverse color dispatch and output rounding ([settings.md](settings.md#color-admission-xyb-reconstruction-and-transfer-functions)) |
-| `imij/src/lossy/qybr.rs` | 81a5c5a0996216c35a8116b8de056e4c | `QYbr` (`coding == 2`) 5-parameter quadratic CL inverse ([settings.md](settings.md#qybr-quadratic-constant-luminance-opponent-color-coding--2)) |
-| `imij/src/lossy/xyb_power.rs` | ea9093ce81e9665f39a3241c59004d5c | XYB table-free sRGB (`u8_dsqrt_d4`/`u16_dsqrt_d6`) and linear inverse ([settings.md](settings.md#color-admission-xyb-reconstruction-and-transfer-functions)) |
+| `imij/src/lossy/qybr.rs` | ca46b8fcd41160872b67a5b98819ea6d | `QYbr` (`coding == 2`) 5-parameter quadratic CL inverse ([settings.md](settings.md#qybr-quadratic-constant-luminance-opponent-color-coding--2)) |
+| `imij/src/lossy/xyb_power.rs` | dae707be9b41b1b3790785ce6d4af902 | XYB table-free sRGB (`u8_dsqrt_d4`/`u16_dsqrt_d6`) and linear inverse ([settings.md](settings.md#color-admission-xyb-reconstruction-and-transfer-functions)) |
 | `imij/src/lossy/transfer.rs` | 960946f03877b71e1eab5ede9afb437e | transfer table generation and interpolation ([settings.md](settings.md#color-admission-xyb-reconstruction-and-transfer-functions)) |

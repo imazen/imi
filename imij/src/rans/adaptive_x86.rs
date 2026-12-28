@@ -348,6 +348,65 @@ pub(crate) mod avx2 {
         }};
     }
 
+    macro_rules! avx2_step_masked {
+        ($t:expr, $inst:expr, $wid0:expr, $wid1:expr, $act0:expr, $act1:expr, $lw:expr, $out_c:expr) => {{
+            let zero = _mm256_setzero_si256();
+            let hi_mask = _mm256_set1_epi32(0xF000_0000u32 as i32);
+            let in_r0 = _mm256_and_si256(_mm256_cmpgt_epi32($inst.r0, zero), $act0);
+            let in_r1 = _mm256_and_si256(_mm256_cmpgt_epi32($inst.r1, zero), $act1);
+            let a0 = _mm256_andnot_si256(in_r0, $act0);
+            let a1 = _mm256_andnot_si256(in_r1, $act1);
+            let any_a = _mm256_or_si256(a0, a1);
+            if _mm256_testz_si256(any_a, any_a) != 0 {
+                step_slow($t, &mut $inst, $wid0, $wid1, $lw, $out_c);
+            } else {
+                $inst.r0 = _mm256_add_epi32($inst.r0, in_r0);
+                $inst.r1 = _mm256_add_epi32($inst.r1, in_r1);
+                let x = $inst.xi;
+                let (s0, s1) = neighbor_sum($t, &$inst, x);
+                let i0 = token_idx_all($t, $inst.cmapv, $inst.x0, s0);
+                let i1 = token_idx_all($t, $inst.cmapv, $inst.x1, s1);
+                let (e0, e1) = gather16::<TABLE>($t, $inst.dec, i0, i1);
+                token_update::<LOG_M_I32>($t, e0, a0, $inst.w, &mut $inst.wp, &mut $inst.x0);
+                token_update::<LOG_M_I32>($t, e1, a1, $inst.w, &mut $inst.wp, &mut $inst.x1);
+                let hi = _mm256_or_si256(_mm256_and_si256(e0, a0), _mm256_and_si256(e1, a1));
+                let (w0, w1) = if _mm256_testz_si256(hi, hi_mask) != 0 {
+                    (
+                        no_extra($t, &$inst.hk, &mut $inst.r0, a0, e0),
+                        no_extra($t, &$inst.hk, &mut $inst.r1, a1, e1),
+                    )
+                } else {
+                    (
+                        extra_phase(
+                            $t,
+                            &$inst.hk,
+                            $inst.w,
+                            &mut $inst.wp,
+                            &mut $inst.x0,
+                            &mut $inst.r0,
+                            a0,
+                            e0,
+                        ),
+                        extra_phase(
+                            $t,
+                            &$inst.hk,
+                            $inst.w,
+                            &mut $inst.wp,
+                            &mut $inst.x1,
+                            &mut $inst.r1,
+                            a1,
+                            e1,
+                        ),
+                    )
+                };
+                store16_pair($t, &mut $out_c[x], w0, w1);
+                $inst.w0 = w0;
+                $inst.w1 = w1;
+                $inst.xi = x + 1;
+            }
+        }};
+    }
+
     #[attune(wrap, import_intrinsics)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn decode_row(
@@ -363,13 +422,37 @@ pub(crate) mod avx2 {
         out: &mut [u16],
     ) {
         let (wid0, wid1) = (ld32(t, &widths[..8]), ld32(t, &widths[8..]));
-        let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
+        let zero = _mm256_setzero_si256();
+        let all_active = widths.iter().all(|&w| w > 0);
+        let min_w = widths.iter().copied().filter(|&w| w > 0).min().unwrap_or(0) as usize;
+        let is_two_tier = min_w > 0
+            && min_w < lw
+            && widths.contains(&(lw as u32))
+            && widths
+                .iter()
+                .all(|&w| w == 0 || w == min_w as u32 || w == lw as u32);
         let prev_c = &prev.as_chunks::<NL>().0[..lw];
         let cross_c = cross.map(|c| &c.as_chunks::<NL>().0[..lw]);
         let out_c = &mut out.as_chunks_mut::<NL>().0[..lw];
         let mut a = inst(t, md, words, st, prev_c, cross_c, row);
-        while a.xi < min_w {
-            avx2_step_inw!(t, a, wid0, wid1, lw, out_c);
+        if all_active {
+            while a.xi < min_w {
+                avx2_step_inw!(t, a, wid0, wid1, lw, out_c);
+            }
+        } else if min_w > 0 {
+            let act0 = _mm256_cmpgt_epi32(wid0, zero);
+            let act1 = _mm256_cmpgt_epi32(wid1, zero);
+            while a.xi < min_w {
+                avx2_step_masked!(t, a, wid0, wid1, act0, act1, lw, out_c);
+            }
+        }
+        if is_two_tier {
+            let lwv = _mm256_set1_epi32(lw as i32);
+            let act0 = _mm256_cmpeq_epi32(wid0, lwv);
+            let act1 = _mm256_cmpeq_epi32(wid1, lwv);
+            while a.xi < lw {
+                avx2_step_masked!(t, a, wid0, wid1, act0, act1, lw, out_c);
+            }
         }
         while a.xi < lw {
             step_slow(t, &mut a, wid0, wid1, lw, out_c);
@@ -392,7 +475,15 @@ pub(crate) mod avx2 {
         out: [&mut [u16]; 2],
     ) {
         let (wid0, wid1) = (ld32(t, &widths[..8]), ld32(t, &widths[8..]));
-        let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
+        let zero = _mm256_setzero_si256();
+        let all_active = widths.iter().all(|&w| w > 0);
+        let min_w = widths.iter().copied().filter(|&w| w > 0).min().unwrap_or(0) as usize;
+        let is_two_tier = min_w > 0
+            && min_w < lw
+            && widths.contains(&(lw as u32))
+            && widths
+                .iter()
+                .all(|&w| w == 0 || w == min_w as u32 || w == lw as u32);
         let [sa, sb] = st;
         let [oa, ob] = out;
         let pa_c = &prev[0].as_chunks::<NL>().0[..lw];
@@ -403,15 +494,45 @@ pub(crate) mod avx2 {
         let ob_c = &mut ob.as_chunks_mut::<NL>().0[..lw];
         let mut a = inst(t, md[0], words[0], sa, pa_c, ca_c, rows[0]);
         let mut b = inst(t, md[1], words[1], sb, pb_c, cb_c, rows[1]);
-        while a.xi < min_w && b.xi < min_w {
-            avx2_step_inw!(t, a, wid0, wid1, lw, oa_c);
-            avx2_step_inw!(t, b, wid0, wid1, lw, ob_c);
+        if all_active {
+            while a.xi < min_w && b.xi < min_w {
+                avx2_step_inw!(t, a, wid0, wid1, lw, oa_c);
+                avx2_step_inw!(t, b, wid0, wid1, lw, ob_c);
+            }
+            while a.xi < min_w {
+                avx2_step_inw!(t, a, wid0, wid1, lw, oa_c);
+            }
+            while b.xi < min_w {
+                avx2_step_inw!(t, b, wid0, wid1, lw, ob_c);
+            }
+        } else if min_w > 0 {
+            let act0 = _mm256_cmpgt_epi32(wid0, zero);
+            let act1 = _mm256_cmpgt_epi32(wid1, zero);
+            while a.xi < min_w && b.xi < min_w {
+                avx2_step_masked!(t, a, wid0, wid1, act0, act1, lw, oa_c);
+                avx2_step_masked!(t, b, wid0, wid1, act0, act1, lw, ob_c);
+            }
+            while a.xi < min_w {
+                avx2_step_masked!(t, a, wid0, wid1, act0, act1, lw, oa_c);
+            }
+            while b.xi < min_w {
+                avx2_step_masked!(t, b, wid0, wid1, act0, act1, lw, ob_c);
+            }
         }
-        while a.xi < min_w {
-            avx2_step_inw!(t, a, wid0, wid1, lw, oa_c);
-        }
-        while b.xi < min_w {
-            avx2_step_inw!(t, b, wid0, wid1, lw, ob_c);
+        if is_two_tier {
+            let lwv = _mm256_set1_epi32(lw as i32);
+            let act0 = _mm256_cmpeq_epi32(wid0, lwv);
+            let act1 = _mm256_cmpeq_epi32(wid1, lwv);
+            while a.xi < lw && b.xi < lw {
+                avx2_step_masked!(t, a, wid0, wid1, act0, act1, lw, oa_c);
+                avx2_step_masked!(t, b, wid0, wid1, act0, act1, lw, ob_c);
+            }
+            while a.xi < lw {
+                avx2_step_masked!(t, a, wid0, wid1, act0, act1, lw, oa_c);
+            }
+            while b.xi < lw {
+                avx2_step_masked!(t, b, wid0, wid1, act0, act1, lw, ob_c);
+            }
         }
         while a.xi < lw {
             step_slow(t, &mut a, wid0, wid1, lw, oa_c);
@@ -559,10 +680,10 @@ pub(crate) mod avx512 {
     }
 
     macro_rules! avx512_prep_idx {
-        ($t:expr, $i:expr, $act:ident, $idx:ident) => {
+        ($t:expr, $i:expr, $active:expr, $act:ident, $idx:ident) => {
             let one = _mm512_set1_epi32(1);
-            let running: __mmask16 = _mm512_test_epi32_mask($i.run, $i.run);
-            let $act: __mmask16 = !running;
+            let running: __mmask16 = _mm512_test_epi32_mask($i.run, $i.run) & $active;
+            let $act: __mmask16 = $active & !running;
             if running != 0 {
                 $i.run = _mm512_mask_sub_epi32($i.run, running, $i.run, one);
             }
@@ -591,12 +712,12 @@ pub(crate) mod avx512 {
     }
 
     macro_rules! avx512_step_inw {
-        ($t:expr, $i:expr, $widv:expr, $lw:expr, $out:expr) => {{
-            let running: __mmask16 = _mm512_test_epi32_mask($i.run, $i.run);
-            if running == 0xFFFF {
+        ($t:expr, $i:expr, $widv:expr, $active:expr, $lw:expr, $out:expr) => {{
+            let running: __mmask16 = _mm512_test_epi32_mask($i.run, $i.run) & $active;
+            if running == $active {
                 step_slow($t, &mut $i, $widv, $lw, $out);
             } else {
-                avx512_prep_idx!($t, $i, act, idx);
+                avx512_prep_idx!($t, $i, $active, act, idx);
                 let e = gather_dec512::<TABLE>($t, $i.dec, idx);
                 avx512_finish!($t, $i, act, e, $out);
             }
@@ -618,13 +739,26 @@ pub(crate) mod avx512 {
         out: &mut [u16],
     ) {
         let widv = ld32(t, widths);
-        let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
+        let active: __mmask16 = _mm512_cmpgt_epu32_mask(widv, _mm512_setzero_si512());
+        let min_w = widths.iter().copied().filter(|&w| w > 0).min().unwrap_or(0) as usize;
+        let active_full: __mmask16 = _mm512_cmpeq_epu32_mask(widv, _mm512_set1_epi32(lw as i32));
+        let is_two_tier = min_w > 0
+            && min_w < lw
+            && active_full != 0
+            && widths
+                .iter()
+                .all(|&w| w == 0 || w == min_w as u32 || w == lw as u32);
         let prev_c = &prev.as_chunks::<NL>().0[..lw];
         let cross_c = cross.map(|c| &c.as_chunks::<NL>().0[..lw]);
         let out_c = &mut out.as_chunks_mut::<NL>().0[..lw];
         let mut a = inst(t, md, words, st, prev_c, cross_c, row);
         while a.xi < min_w {
-            avx512_step_inw!(t, a, widv, lw, out_c);
+            avx512_step_inw!(t, a, widv, active, lw, out_c);
+        }
+        if is_two_tier {
+            while a.xi < lw {
+                avx512_step_inw!(t, a, widv, active_full, lw, out_c);
+            }
         }
         while a.xi < lw {
             step_slow(t, &mut a, widv, lw, out_c);
@@ -647,7 +781,15 @@ pub(crate) mod avx512 {
         out: [&mut [u16]; 2],
     ) {
         let widv = ld32(t, widths);
-        let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
+        let active: __mmask16 = _mm512_cmpgt_epu32_mask(widv, _mm512_setzero_si512());
+        let min_w = widths.iter().copied().filter(|&w| w > 0).min().unwrap_or(0) as usize;
+        let active_full: __mmask16 = _mm512_cmpeq_epu32_mask(widv, _mm512_set1_epi32(lw as i32));
+        let is_two_tier = min_w > 0
+            && min_w < lw
+            && active_full != 0
+            && widths
+                .iter()
+                .all(|&w| w == 0 || w == min_w as u32 || w == lw as u32);
         let [sa, sb] = st;
         let [oa, ob] = out;
         let pa_c = &prev[0].as_chunks::<NL>().0[..lw];
@@ -659,25 +801,48 @@ pub(crate) mod avx512 {
         let mut a = inst(t, md[0], words[0], sa, pa_c, ca_c, row);
         let mut b = inst(t, md[1], words[1], sb, pb_c, cb_c, row);
         while a.xi < min_w && b.xi < min_w {
-            let run_a: __mmask16 = _mm512_test_epi32_mask(a.run, a.run);
-            let run_b: __mmask16 = _mm512_test_epi32_mask(b.run, b.run);
-            if run_a != 0xFFFF && run_b != 0xFFFF {
-                avx512_prep_idx!(t, a, act_a, idx_a);
-                avx512_prep_idx!(t, b, act_b, idx_b);
+            let run_a: __mmask16 = _mm512_test_epi32_mask(a.run, a.run) & active;
+            let run_b: __mmask16 = _mm512_test_epi32_mask(b.run, b.run) & active;
+            if run_a != active && run_b != active {
+                avx512_prep_idx!(t, a, active, act_a, idx_a);
+                avx512_prep_idx!(t, b, active, act_b, idx_b);
                 let ea = gather_dec512::<TABLE>(t, a.dec, idx_a);
                 let eb = gather_dec512::<TABLE>(t, b.dec, idx_b);
                 avx512_finish!(t, a, act_a, ea, oa_c);
                 avx512_finish!(t, b, act_b, eb, ob_c);
             } else {
-                avx512_step_inw!(t, a, widv, lw, oa_c);
-                avx512_step_inw!(t, b, widv, lw, ob_c);
+                avx512_step_inw!(t, a, widv, active, lw, oa_c);
+                avx512_step_inw!(t, b, widv, active, lw, ob_c);
             }
         }
         while a.xi < min_w {
-            avx512_step_inw!(t, a, widv, lw, oa_c);
+            avx512_step_inw!(t, a, widv, active, lw, oa_c);
         }
         while b.xi < min_w {
-            avx512_step_inw!(t, b, widv, lw, ob_c);
+            avx512_step_inw!(t, b, widv, active, lw, ob_c);
+        }
+        if is_two_tier {
+            while a.xi < lw && b.xi < lw {
+                let run_a: __mmask16 = _mm512_test_epi32_mask(a.run, a.run) & active_full;
+                let run_b: __mmask16 = _mm512_test_epi32_mask(b.run, b.run) & active_full;
+                if run_a != active_full && run_b != active_full {
+                    avx512_prep_idx!(t, a, active_full, act_a, idx_a);
+                    avx512_prep_idx!(t, b, active_full, act_b, idx_b);
+                    let ea = gather_dec512::<TABLE>(t, a.dec, idx_a);
+                    let eb = gather_dec512::<TABLE>(t, b.dec, idx_b);
+                    avx512_finish!(t, a, act_a, ea, oa_c);
+                    avx512_finish!(t, b, act_b, eb, ob_c);
+                } else {
+                    avx512_step_inw!(t, a, widv, active_full, lw, oa_c);
+                    avx512_step_inw!(t, b, widv, active_full, lw, ob_c);
+                }
+            }
+            while a.xi < lw {
+                avx512_step_inw!(t, a, widv, active_full, lw, oa_c);
+            }
+            while b.xi < lw {
+                avx512_step_inw!(t, b, widv, active_full, lw, ob_c);
+            }
         }
         while a.xi < lw {
             step_slow(t, &mut a, widv, lw, oa_c);
@@ -695,10 +860,11 @@ pub(crate) mod avx512 {
         t: X64V4Token,
         i: &mut Inst<'_, '_>,
         widv: __m512i,
+        active: __mmask16,
         lw: usize,
         out: &mut [[u16; NL]],
     ) {
-        avx512_step_inw!(t, *i, widv, lw, out);
+        avx512_step_inw!(t, *i, widv, active, lw, out);
     }
 
     /// Register-promoted, const-cross-specialized 3-way interior loop (`row > 0`, `xi >= 1`, `xi < min_w`).
@@ -711,6 +877,7 @@ pub(crate) mod avx512 {
         b: &mut Inst<'_, '_>,
         c: &mut Inst<'_, '_>,
         widv: __m512i,
+        active: __mmask16,
         lw: usize,
         min_w: usize,
         oa_c: &mut [[u16; NL]],
@@ -735,7 +902,7 @@ pub(crate) mod avx512 {
 
         macro_rules! prep_inner {
             ($has_cr:expr, $prev:expr, $cr:expr, $cmap:expr, $xi:expr, $uw:expr, $x:expr, $r:ident, $running:expr, $act:ident, $idx:ident) => {
-                let $act: __mmask16 = !$running;
+                let $act: __mmask16 = active & !$running;
                 if $running != 0 {
                     $r = _mm512_mask_sub_epi32($r, $running, $r, one);
                 }
@@ -748,10 +915,10 @@ pub(crate) mod avx512 {
         }
 
         while axi < min_w && bxi < min_w && cxi < min_w {
-            let run_a = _mm512_test_epi32_mask(ar, ar);
-            let run_b = _mm512_test_epi32_mask(br, br);
-            let run_c = _mm512_test_epi32_mask(cr_r, cr_r);
-            if run_a != 0xFFFF && run_b != 0xFFFF && run_c != 0xFFFF {
+            let run_a = _mm512_test_epi32_mask(ar, ar) & active;
+            let run_b = _mm512_test_epi32_mask(br, br) & active;
+            let run_c = _mm512_test_epi32_mask(cr_r, cr_r) & active;
+            if run_a != active && run_b != active && run_c != active {
                 prep_inner!(
                     CA, a_prev, a_cr, a_cmap, axi, auw, ax, ar, run_a, act_a, idx_a
                 );
@@ -778,9 +945,9 @@ pub(crate) mod avx512 {
                 (a.x, a.run, a.uw, a.wp, a.xi) = (ax, ar, auw, awp, axi);
                 (b.x, b.run, b.uw, b.wp, b.xi) = (bx, br, buw, bwp, bxi);
                 (c.x, c.run, c.uw, c.wp, c.xi) = (cx, cr_r, cuw, cwp, cxi);
-                step_inw_one(t, a, widv, lw, oa_c);
-                step_inw_one(t, b, widv, lw, ob_c);
-                step_inw_one(t, c, widv, lw, oc_c);
+                step_inw_one(t, a, widv, active, lw, oa_c);
+                step_inw_one(t, b, widv, active, lw, ob_c);
+                step_inw_one(t, c, widv, active, lw, oc_c);
                 (ax, ar, auw, awp, axi) = (a.x, a.run, a.uw, a.wp, a.xi);
                 (bx, br, buw, bwp, bxi) = (b.x, b.run, b.uw, b.wp, b.xi);
                 (cx, cr_r, cuw, cwp, cxi) = (c.x, c.run, c.uw, c.wp, c.xi);
@@ -789,6 +956,113 @@ pub(crate) mod avx512 {
         (a.x, a.run, a.uw, a.wp, a.xi) = (ax, ar, auw, awp, axi);
         (b.x, b.run, b.uw, b.wp, b.xi) = (bx, br, buw, bwp, bxi);
         (c.x, c.run, c.uw, c.wp, c.xi) = (cx, cr_r, cuw, cwp, cxi);
+    }
+
+    #[attune(v4, import_intrinsics)]
+    #[allow(clippy::too_many_arguments)]
+    fn decode_row3_phase(
+        t: X64V4Token,
+        a: &mut Inst<'_, '_>,
+        b: &mut Inst<'_, '_>,
+        c: &mut Inst<'_, '_>,
+        widv: __m512i,
+        active: __mmask16,
+        lw: usize,
+        end_w: usize,
+        rows: [usize; 3],
+        has_cross: (bool, bool, bool),
+        oa_c: &mut [[u16; NL]],
+        ob_c: &mut [[u16; NL]],
+        oc_c: &mut [[u16; NL]],
+    ) {
+        if rows[0] > 0 && rows[1] > 0 && rows[2] > 0 && a.xi < end_w && b.xi < end_w && c.xi < end_w
+        {
+            if a.xi == 0 {
+                step_inw_one(t, a, widv, active, lw, oa_c);
+            }
+            if b.xi == 0 {
+                step_inw_one(t, b, widv, active, lw, ob_c);
+            }
+            if c.xi == 0 {
+                step_inw_one(t, c, widv, active, lw, oc_c);
+            }
+            if a.xi < end_w && b.xi < end_w && c.xi < end_w {
+                match has_cross {
+                    (false, false, false) => {
+                        decode_row3_inner::<false, false, false>(
+                            t, a, b, c, widv, active, lw, end_w, oa_c, ob_c, oc_c,
+                        );
+                    }
+                    (true, true, false) => {
+                        decode_row3_inner::<true, true, false>(
+                            t, a, b, c, widv, active, lw, end_w, oa_c, ob_c, oc_c,
+                        );
+                    }
+                    (true, false, false) => {
+                        decode_row3_inner::<true, false, false>(
+                            t, a, b, c, widv, active, lw, end_w, oa_c, ob_c, oc_c,
+                        );
+                    }
+                    (false, true, false) => {
+                        decode_row3_inner::<false, true, false>(
+                            t, a, b, c, widv, active, lw, end_w, oa_c, ob_c, oc_c,
+                        );
+                    }
+                    _ => {
+                        while a.xi < end_w && b.xi < end_w && c.xi < end_w {
+                            let run_a: __mmask16 = _mm512_test_epi32_mask(a.run, a.run) & active;
+                            let run_b: __mmask16 = _mm512_test_epi32_mask(b.run, b.run) & active;
+                            let run_c: __mmask16 = _mm512_test_epi32_mask(c.run, c.run) & active;
+                            if run_a != active && run_b != active && run_c != active {
+                                avx512_prep_idx!(t, *a, active, act_a, idx_a);
+                                avx512_prep_idx!(t, *b, active, act_b, idx_b);
+                                avx512_prep_idx!(t, *c, active, act_c, idx_c);
+                                let ea = gather_dec512::<TABLE>(t, a.dec, idx_a);
+                                let eb = gather_dec512::<TABLE>(t, b.dec, idx_b);
+                                let ec = gather_dec512::<TABLE>(t, c.dec, idx_c);
+                                avx512_finish!(t, *a, act_a, ea, oa_c);
+                                avx512_finish!(t, *b, act_b, eb, ob_c);
+                                avx512_finish!(t, *c, act_c, ec, oc_c);
+                            } else {
+                                step_inw_one(t, a, widv, active, lw, oa_c);
+                                step_inw_one(t, b, widv, active, lw, ob_c);
+                                step_inw_one(t, c, widv, active, lw, oc_c);
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            while a.xi < end_w && b.xi < end_w && c.xi < end_w {
+                let run_a: __mmask16 = _mm512_test_epi32_mask(a.run, a.run) & active;
+                let run_b: __mmask16 = _mm512_test_epi32_mask(b.run, b.run) & active;
+                let run_c: __mmask16 = _mm512_test_epi32_mask(c.run, c.run) & active;
+                if run_a != active && run_b != active && run_c != active {
+                    avx512_prep_idx!(t, *a, active, act_a, idx_a);
+                    avx512_prep_idx!(t, *b, active, act_b, idx_b);
+                    avx512_prep_idx!(t, *c, active, act_c, idx_c);
+                    let ea = gather_dec512::<TABLE>(t, a.dec, idx_a);
+                    let eb = gather_dec512::<TABLE>(t, b.dec, idx_b);
+                    let ec = gather_dec512::<TABLE>(t, c.dec, idx_c);
+                    avx512_finish!(t, *a, act_a, ea, oa_c);
+                    avx512_finish!(t, *b, act_b, eb, ob_c);
+                    avx512_finish!(t, *c, act_c, ec, oc_c);
+                } else {
+                    step_inw_one(t, a, widv, active, lw, oa_c);
+                    step_inw_one(t, b, widv, active, lw, ob_c);
+                    step_inw_one(t, c, widv, active, lw, oc_c);
+                }
+            }
+        }
+        while a.xi < end_w {
+            step_inw_one(t, a, widv, active, lw, oa_c);
+        }
+        while b.xi < end_w {
+            step_inw_one(t, b, widv, active, lw, ob_c);
+        }
+        while c.xi < end_w {
+            step_inw_one(t, c, widv, active, lw, oc_c);
+        }
     }
 
     #[attune(wrap, import_intrinsics)]
@@ -806,7 +1080,15 @@ pub(crate) mod avx512 {
         out: [&mut [u16]; 3],
     ) {
         let widv = ld32(t, widths);
-        let min_w = widths.iter().copied().min().unwrap_or(0) as usize;
+        let active: __mmask16 = _mm512_cmpgt_epu32_mask(widv, _mm512_setzero_si512());
+        let min_w = widths.iter().copied().filter(|&w| w > 0).min().unwrap_or(0) as usize;
+        let active_full: __mmask16 = _mm512_cmpeq_epu32_mask(widv, _mm512_set1_epi32(lw as i32));
+        let is_two_tier = min_w > 0
+            && min_w < lw
+            && active_full != 0
+            && widths
+                .iter()
+                .all(|&w| w == 0 || w == min_w as u32 || w == lw as u32);
         let [sa, sb, sc] = st;
         let [oa, ob, oc] = out;
         let pa_c = &prev[0].as_chunks::<NL>().0[..lw];
@@ -821,85 +1103,30 @@ pub(crate) mod avx512 {
         let mut a = inst(t, md[0], words[0], sa, pa_c, ca_c, rows[0]);
         let mut b = inst(t, md[1], words[1], sb, pb_c, cb_c, rows[1]);
         let mut c = inst(t, md[2], words[2], sc, pc_c, cc_c, rows[2]);
+        let has_cross = (ca_c.is_some(), cb_c.is_some(), cc_c.is_some());
 
-        if rows[0] > 0 && rows[1] > 0 && rows[2] > 0 && min_w > 1 {
-            step_inw_one(t, &mut a, widv, lw, oa_c);
-            step_inw_one(t, &mut b, widv, lw, ob_c);
-            step_inw_one(t, &mut c, widv, lw, oc_c);
-            match (ca_c.is_some(), cb_c.is_some(), cc_c.is_some()) {
-                (false, false, false) => {
-                    decode_row3_inner::<false, false, false>(
-                        t, &mut a, &mut b, &mut c, widv, lw, min_w, oa_c, ob_c, oc_c,
-                    );
-                }
-                (true, true, false) => {
-                    decode_row3_inner::<true, true, false>(
-                        t, &mut a, &mut b, &mut c, widv, lw, min_w, oa_c, ob_c, oc_c,
-                    );
-                }
-                (true, false, false) => {
-                    decode_row3_inner::<true, false, false>(
-                        t, &mut a, &mut b, &mut c, widv, lw, min_w, oa_c, ob_c, oc_c,
-                    );
-                }
-                (false, true, false) => {
-                    decode_row3_inner::<false, true, false>(
-                        t, &mut a, &mut b, &mut c, widv, lw, min_w, oa_c, ob_c, oc_c,
-                    );
-                }
-                _ => {
-                    while a.xi < min_w && b.xi < min_w && c.xi < min_w {
-                        let run_a: __mmask16 = _mm512_test_epi32_mask(a.run, a.run);
-                        let run_b: __mmask16 = _mm512_test_epi32_mask(b.run, b.run);
-                        let run_c: __mmask16 = _mm512_test_epi32_mask(c.run, c.run);
-                        if run_a != 0xFFFF && run_b != 0xFFFF && run_c != 0xFFFF {
-                            avx512_prep_idx!(t, a, act_a, idx_a);
-                            avx512_prep_idx!(t, b, act_b, idx_b);
-                            avx512_prep_idx!(t, c, act_c, idx_c);
-                            let ea = gather_dec512::<TABLE>(t, a.dec, idx_a);
-                            let eb = gather_dec512::<TABLE>(t, b.dec, idx_b);
-                            let ec = gather_dec512::<TABLE>(t, c.dec, idx_c);
-                            avx512_finish!(t, a, act_a, ea, oa_c);
-                            avx512_finish!(t, b, act_b, eb, ob_c);
-                            avx512_finish!(t, c, act_c, ec, oc_c);
-                        } else {
-                            step_inw_one(t, &mut a, widv, lw, oa_c);
-                            step_inw_one(t, &mut b, widv, lw, ob_c);
-                            step_inw_one(t, &mut c, widv, lw, oc_c);
-                        }
-                    }
-                }
-            }
-        } else {
-            while a.xi < min_w && b.xi < min_w && c.xi < min_w {
-                let run_a: __mmask16 = _mm512_test_epi32_mask(a.run, a.run);
-                let run_b: __mmask16 = _mm512_test_epi32_mask(b.run, b.run);
-                let run_c: __mmask16 = _mm512_test_epi32_mask(c.run, c.run);
-                if run_a != 0xFFFF && run_b != 0xFFFF && run_c != 0xFFFF {
-                    avx512_prep_idx!(t, a, act_a, idx_a);
-                    avx512_prep_idx!(t, b, act_b, idx_b);
-                    avx512_prep_idx!(t, c, act_c, idx_c);
-                    let ea = gather_dec512::<TABLE>(t, a.dec, idx_a);
-                    let eb = gather_dec512::<TABLE>(t, b.dec, idx_b);
-                    let ec = gather_dec512::<TABLE>(t, c.dec, idx_c);
-                    avx512_finish!(t, a, act_a, ea, oa_c);
-                    avx512_finish!(t, b, act_b, eb, ob_c);
-                    avx512_finish!(t, c, act_c, ec, oc_c);
-                } else {
-                    step_inw_one(t, &mut a, widv, lw, oa_c);
-                    step_inw_one(t, &mut b, widv, lw, ob_c);
-                    step_inw_one(t, &mut c, widv, lw, oc_c);
-                }
-            }
+        if min_w > 0 {
+            decode_row3_phase(
+                t, &mut a, &mut b, &mut c, widv, active, lw, min_w, rows, has_cross, oa_c, ob_c,
+                oc_c,
+            );
         }
-        while a.xi < min_w {
-            step_inw_one(t, &mut a, widv, lw, oa_c);
-        }
-        while b.xi < min_w {
-            step_inw_one(t, &mut b, widv, lw, ob_c);
-        }
-        while c.xi < min_w {
-            step_inw_one(t, &mut c, widv, lw, oc_c);
+        if is_two_tier {
+            decode_row3_phase(
+                t,
+                &mut a,
+                &mut b,
+                &mut c,
+                widv,
+                active_full,
+                lw,
+                lw,
+                rows,
+                has_cross,
+                oa_c,
+                ob_c,
+                oc_c,
+            );
         }
         while a.xi < lw {
             step_slow(t, &mut a, widv, lw, oa_c);

@@ -294,8 +294,14 @@ pub(crate) fn block4<T: F32x8Backend>(
 /// `d` (the same products the vector rows hold in those lanes).
 #[inline(always)]
 pub(crate) fn haar_of(q: &[i32], d: &[f32; 64]) -> [f32; 4] {
+    haar_of_dc(q[0], q, d)
+}
+
+/// Like [`haar_of`], reading DC from `dc0` instead of `q[0]`.
+#[inline(always)]
+pub(crate) fn haar_of_dc(dc0: i32, q: &[i32], d: &[f32; 64]) -> [f32; 4] {
     haar_ref(
-        q[0] as f32 * d[0],
+        dc0 as f32 * d[0],
         q[1] as f32 * d[1],
         q[8] as f32 * d[8],
         q[9] as f32 * d[9],

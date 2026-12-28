@@ -1226,6 +1226,108 @@ pub(in crate::lossy) fn color_chunk_block_rows(
             return;
         }
     }
+    #[cfg(target_arch = "aarch64")]
+    if simd
+        && !p.rgba8
+        && !crate::v1::force_scalar()
+        && kind == InputKind::U8
+        && !precision::custom_color(p.info)
+        && let Some(t) = <archmage::NeonToken as archmage::SimdToken>::summon()
+    {
+        if p.color == LossyColor::QYbr {
+            qybr::block_rows_u8_neon(t, p.qybr, planes, ps, xb, p.inv_scale, out, r0, x0, rows, n);
+            return;
+        }
+        if xyb_power::supports(p.info, p.color) {
+            xyb_power::block_rows_u8_neon(t, planes, ps, xb, p.inv_scale, out, r0, x0, rows, n);
+            return;
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    if simd
+        && !p.rgba8
+        && !crate::v1::force_scalar()
+        && kind == InputKind::U8
+        && !precision::custom_color(p.info)
+    {
+        #[cfg(feature = "avx512")]
+        if !crate::v1::force_avx2()
+            && let Some(t) = <archmage::X64V4xToken as archmage::SimdToken>::summon()
+        {
+            if p.color == LossyColor::QYbr {
+                let sp = qybr::ScaledParams::new(p.qybr, 255.0);
+                let done = color_v4x::qybr_block_rows_u8(
+                    t,
+                    sp,
+                    planes,
+                    ps,
+                    xb,
+                    p.inv_scale,
+                    out,
+                    r0,
+                    x0,
+                    rows,
+                    n,
+                );
+                if done == n {
+                    return;
+                }
+                let rem = n - done;
+                for y in 0..rows {
+                    let row = &mut out[r0 + y][(x0 + done) * 3..][..rem * 3];
+                    let pl = |c: usize| &planes[(c * 8 + y) * ps + xb + done..][..pw - xb - done];
+                    qybr::row_u8(true, p.qybr, pl(0), pl(1), pl(2), p.inv_scale, row, rem);
+                }
+                return;
+            }
+            if xyb_power::supports(p.info, p.color) {
+                let done = color_v4x::xyb_block_rows_u8(
+                    t,
+                    planes,
+                    ps,
+                    xb,
+                    p.inv_scale,
+                    out,
+                    r0,
+                    x0,
+                    rows,
+                    n,
+                );
+                if done == n {
+                    return;
+                }
+                let rem = n - done;
+                for y in 0..rows {
+                    let row = &mut out[r0 + y][(x0 + done) * 3..][..rem * 3];
+                    let pl = |c: usize| &planes[(c * 8 + y) * ps + xb + done..][..pw - xb - done];
+                    xyb_power::row_u8(true, pl(0), pl(1), pl(2), p.inv_scale, row, rem);
+                }
+                return;
+            }
+        }
+        if let Some(t) = <archmage::X64V3Token as archmage::SimdToken>::summon() {
+            if p.color == LossyColor::QYbr {
+                qybr::block_rows_u8_v3(
+                    t,
+                    p.qybr,
+                    planes,
+                    ps,
+                    xb,
+                    p.inv_scale,
+                    out,
+                    r0,
+                    x0,
+                    rows,
+                    n,
+                );
+                return;
+            }
+            if xyb_power::supports(p.info, p.color) {
+                xyb_power::block_rows_u8_v3(t, planes, ps, xb, p.inv_scale, out, r0, x0, rows, n);
+                return;
+            }
+        }
+    }
     let bps = p.info.sample.bytes();
     let bpp = if p.rgba8 { 4 } else { 3 * bps };
     let rb = n * bpp;

@@ -29,6 +29,10 @@ use magetypes::simd::generic::{f32x8 as vf8, i32x8 as vi8};
 #[path = "kernel_wasm128.rs"]
 mod wasm128;
 
+#[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+#[path = "kernel_v4.rs"]
+mod v4;
+
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub(crate) use wasm128::Kc4;
 
@@ -534,8 +538,8 @@ fn pass8_nz<T: F32x8Backend>(k: &Kc<T>, v: &mut [vf8<T>; 8], nz: usize) {
     }
 }
 
-#[magetypes(define(f32x8), v4(cfg(avx512)), v3, neon, scalar)]
-fn pass16_body_tier(_token: Token, k: &Kc<Token>, v: &mut [vf8<Token>; 16], nz: usize) {
+#[inline(always)]
+fn pass16_body<T: F32x8Backend>(k: &Kc<T>, v: &mut [vf8<T>; 16], nz: usize) {
     match nz {
         2 => pass16_2(k, v),
         3 | 4 => pass16_4(k, v),
@@ -578,6 +582,7 @@ fn load_octet_8<T: F32x8Convert>(
     rows: &[[f32; 8]],
     px: usize,
     clear_q: bool,
+    clear_dc: bool,
 ) -> [vf8<T>; 8] {
     let mut col = [k.z; 8];
     let unit = &mut q[base..base + 64];
@@ -591,7 +596,9 @@ fn load_octet_8<T: F32x8Convert>(
         for chunk in unit[..er * 8].as_chunks_mut::<8>().0 {
             z.store(chunk);
         }
-        unit[0] = 0;
+        if clear_dc {
+            unit[0] = 0;
+        }
     }
     col
 }
@@ -609,6 +616,7 @@ fn load_octet_16<T: F32x8Convert>(
     rows: &[[f32; 8]],
     px: usize,
     clear_q: bool,
+    clear_dc: bool,
 ) -> [vf8<T>; 16] {
     let mut col = [k.z; 16];
     {
@@ -623,7 +631,9 @@ fn load_octet_16<T: F32x8Convert>(
             for chunk in unit[..er0 * 8].as_chunks_mut::<8>().0 {
                 z.store(chunk);
             }
-            unit[0] = 0;
+            if clear_dc {
+                unit[0] = 0;
+            }
         }
     }
     {
@@ -638,7 +648,9 @@ fn load_octet_16<T: F32x8Convert>(
             for chunk in unit[..er1 * 8].as_chunks_mut::<8>().0 {
                 z.store(chunk);
             }
-            unit[0] = 0;
+            if clear_dc {
+                unit[0] = 0;
+            }
         }
     }
     col
@@ -651,6 +663,7 @@ fn make_src_ch<const PW: usize, const PH: usize>(
     mode: LossyEntropy,
     ch: usize,
     q: &[i32],
+    dc: Option<&[i32]>,
     eobs: &[u8],
     (r, x0, bw): (usize, usize, usize),
 ) -> Src {
@@ -677,7 +690,11 @@ fn make_src_ch<const PW: usize, const PH: usize>(
             let b = (r + py) * bw + x0 + px;
             let base = (b * NCH + ch) * 64;
             src.base[p] = base;
-            dcs[py][px] = q[base] as f32 * t.dc_step[ch];
+            let dc_val = match dc {
+                Some(d) => d[b * NCH + ch],
+                None => q[base],
+            };
+            dcs[py][px] = dc_val as f32 * t.dc_step[ch];
             let (er, ec) = super::unit_extent(t, mode, eobs[b * NCH + ch]);
             src.er[p] = er;
             if er > 0 {
@@ -709,11 +726,11 @@ fn make_src_ch<const PW: usize, const PH: usize>(
     src
 }
 
-#[magetypes(define(f32x8, i32x8), v4(cfg(avx512)), v3, neon, scalar)]
+#[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn group_channel_16x16(
-    token: Token,
-    k: &Kc<Token>,
+fn group_channel_16x16<T: F32x8Convert>(
+    token: T,
+    k: &Kc<T>,
     ch: usize,
     q: &mut [i32],
     s: &Src,
@@ -723,14 +740,15 @@ fn group_channel_16x16(
     stride: usize,
     off: usize,
     clear_q: bool,
+    clear_dc: bool,
 ) {
     if s.flat {
-        let v = f32x8::splat_t(token, s.llf[0][0]);
+        let v = vf8::splat_t(token, s.llf[0][0]);
         fill_tile8(top, ch, stride, off, v);
         fill_tile8(top, ch, stride, off + 8, v);
         fill_tile8(bot, ch, stride, off, v);
         fill_tile8(bot, ch, stride, off + 8, v);
-        if clear_q {
+        if clear_dc {
             for &b in &s.base[..4] {
                 q[b] = 0;
             }
@@ -738,7 +756,7 @@ fn group_channel_16x16(
         return;
     }
     let rows: &[[f32; 8]] = dq.as_chunks::<8>().0;
-    let mut d0 = load_octet_16::<Token>(
+    let mut d0 = load_octet_16::<T>(
         token,
         k,
         q,
@@ -749,31 +767,32 @@ fn group_channel_16x16(
         rows,
         0,
         clear_q,
+        clear_dc,
     );
-    let p0 = f32x8::blend(
+    let p0 = vf8::blend(
         k.m0,
-        f32x8::splat_t(token, s.llf[0][0]),
-        f32x8::splat_t(token, s.llf[0][1]),
+        vf8::splat_t(token, s.llf[0][0]),
+        vf8::splat_t(token, s.llf[0][1]),
     );
-    d0[0] = f32x8::blend(k.m01, p0, d0[0]);
-    let p1 = f32x8::blend(
+    d0[0] = vf8::blend(k.m01, p0, d0[0]);
+    let p1 = vf8::blend(
         k.m0,
-        f32x8::splat_t(token, s.llf[1][0]),
-        f32x8::splat_t(token, s.llf[1][1]),
+        vf8::splat_t(token, s.llf[1][0]),
+        vf8::splat_t(token, s.llf[1][1]),
     );
-    d0[1] = f32x8::blend(k.m01, p1, d0[1]);
-    d0[8] = f32x8::blend(k.m0, f32x8::splat_t(token, s.ori[2]), d0[8]);
+    d0[1] = vf8::blend(k.m01, p1, d0[1]);
+    d0[8] = vf8::blend(k.m0, vf8::splat_t(token, s.ori[2]), d0[8]);
     let vr0 = s.vr[0] as usize;
     if vr0 == 1 {
         d0 = [d0[0]; 16];
     } else if vr0 >= 2 {
-        incant!(pass16_body_tier(token, k, &mut d0, vr0) without token);
+        pass16_body(k, &mut d0, vr0);
     }
     let cn = s.cn as usize;
     let has_d1 = s.vr[1] != 0;
     let mut d1 = [k.z; 16];
     if has_d1 {
-        d1 = load_octet_16::<Token>(
+        d1 = load_octet_16::<T>(
             token,
             k,
             q,
@@ -784,25 +803,26 @@ fn group_channel_16x16(
             rows,
             1,
             clear_q,
+            clear_dc,
         );
-        d1[0] = f32x8::blend(k.m0, f32x8::splat_t(token, s.ori[1]), d1[0]);
-        d1[8] = f32x8::blend(k.m0, f32x8::splat_t(token, s.ori[3]), d1[8]);
+        d1[0] = vf8::blend(k.m0, vf8::splat_t(token, s.ori[1]), d1[0]);
+        d1[8] = vf8::blend(k.m0, vf8::splat_t(token, s.ori[3]), d1[8]);
         let vr1 = s.vr[1] as usize;
         if vr1 == 1 {
             d1 = [d1[0]; 16];
         } else {
-            incant!(pass16_body_tier(token, k, &mut d1, vr1) without token);
+            pass16_body(k, &mut d1, vr1);
         }
-    } else if clear_q {
+    } else if clear_dc {
         q[s.base[1]] = 0;
         q[s.base[3]] = 0;
     }
     for ty in 0..2 {
         let mut t0 = take8(&d0, ty * 8);
-        f32x8::transpose_8x8(&mut t0);
+        vf8::transpose_8x8(&mut t0);
         let t1 = if has_d1 {
             let mut t = take8(&d1, ty * 8);
-            f32x8::transpose_8x8(&mut t);
+            vf8::transpose_8x8(&mut t);
             t
         } else {
             [k.z; 8]
@@ -814,23 +834,23 @@ fn group_channel_16x16(
         if cn == 1 {
             row16 = [row16[0]; 16];
         } else if cn >= 2 {
-            incant!(pass16_body_tier(token, k, &mut row16, cn) without token);
+            pass16_body(k, &mut row16, cn);
         }
         let band = if ty == 0 { &mut *top } else { &mut *bot };
         let mut out0 = take8(&row16, 0);
-        f32x8::transpose_8x8(&mut out0);
+        vf8::transpose_8x8(&mut out0);
         store_tile8(band, ch, stride, off, &out0);
         let mut out1 = take8(&row16, 8);
-        f32x8::transpose_8x8(&mut out1);
+        vf8::transpose_8x8(&mut out1);
         store_tile8(band, ch, stride, off + 8, &out1);
     }
 }
 
-#[magetypes(define(f32x8, i32x8), v4(cfg(avx512)), v3, neon, scalar)]
+#[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn group_channel_16x8(
-    token: Token,
-    k: &Kc<Token>,
+fn group_channel_16x8<T: F32x8Convert>(
+    token: T,
+    k: &Kc<T>,
     ch: usize,
     q: &mut [i32],
     s: &Src,
@@ -839,38 +859,58 @@ fn group_channel_16x8(
     stride: usize,
     off: usize,
     clear_q: bool,
+    clear_dc: bool,
 ) {
     if s.flat {
-        let v = f32x8::splat_t(token, s.llf[0][0]);
+        let v = vf8::splat_t(token, s.llf[0][0]);
         fill_tile8(top, ch, stride, off, v);
         fill_tile8(top, ch, stride, off + 8, v);
-        if clear_q {
+        if clear_dc {
             q[s.base[0]] = 0;
             q[s.base[1]] = 0;
         }
         return;
     }
     let rows: &[[f32; 8]] = dq.as_chunks::<8>().0;
-    let mut d0 = load_octet_8::<Token>(token, k, q, s.base[0], s.er[0] as usize, rows, 0, clear_q);
-    let p0 = f32x8::blend(
-        k.m0,
-        f32x8::splat_t(token, s.llf[0][0]),
-        f32x8::splat_t(token, s.llf[0][1]),
+    let mut d0 = load_octet_8::<T>(
+        token,
+        k,
+        q,
+        s.base[0],
+        s.er[0] as usize,
+        rows,
+        0,
+        clear_q,
+        clear_dc,
     );
-    d0[0] = f32x8::blend(k.m01, p0, d0[0]);
+    let p0 = vf8::blend(
+        k.m0,
+        vf8::splat_t(token, s.llf[0][0]),
+        vf8::splat_t(token, s.llf[0][1]),
+    );
+    d0[0] = vf8::blend(k.m01, p0, d0[0]);
     pass8_nz(k, &mut d0, s.vr[0] as usize);
-    f32x8::transpose_8x8(&mut d0);
+    vf8::transpose_8x8(&mut d0);
     let d1 = if s.vr[1] == 0 {
-        if clear_q {
+        if clear_dc {
             q[s.base[1]] = 0;
         }
         [k.z; 8]
     } else {
-        let mut c =
-            load_octet_8::<Token>(token, k, q, s.base[1], s.er[1] as usize, rows, 1, clear_q);
-        c[0] = f32x8::blend(k.m0, f32x8::splat_t(token, s.ori[1]), c[0]);
+        let mut c = load_octet_8::<T>(
+            token,
+            k,
+            q,
+            s.base[1],
+            s.er[1] as usize,
+            rows,
+            1,
+            clear_q,
+            clear_dc,
+        );
+        c[0] = vf8::blend(k.m0, vf8::splat_t(token, s.ori[1]), c[0]);
         pass8_nz(k, &mut c, s.vr[1] as usize);
-        f32x8::transpose_8x8(&mut c);
+        vf8::transpose_8x8(&mut c);
         c
     };
     let mut row16 = [
@@ -881,21 +921,21 @@ fn group_channel_16x8(
     if cn == 1 {
         row16 = [row16[0]; 16];
     } else if cn >= 2 {
-        incant!(pass16_body_tier(token, k, &mut row16, cn) without token);
+        pass16_body(k, &mut row16, cn);
     }
     let mut out0 = take8(&row16, 0);
-    f32x8::transpose_8x8(&mut out0);
+    vf8::transpose_8x8(&mut out0);
     store_tile8(top, ch, stride, off, &out0);
     let mut out1 = take8(&row16, 8);
-    f32x8::transpose_8x8(&mut out1);
+    vf8::transpose_8x8(&mut out1);
     store_tile8(top, ch, stride, off + 8, &out1);
 }
 
-#[magetypes(define(f32x8, i32x8), v4(cfg(avx512)), v3, neon, scalar)]
+#[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn group_channel_8x16(
-    token: Token,
-    k: &Kc<Token>,
+fn group_channel_8x16<T: F32x8Convert>(
+    token: T,
+    k: &Kc<T>,
     ch: usize,
     q: &mut [i32],
     s: &Src,
@@ -905,19 +945,20 @@ fn group_channel_8x16(
     stride: usize,
     off: usize,
     clear_q: bool,
+    clear_dc: bool,
 ) {
     if s.flat {
-        let v = f32x8::splat_t(token, s.llf[0][0]);
+        let v = vf8::splat_t(token, s.llf[0][0]);
         fill_tile8(top, ch, stride, off, v);
         fill_tile8(bot, ch, stride, off, v);
-        if clear_q {
+        if clear_dc {
             q[s.base[0]] = 0;
             q[s.base[1]] = 0;
         }
         return;
     }
     let rows: &[[f32; 8]] = dq.as_chunks::<8>().0;
-    let mut d0 = load_octet_16::<Token>(
+    let mut d0 = load_octet_16::<T>(
         token,
         k,
         q,
@@ -928,26 +969,27 @@ fn group_channel_8x16(
         rows,
         0,
         clear_q,
+        clear_dc,
     );
-    d0[0] = f32x8::blend(k.m0, f32x8::splat_t(token, s.llf[0][0]), d0[0]);
-    d0[1] = f32x8::blend(k.m0, f32x8::splat_t(token, s.llf[1][0]), d0[1]);
-    d0[8] = f32x8::blend(k.m0, f32x8::splat_t(token, s.ori[1]), d0[8]);
+    d0[0] = vf8::blend(k.m0, vf8::splat_t(token, s.llf[0][0]), d0[0]);
+    d0[1] = vf8::blend(k.m0, vf8::splat_t(token, s.llf[1][0]), d0[1]);
+    d0[8] = vf8::blend(k.m0, vf8::splat_t(token, s.ori[1]), d0[8]);
     let vr0 = s.vr[0] as usize;
     if vr0 == 1 {
         d0 = [d0[0]; 16];
     } else if vr0 >= 2 {
-        incant!(pass16_body_tier(token, k, &mut d0, vr0) without token);
+        pass16_body(k, &mut d0, vr0);
     }
     let cn = s.cn as usize;
     let mut t0 = take8(&d0, 0);
-    f32x8::transpose_8x8(&mut t0);
+    vf8::transpose_8x8(&mut t0);
     pass8_nz(k, &mut t0, cn);
-    f32x8::transpose_8x8(&mut t0);
+    vf8::transpose_8x8(&mut t0);
     store_tile8(top, ch, stride, off, &t0);
     let mut t1 = take8(&d0, 8);
-    f32x8::transpose_8x8(&mut t1);
+    vf8::transpose_8x8(&mut t1);
     pass8_nz(k, &mut t1, cn);
-    f32x8::transpose_8x8(&mut t1);
+    vf8::transpose_8x8(&mut t1);
     store_tile8(bot, ch, stride, off, &t1);
 }
 
@@ -960,6 +1002,7 @@ fn recon_unmerged_block<T: F32x8Convert>(
     t: &Tables,
     mode: LossyEntropy,
     q: &mut [i32],
+    dc: Option<&[i32]>,
     eobs: &[u8],
     r: usize,
     bw: usize,
@@ -971,32 +1014,41 @@ fn recon_unmerged_block<T: F32x8Convert>(
     small: super::super::simd::Small<'_>,
     clear_q: bool,
 ) {
+    let clear_dc = clear_q && dc.is_none();
     let b = r * bw + bx;
     let split = small.split.get(b).copied().unwrap_or(0);
     let off = (bx - px0) * 8;
     for ch in 0..3 {
-        let qb = &mut q[(b * 3 + ch) * 64..][..64];
-        let eob = eobs[b * 3 + ch];
+        let bc = b * 3 + ch;
+        let qb = &mut q[bc * 64..][..64];
+        let eob = eobs[bc];
+        let dc_val = match dc {
+            Some(d) => d[bc],
+            None => qb[0],
+        };
         if split >> ch & 1 != 0 {
             let dq4 = &small.dq[ch];
             if eob == 0 {
-                let v = vf8::splat_t(token, qb[0] as f32 * dq4[0]);
-                if clear_q {
+                let v = vf8::splat_t(token, dc_val as f32 * dq4[0]);
+                if clear_dc {
                     qb[0] = 0;
                 }
                 fill_tile8(top, ch, stride, off, v);
                 continue;
             }
+            let (er, _) = super::unit_extent(t, mode, eob);
+            let er = (er as usize).max(2);
             let mut v = [k.z; 8];
-            for y in 0..8 {
-                let qi: &[i32; 8] = qb[y * 8..y * 8 + 8].try_into().unwrap();
-                let dd: &[f32; 8] = dq4[y * 8..y * 8 + 8].try_into().unwrap();
-                v[y] = vf8::from_i32x8_t(token, vi8::load_t(token, qi)) * vf8::load_t(token, dd);
+            let (qrows, _) = qb[..er * 8].as_chunks::<8>();
+            let (drows, _) = dq4[..er * 8].as_chunks::<8>();
+            for y in 0..er {
+                v[y] = vf8::from_i32x8_t(token, vi8::load_t(token, &qrows[y]))
+                    * vf8::load_t(token, &drows[y]);
             }
-            let haar = super::super::small::haar_of(qb, dq4);
+            let haar = super::super::small::haar_of_dc(dc_val, qb, dq4);
             if clear_q {
                 let z = vi8::zero_t(token);
-                for chunk in qb.as_chunks_mut::<8>().0 {
+                for chunk in qb[..er * 8].as_chunks_mut::<8>().0 {
                     z.store(chunk);
                 }
             }
@@ -1006,8 +1058,8 @@ fn recon_unmerged_block<T: F32x8Convert>(
         }
         let dqc = &dq8[ch];
         if eob == 0 {
-            let v = vf8::splat_t(token, qb[0] as f32 * dqc[0]);
-            if clear_q {
+            let v = vf8::splat_t(token, dc_val as f32 * dqc[0]);
+            if clear_dc {
                 qb[0] = 0;
             }
             fill_tile8(top, ch, stride, off, v);
@@ -1022,6 +1074,9 @@ fn recon_unmerged_block<T: F32x8Convert>(
         for y in 0..er {
             v[y] = vf8::from_i32x8_t(token, vi8::load_t(token, &qrows[y]))
                 * vf8::load_t(token, &drows[y]);
+        }
+        if dc.is_some() {
+            v[0] = vf8::blend(k.m0, vf8::splat_t(token, dc_val as f32 * dqc[0]), v[0]);
         }
         if clear_q {
             let z = vi8::zero_t(token);
@@ -1050,6 +1105,7 @@ fn recon_run_impl(
     t: &Tables,
     mode: LossyEntropy,
     q: &mut [i32],
+    dc: Option<&[i32]>,
     eobs: &[u8],
     r: usize,
     bw: usize,
@@ -1063,6 +1119,7 @@ fn recon_run_impl(
     small: super::super::simd::Small<'_>,
     clear_q: bool,
 ) -> (u32, u32) {
+    let clear_dc = clear_q && dc.is_none();
     let k = Kc::new(token);
     let k4 = super::super::small::Masks::new(token);
     let track_flat = bx1 - px0 <= 32;
@@ -1072,7 +1129,8 @@ fn recon_run_impl(
     while x < bx1 {
         let Some(sh) = Shape::from_role(rl[x]) else {
             recon_unmerged_block::<Token>(
-                token, &k, &k4, t, mode, q, eobs, r, bw, x, px0, dq8, top, stride, small, clear_q,
+                token, &k, &k4, t, mode, q, dc, eobs, r, bw, x, px0, dq8, top, stride, small,
+                clear_q,
             );
             if track_flat {
                 let b = (r * bw + x) * NCH;
@@ -1090,22 +1148,21 @@ fn recon_run_impl(
             match sh {
                 Shape::S16x16 => {
                     for ch in 0..NCH {
-                        let s = make_src_ch::<2, 2>(t, mode, ch, q, eobs, (r, x, bw));
+                        let s = make_src_ch::<2, 2>(t, mode, ch, q, dc, eobs, (r, x, bw));
                         all_flat &= s.flat;
-                        incant!(
-                            group_channel_16x16(
-                                token,
-                                &k,
-                                ch,
-                                q,
-                                &s,
-                                &t.dq[ch][0],
-                                top,
-                                bot,
-                                stride,
-                                off,
-                                clear_q
-                            ) without token
+                        group_channel_16x16::<Token>(
+                            token,
+                            &k,
+                            ch,
+                            q,
+                            &s,
+                            &t.dq[ch][0],
+                            top,
+                            bot,
+                            stride,
+                            off,
+                            clear_q,
+                            clear_dc,
                         );
                     }
                     if all_flat {
@@ -1116,21 +1173,20 @@ fn recon_run_impl(
                 }
                 Shape::S16x8 => {
                     for ch in 0..NCH {
-                        let s = make_src_ch::<2, 1>(t, mode, ch, q, eobs, (r, x, bw));
+                        let s = make_src_ch::<2, 1>(t, mode, ch, q, dc, eobs, (r, x, bw));
                         all_flat &= s.flat;
-                        incant!(
-                            group_channel_16x8(
-                                token,
-                                &k,
-                                ch,
-                                q,
-                                &s,
-                                &t.dq[ch][1],
-                                top,
-                                stride,
-                                off,
-                                clear_q
-                            ) without token
+                        group_channel_16x8::<Token>(
+                            token,
+                            &k,
+                            ch,
+                            q,
+                            &s,
+                            &t.dq[ch][1],
+                            top,
+                            stride,
+                            off,
+                            clear_q,
+                            clear_dc,
                         );
                     }
                     if all_flat {
@@ -1139,22 +1195,21 @@ fn recon_run_impl(
                 }
                 Shape::S8x16 => {
                     for ch in 0..NCH {
-                        let s = make_src_ch::<1, 2>(t, mode, ch, q, eobs, (r, x, bw));
+                        let s = make_src_ch::<1, 2>(t, mode, ch, q, dc, eobs, (r, x, bw));
                         all_flat &= s.flat;
-                        incant!(
-                            group_channel_8x16(
-                                token,
-                                &k,
-                                ch,
-                                q,
-                                &s,
-                                &t.dq[ch][2],
-                                top,
-                                bot,
-                                stride,
-                                off,
-                                clear_q
-                            ) without token
+                        group_channel_8x16::<Token>(
+                            token,
+                            &k,
+                            ch,
+                            q,
+                            &s,
+                            &t.dq[ch][2],
+                            top,
+                            bot,
+                            stride,
+                            off,
+                            clear_q,
+                            clear_dc,
                         );
                     }
                     if all_flat {
@@ -1190,7 +1245,6 @@ pub(crate) fn recon_run(
     clear_q: bool,
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))] wasm_kc4: &Kc4,
 ) -> (u32, u32) {
-    let _ = dc;
     if crate::v1::force_scalar() {
         return recon_run_impl_scalar(
             ScalarToken,
@@ -1198,6 +1252,7 @@ pub(crate) fn recon_run(
             t,
             mode,
             q,
+            dc,
             eobs,
             r,
             bw,
@@ -1216,8 +1271,9 @@ pub(crate) fn recon_run(
     if !crate::v1::force_avx2()
         && let Some(tok) = archmage::X64V4Token::summon()
     {
-        return recon_run_impl_v4(
-            tok, dq8, t, mode, q, eobs, r, bw, bx0, bx1, px0, rl, top, bot, stride, small, clear_q,
+        return v4::recon_run_v4(
+            tok, dq8, t, mode, q, dc, eobs, r, bw, bx0, bx1, px0, rl, top, bot, stride, small,
+            clear_q,
         );
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -1229,7 +1285,7 @@ pub(crate) fn recon_run(
     }
     incant!(
         recon_run_impl(
-            dq8, t, mode, q, eobs, r, bw, bx0, bx1, px0, rl, top, bot, stride, small, clear_q
+            dq8, t, mode, q, dc, eobs, r, bw, bx0, bx1, px0, rl, top, bot, stride, small, clear_q
         ),
         [v3, neon, scalar]
     )
@@ -1254,28 +1310,22 @@ fn group_impl(
     match shape {
         0 => {
             for (ch, s) in srcs.iter().enumerate() {
-                incant!(
-                    group_channel_16x16(
-                        token, &k, ch, q, s, dq[ch], dst.top, dst.bot, dst.stride, dst.off, true
-                    ) without token
+                group_channel_16x16::<Token>(
+                    token, &k, ch, q, s, dq[ch], dst.top, dst.bot, dst.stride, dst.off, true, true,
                 );
             }
         }
         1 => {
             for (ch, s) in srcs.iter().enumerate() {
-                incant!(
-                    group_channel_16x8(
-                        token, &k, ch, q, s, dq[ch], dst.top, dst.stride, dst.off, true
-                    ) without token
+                group_channel_16x8::<Token>(
+                    token, &k, ch, q, s, dq[ch], dst.top, dst.stride, dst.off, true, true,
                 );
             }
         }
         _ => {
             for (ch, s) in srcs.iter().enumerate() {
-                incant!(
-                    group_channel_8x16(
-                        token, &k, ch, q, s, dq[ch], dst.top, dst.bot, dst.stride, dst.off, true
-                    ) without token
+                group_channel_8x16::<Token>(
+                    token, &k, ch, q, s, dq[ch], dst.top, dst.bot, dst.stride, dst.off, true, true,
                 );
             }
         }
