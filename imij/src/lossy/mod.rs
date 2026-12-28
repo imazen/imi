@@ -131,14 +131,16 @@ pub(crate) use encode::encode_lossy_coefs;
 pub(crate) use encode::encode_lossy_v4_frame_with_progress;
 #[cfg(feature = "encode")]
 pub(crate) use encode::{encode_lossy_v4_frame, encode_lossy_v4_with_progress};
+#[cfg(all(test, feature = "encode"))]
+use entropy_encode::ans_tables;
+#[cfg(all(any(test, feature = "lab"), feature = "encode"))]
+use entropy_encode::stripe_tokens;
 #[cfg(feature = "encode")]
 use entropy_encode::{
     Coded, HuffmanStripe, TokenHistogram, ans_tables_for_decisions, encode_ans_stripes,
     encode_huffman_stripes, huffman_tables, seed_bank, seed_exact, split_units,
     stripe_counts_widths, stripe_raw_split, stripe_symbols,
 };
-#[cfg(all(test, feature = "encode"))]
-use entropy_encode::{ans_tables, stripe_tokens};
 #[cfg(feature = "encode")]
 use partition::{small_on, superblocks_on};
 use qparams::QParams;
