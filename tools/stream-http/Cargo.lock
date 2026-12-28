@@ -303,6 +303,7 @@ dependencies = [
  "zenhash",
  "zenmeta",
  "zenpixels",
+ "zenpsy-api",
  "zenzstd",
 ]
 
@@ -405,14 +406,13 @@ dependencies = [
 
 [[package]]
 name = "misa77"
-version = "0.1.3"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3de9c2649ce7fc6e39be25245d91e224e17ce336a62afaae1510ddfb2ec029ed"
+checksum = "9a0e3b1b41e73d40d4cf4a2e215bcb62f7cfa8abe74d790ecf9adc168252d954"
 dependencies = [
  "archmage",
  "bytemuck",
  "enough",
- "magetypes",
 ]
 
 [[package]]
@@ -859,6 +859,21 @@ dependencies = [
  "zencodec",
  "zenflate",
  "zenmeta",
+ "zenpixels",
+ "zenpixels-convert",
+]
+
+[[package]]
+name = "zenpsy-api"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "daa785df9bd403ca91cb35d4eaf7ad1a9d8c07cf57f3760b6f922f6cedf6a3f1"
+dependencies = [
+ "archmage",
+ "enough",
+ "how-far",
+ "magetypes",
+ "whereat",
  "zenpixels",
  "zenpixels-convert",
 ]

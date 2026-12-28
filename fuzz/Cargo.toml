@@ -32,9 +32,9 @@ features = ["std", "testable_dispatch"]
 
 # Same misa77 as imij, to build valid fast-LZ groups.
 [dependencies.misa77]
-version = "0.1.3"
+version = "0.3.0"
 default-features = false
-features = ["alloc", "simd", "compress"]
+features = ["alloc", "decode-entropy", "simd", "compress"]
 
 # XXH3-128 route digests in fast_lz_roundtrip (same crate and version as imij).
 [dependencies.xxhash-rust]
