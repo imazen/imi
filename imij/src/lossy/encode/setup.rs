@@ -9,8 +9,8 @@ use alloc::vec::Vec;
 use crate::effort::{Effort, LossyEffortPlan};
 use crate::lossy::{
     Geom, InputKind, LossyColor, LossyConfig, QParams, adaptive_mode, block_extremes, color,
-    color_index, dc_nearest, dct, dering, dering_row, enc_simd, envelope, fill_color_row, finite,
-    precision, qybr, trellis, xyb_power,
+    color_index, dc_nearest, dct, dering, dering_row, enc_simd, envelope, fill_color_row,
+    fill_rgb8_direct_row, fill_rgb8_lut_row, finite, precision, qybr, trellis, xyb_power,
 };
 #[cfg(feature = "lab")]
 use crate::lossy::{NCH, lab_dc_step};
@@ -358,10 +358,16 @@ impl<'a> RowFiller<'a> {
                         input.read(c, u16::from_ne_bytes(*b) as u32)
                     });
                 }
+                InputKind::U8 if s.xyb && s.ci == [0, 1, 2] && matches!(s.nci, 3 | 4) => {
+                    fill_rgb8_lut_row(row, planes, s.pw, y, s.g.w, s.nci, &s.u8_lin)
+                }
                 InputKind::U8 if s.xyb => {
                     fill_color_row::<1>(row, planes, s.pw, y, s.g.w, s.nci, s.ci, |_, b| {
                         s.u8_lin[b[0] as usize]
                     })
+                }
+                InputKind::U8 if s.ci == [0, 1, 2] && matches!(s.nci, 3 | 4) => {
+                    fill_rgb8_direct_row(row, planes, s.pw, y, s.g.w, s.nci)
                 }
                 InputKind::U8 => {
                     fill_color_row::<1>(row, planes, s.pw, y, s.g.w, s.nci, s.ci, |_, b| {

@@ -938,7 +938,6 @@ pub(crate) struct Scratch {
     luma: Vec<u8>,
     chroma: Vec<u8>,
     tids: Vec<u8>,
-    flat: Vec<u8>,
 }
 
 impl Scratch {
@@ -947,13 +946,12 @@ impl Scratch {
             .capacity()
             .saturating_add(self.chroma.capacity())
             .saturating_add(self.tids.capacity())
-            .saturating_add(self.flat.capacity())
     }
 }
 
-/// Decodes the three sections into `counts[bc]` and `wid[bc * 16 + gi]`
-/// (`wid` sized by the caller; slots past a block-channel's count are
-/// unspecified).
+/// Decodes the three sections into `counts[bc]` and flat packed `wid`
+/// (`sum(counts)` entries followed by `PK_GROUPS` zero padding bytes so SIMD
+/// unpackers can load 16-byte slices directly without a grid scatter pass).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decode_side(
     t: &HufTables,
@@ -962,7 +960,7 @@ pub(crate) fn decode_side(
     sections: [&[u8]; 3],
     nblocks: usize,
     counts: &mut [u8],
-    wid: &mut [u8],
+    wid: &mut Vec<u8>,
     sc: &mut Scratch,
 ) -> Result<(), Error> {
     let check = |s: &[&[u8]; STREAMS], st: &[(u64, usize); STREAMS]| -> Result<(), Error> {
@@ -1012,19 +1010,13 @@ pub(crate) fn decode_side(
         }
     }
     let s = section_streams(sections[2])?;
-    sc.flat.clear();
-    sc.flat.resize(total + PK_GROUPS, 0);
-    let st = decode_static(dec, &sc.tids, s, &mut sc.flat[..total]);
-    check(&s, &st)?;
-    let mut off = 0;
-    for bc in 0..nbc {
-        let src: &[u8; PK_GROUPS] = sc.flat[off..off + PK_GROUPS].try_into().unwrap();
-        let dst: &mut [u8; PK_GROUPS] = (&mut wid[bc * PK_GROUPS..][..PK_GROUPS])
-            .try_into()
-            .unwrap();
-        *dst = *src;
-        off += counts[bc] as usize;
+    let wlen = total + PK_GROUPS;
+    if wid.len() < wlen {
+        super::decode::recon::resize_fallible(wid, wlen, 0)?;
     }
+    wid[total..wlen].fill(0);
+    let st = decode_static(dec, &sc.tids, s, &mut wid[..total]);
+    check(&s, &st)?;
     Ok(())
 }
 

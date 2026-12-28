@@ -320,8 +320,9 @@ fn unpack_full(
     (om, os)
 }
 
-/// Unpacks every block-channel starting at `(om, os)`; returns the final
-/// `(magnitude, sign)` bit offsets for the overrun check.
+/// Unpacks every block-channel starting at `(om, os)` from flat packed `wid`;
+/// returns the final `(magnitude, sign, widths_consumed)` offsets for the
+/// overrun check and fused chunk cursor.
 #[arcane(import_intrinsics)]
 pub(crate) fn unpack_range(
     t: X64V4xToken,
@@ -333,8 +334,9 @@ pub(crate) fn unpack_range(
     q: &mut [i32],
     om: u64,
     os: u64,
-) -> (u64, u64) {
+) -> (u64, u64, usize) {
     let (mut om, mut os) = (om, os);
+    let mut wi = 0usize;
     let mag_safe = mag.len().saturating_sub(128) as u64 * 8;
     let sgn_safe = sgn.len().saturating_sub(16) as u64 * 8;
     let lanes: [u32; 16] = core::array::from_fn(|i| i as u32);
@@ -351,7 +353,8 @@ pub(crate) fn unpack_range(
         if n == 0 {
             continue;
         }
-        let wb: &[u8; PK_GROUPS] = wid[bc * PK_GROUPS..][..PK_GROUPS].try_into().unwrap();
+        let wb: &[u8; PK_GROUPS] = wid[wi..wi + PK_GROUPS].try_into().unwrap();
+        wi += n as usize;
         let qb: &mut [i32; 64] = (&mut q[bc * 64..bc * 64 + 64]).try_into().unwrap();
         if om < mag_safe && os < sgn_safe {
             if n <= 3 {
@@ -392,7 +395,7 @@ pub(crate) fn unpack_range(
             (om, os) = unpack_bc_tail(mag, sgn, n as usize, wb, qb, om, os);
         }
     }
-    (om, os)
+    (om, os, wi)
 }
 
 /// Unpacks every block-channel; returns the final (magnitude, sign) bit
@@ -407,5 +410,6 @@ pub(crate) fn unpack(
     wid: &[u8],
     q: &mut [i32],
 ) -> (u64, u64) {
-    unpack_range(t, mag, sgn, nbc, counts, wid, q, 0, 0)
+    let (om, os, _) = unpack_range(t, mag, sgn, nbc, counts, wid, q, 0, 0);
+    (om, os)
 }

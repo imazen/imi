@@ -447,8 +447,8 @@ fn unpack_bc_neon(
     (om + total, os + nz_total)
 }
 
-/// Unpacks a range of block-channels starting at `(om, os)`; returns updated
-/// `(magnitude, sign)` bit offsets for the overrun check.
+/// Unpacks a range of block-channels starting at `(om, os)` from flat packed `wid`;
+/// returns updated `(magnitude, sign, widths_consumed)` offsets.
 #[arcane(import_intrinsics)]
 pub(crate) fn unpack_range(
     t: NeonToken,
@@ -460,8 +460,9 @@ pub(crate) fn unpack_range(
     q: &mut [i32],
     om: u64,
     os: u64,
-) -> (u64, u64) {
+) -> (u64, u64, usize) {
     let (mut om, mut os) = (om, os);
+    let mut wi = 0usize;
     let mag_safe = mag.len().saturating_sub(128) as u64 * 8;
     let sgn_safe = sgn.len().saturating_sub(16) as u64 * 8;
 
@@ -478,7 +479,8 @@ pub(crate) fn unpack_range(
         if n == 0 {
             continue;
         }
-        let ws: &[u8; PK_GROUPS] = wid[bc * PK_GROUPS..][..PK_GROUPS].try_into().unwrap();
+        let ws: &[u8; PK_GROUPS] = wid[wi..wi + PK_GROUPS].try_into().unwrap();
+        wi += n;
         let qb: &mut [i32; 64] = (&mut q[bc * 64..bc * 64 + 64]).try_into().unwrap();
         if om < mag_safe && os < sgn_safe {
             if n <= 3 {
@@ -506,7 +508,7 @@ pub(crate) fn unpack_range(
             (om, os) = unpack_bc_tail(mag, sgn, n, ws, qb, om, os);
         }
     }
-    (om, os)
+    (om, os, wi)
 }
 
 /// Unpacks every block-channel; returns the final (magnitude, sign) bit
@@ -521,5 +523,6 @@ pub(crate) fn unpack(
     wid: &[u8],
     q: &mut [i32],
 ) -> (u64, u64) {
-    unpack_range(t, mag, sgn, nbc, counts, wid, q, 0, 0)
+    let (om, os, _) = unpack_range(t, mag, sgn, nbc, counts, wid, q, 0, 0);
+    (om, os)
 }

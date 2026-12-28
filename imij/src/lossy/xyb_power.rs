@@ -1451,9 +1451,10 @@ pub(super) fn row_u16(
 
 #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
 #[rite]
-pub(super) fn codes16_u8(
+#[inline(always)]
+pub(super) fn codes16_u8_vec(
     token: X64V4xToken,
-    planes: [&[f32; 16]; 3],
+    planes: [core::arch::x86_64::__m512; 3],
     inv: [f32; 3],
 ) -> [core::arch::x86_64::__m512; 3] {
     use magetypes::simd::generic::f32x16;
@@ -1461,8 +1462,54 @@ pub(super) fn codes16_u8(
     let splat = |a| f32x16::splat_t(token, a);
     let clamp = |v: f32x16<X64V4xToken>, lo, hi| v.clamp(lo, hi);
     let select = |m: f32x16<X64V4xToken>, linear, gamma| f32x16::blend(m, linear, gamma);
-    let planes = planes.map(|p| f32x16::load_t(token, p));
+    let planes = planes.map(|v| f32x16::<X64V4xToken>::from_raw_t(token, v));
     power_u8_codes!(f32x16<X64V4xToken>, splat, clamp, select, planes, inv).map(|v| v.raw())
+}
+
+#[cfg(target_arch = "aarch64")]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn block_rows_u8_neon(
+    token: NeonToken,
+    planes: &[f32],
+    ps: usize,
+    xb: usize,
+    inv: [f32; 3],
+    out: &mut [&mut [u8]],
+    r0: usize,
+    x0: usize,
+    rows: usize,
+    width: usize,
+) {
+    let rb = width * 3;
+    for (y, dst_row) in out[r0..r0 + rows].iter_mut().enumerate() {
+        let p0 = &planes[y * ps + xb..][..ps - xb];
+        let p1 = &planes[(8 + y) * ps + xb..][..ps - xb];
+        let p2 = &planes[(16 + y) * ps + xb..][..ps - xb];
+        row_u8_neon_x16(token, p0, p1, p2, inv, &mut dst_row[x0 * 3..][..rb], width);
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn block_rows_u8_v3(
+    token: X64V3Token,
+    planes: &[f32],
+    ps: usize,
+    xb: usize,
+    inv: [f32; 3],
+    out: &mut [&mut [u8]],
+    r0: usize,
+    x0: usize,
+    rows: usize,
+    width: usize,
+) {
+    let rb = width * 3;
+    for (y, dst_row) in out[r0..r0 + rows].iter_mut().enumerate() {
+        let p0 = &planes[y * ps + xb..][..ps - xb];
+        let p1 = &planes[(8 + y) * ps + xb..][..ps - xb];
+        let p2 = &planes[(16 + y) * ps + xb..][..ps - xb];
+        row_u8_impl_v3(token, p0, p1, p2, inv, &mut dst_row[x0 * 3..][..rb], width);
+    }
 }
 
 #[cfg(all(target_arch = "x86_64", feature = "avx512"))]

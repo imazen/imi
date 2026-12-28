@@ -85,8 +85,9 @@ pub(in crate::lossy) fn dc_values(
     Ok(())
 }
 
-/// Unpacks `nbc` block-channels starting at bit offsets `(om, os)` into
-/// `q[..nbc * 64]` (must start zeroed). Returns updated `(om, os)`.
+/// Unpacks `nbc` block-channels starting at bit offsets `(om, os)` from flat
+/// packed `wid` (with at least `PK_GROUPS` trailing padding bytes) into
+/// `q[..nbc * 64]` (must start zeroed). Returns updated `(om, os, wi_used)`.
 #[inline]
 #[allow(clippy::too_many_arguments)]
 pub(in crate::lossy) fn split_unpack_range(
@@ -99,14 +100,15 @@ pub(in crate::lossy) fn split_unpack_range(
     simd: bool,
     mut om: u64,
     mut os: u64,
-) -> (u64, u64) {
+) -> (u64, u64, usize) {
+    let mut wi = 0usize;
     #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
     let done = if simd
         && !crate::v1::force_scalar()
         && !crate::v1::force_avx2()
         && let Some(t) = <archmage::X64V4xToken as archmage::SimdToken>::summon()
     {
-        (om, os) = split_avx512::unpack_range(t, mag, sgn, nbc, counts, wid, q, om, os);
+        (om, os, wi) = split_avx512::unpack_range(t, mag, sgn, nbc, counts, wid, q, om, os);
         true
     } else {
         false
@@ -122,7 +124,8 @@ pub(in crate::lossy) fn split_unpack_range(
             && !crate::v1::force_scalar()
             && match <archmage::X64V3Token as archmage::SimdToken>::summon() {
                 Some(t) => {
-                    (om, os) = split_avx2::unpack_range(t, mag, sgn, nbc, counts, wid, q, om, os);
+                    (om, os, wi) =
+                        split_avx2::unpack_range(t, mag, sgn, nbc, counts, wid, q, om, os);
                     true
                 }
                 None => false,
@@ -133,7 +136,8 @@ pub(in crate::lossy) fn split_unpack_range(
             && !crate::v1::force_scalar()
             && match <archmage::NeonToken as archmage::SimdToken>::summon() {
                 Some(t) => {
-                    (om, os) = split_neon::unpack_range(t, mag, sgn, nbc, counts, wid, q, om, os);
+                    (om, os, wi) =
+                        split_neon::unpack_range(t, mag, sgn, nbc, counts, wid, q, om, os);
                     true
                 }
                 None => false,
@@ -144,7 +148,8 @@ pub(in crate::lossy) fn split_unpack_range(
             && !crate::v1::force_scalar()
             && match <archmage::Wasm128Token as archmage::SimdToken>::summon() {
                 Some(t) => {
-                    (om, os) = split_wasm::unpack_range(t, mag, sgn, nbc, counts, wid, q, om, os);
+                    (om, os, wi) =
+                        split_wasm::unpack_range(t, mag, sgn, nbc, counts, wid, q, om, os);
                     true
                 }
                 None => false,
@@ -152,13 +157,15 @@ pub(in crate::lossy) fn split_unpack_range(
     if !done {
         for (bc, qb) in q[..nbc * 64].as_chunks_mut::<64>().0.iter_mut().enumerate() {
             let n = (counts[bc] as usize).min(coef::PK_GROUPS);
-            let ws: &[u8; coef::PK_GROUPS] = wid[bc * coef::PK_GROUPS..][..coef::PK_GROUPS]
-                .try_into()
-                .unwrap();
+            if n == 0 {
+                continue;
+            }
+            let ws: &[u8; coef::PK_GROUPS] = wid[wi..wi + coef::PK_GROUPS].try_into().unwrap();
+            wi += n;
             (om, os) = split_unpack_bc(mag, sgn, n, ws, qb, om, os);
         }
     }
-    (om, os)
+    (om, os, wi)
 }
 
 /// Split-Huffman: magnitudes and signs of every coded group, blocks in
@@ -177,7 +184,7 @@ pub(in crate::lossy) fn split_unpack(
     simd: bool,
 ) -> Result<(), Error> {
     let nbc = nblocks * NCH;
-    let (om, os) = split_unpack_range(mag, sgn, nbc, counts, wid, q, simd, 0, 0);
+    let (om, os, _) = split_unpack_range(mag, sgn, nbc, counts, wid, q, simd, 0, 0);
     if om > mag.len() as u64 * 8 || os > sgn.len() as u64 * 8 {
         return Err(Error::Corrupt("split bit stream overrun"));
     }
@@ -313,10 +320,6 @@ pub(in crate::lossy) fn decode_split_side<'a>(
     let n = r.var_usize()?;
     let mag = r.bytes(n)?;
     let sgn = r.bytes(r.remaining())?;
-    let wlen = nb * NCH * coef::PK_GROUPS + coef::PK_GROUPS;
-    if wid.len() < wlen {
-        resize_fallible(wid, wlen, 0)?;
-    }
     huf::decode_side(ht, d, rows, sec, nb, eobs, wid, hs)?;
     t.add(4);
     Ok((mag, sgn))
@@ -380,7 +383,7 @@ pub(in crate::lossy) fn recon_stripe_split_fused(
     let bpp = if p.rgba8 { 4 } else { 3 * bps };
     let mag_bits = mag.len() as u64 * 8;
     let sgn_bits = sgn.len() as u64 * 8;
-    let (mut om, mut os) = (0u64, 0u64);
+    let (mut om, mut os, mut wi) = (0u64, 0u64, 0usize);
 
     for r in 0..by1 - by0 {
         let y0 = (by0 + r) * 8;
@@ -435,17 +438,19 @@ pub(in crate::lossy) fn recon_stripe_split_fused(
             }
 
             let t = prof::start();
-            (om, os) = split_unpack_range(
+            let wi_used;
+            (om, os, wi_used) = split_unpack_range(
                 mag,
                 sgn,
                 nbc,
                 &eobs[bc_start..bc_start + nbc],
-                &wid[bc_start * coef::PK_GROUPS..],
+                &wid[wi..],
                 q_buf,
                 simd,
                 om,
                 os,
             );
+            wi += wi_used;
             t.add(5);
             if om > mag_bits || os > sgn_bits {
                 q_buf[..nbc * 64].fill(0);
@@ -540,10 +545,6 @@ pub(in crate::lossy) fn decode_coefficient_unit(
             let mag = r.bytes(n)?;
             let sgn = r.bytes(r.remaining())?;
             let nb = nby * bw;
-            let wlen = nb * NCH * coef::PK_GROUPS + coef::PK_GROUPS;
-            if wid.len() < wlen {
-                resize_fallible(wid, wlen, 0)?;
-            }
             huf::decode_side(ht, d, rows, sec, nb, eobs, wid, hs)?;
             t.add(4);
             let t = prof::start();
@@ -1225,6 +1226,108 @@ pub(in crate::lossy) fn color_chunk_block_rows(
             return;
         }
     }
+    #[cfg(target_arch = "aarch64")]
+    if simd
+        && !p.rgba8
+        && !crate::v1::force_scalar()
+        && kind == InputKind::U8
+        && !precision::custom_color(p.info)
+        && let Some(t) = <archmage::NeonToken as archmage::SimdToken>::summon()
+    {
+        if p.color == LossyColor::QYbr {
+            qybr::block_rows_u8_neon(t, p.qybr, planes, ps, xb, p.inv_scale, out, r0, x0, rows, n);
+            return;
+        }
+        if xyb_power::supports(p.info, p.color) {
+            xyb_power::block_rows_u8_neon(t, planes, ps, xb, p.inv_scale, out, r0, x0, rows, n);
+            return;
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    if simd
+        && !p.rgba8
+        && !crate::v1::force_scalar()
+        && kind == InputKind::U8
+        && !precision::custom_color(p.info)
+    {
+        #[cfg(feature = "avx512")]
+        if !crate::v1::force_avx2()
+            && let Some(t) = <archmage::X64V4xToken as archmage::SimdToken>::summon()
+        {
+            if p.color == LossyColor::QYbr {
+                let sp = qybr::ScaledParams::new(p.qybr, 255.0);
+                let done = color_v4x::qybr_block_rows_u8(
+                    t,
+                    sp,
+                    planes,
+                    ps,
+                    xb,
+                    p.inv_scale,
+                    out,
+                    r0,
+                    x0,
+                    rows,
+                    n,
+                );
+                if done == n {
+                    return;
+                }
+                let rem = n - done;
+                for y in 0..rows {
+                    let row = &mut out[r0 + y][(x0 + done) * 3..][..rem * 3];
+                    let pl = |c: usize| &planes[(c * 8 + y) * ps + xb + done..][..pw - xb - done];
+                    qybr::row_u8(true, p.qybr, pl(0), pl(1), pl(2), p.inv_scale, row, rem);
+                }
+                return;
+            }
+            if xyb_power::supports(p.info, p.color) {
+                let done = color_v4x::xyb_block_rows_u8(
+                    t,
+                    planes,
+                    ps,
+                    xb,
+                    p.inv_scale,
+                    out,
+                    r0,
+                    x0,
+                    rows,
+                    n,
+                );
+                if done == n {
+                    return;
+                }
+                let rem = n - done;
+                for y in 0..rows {
+                    let row = &mut out[r0 + y][(x0 + done) * 3..][..rem * 3];
+                    let pl = |c: usize| &planes[(c * 8 + y) * ps + xb + done..][..pw - xb - done];
+                    xyb_power::row_u8(true, pl(0), pl(1), pl(2), p.inv_scale, row, rem);
+                }
+                return;
+            }
+        }
+        if let Some(t) = <archmage::X64V3Token as archmage::SimdToken>::summon() {
+            if p.color == LossyColor::QYbr {
+                qybr::block_rows_u8_v3(
+                    t,
+                    p.qybr,
+                    planes,
+                    ps,
+                    xb,
+                    p.inv_scale,
+                    out,
+                    r0,
+                    x0,
+                    rows,
+                    n,
+                );
+                return;
+            }
+            if xyb_power::supports(p.info, p.color) {
+                xyb_power::block_rows_u8_v3(t, planes, ps, xb, p.inv_scale, out, r0, x0, rows, n);
+                return;
+            }
+        }
+    }
     let bps = p.info.sample.bytes();
     let bpp = if p.rgba8 { 4 } else { 3 * bps };
     let rb = n * bpp;
@@ -1575,20 +1678,13 @@ mod split_and_runs_tests {
         wid: &[u8],
         q: &mut [i32],
     ) -> (u64, u64) {
-        let (mut om, mut os) = (0u64, 0u64);
+        let (mut om, mut os, mut wi) = (0u64, 0u64, 0usize);
         for (bc, qb) in q[..nbc * 64].as_chunks_mut::<64>().0.iter_mut().enumerate() {
             let n = (counts[bc] as usize).min(coef::PK_GROUPS);
             for gi in 0..n {
-                (om, os) = split_group(
-                    mag,
-                    sgn,
-                    gi,
-                    wid[bc * coef::PK_GROUPS + gi] as u32,
-                    qb,
-                    om,
-                    os,
-                );
+                (om, os) = split_group(mag, sgn, gi, wid[wi + gi] as u32, qb, om, os);
             }
+            wi += n;
         }
         (om, os)
     }
@@ -1607,7 +1703,7 @@ mod split_and_runs_tests {
         let nblocks = 128;
         let nbc = nblocks * NCH;
         let mut counts = vec![0u8; nbc];
-        let mut wid = vec![0u8; nbc * coef::PK_GROUPS];
+        let mut wid = Vec::new();
         let mut mag = vec![0u8; 32768];
         let mut sgn = vec![0u8; 8192];
         for b in &mut mag {
@@ -1627,7 +1723,8 @@ mod split_and_runs_tests {
                 k => (k % 16) as u8 + 1,
             };
             counts[bc] = c;
-            for gi in 0..coef::PK_GROUPS {
+            let n = (c as usize).min(coef::PK_GROUPS);
+            for gi in 0..n {
                 let w = match (bc, gi) {
                     (b, _) if b < 23 => b as u8,
                     (b, g) if b < 46 => ((b + g) % 23) as u8,
@@ -1640,9 +1737,10 @@ mod split_and_runs_tests {
                         _ => (15 + next() % 8) as u8,
                     },
                 };
-                wid[bc * coef::PK_GROUPS + gi] = w;
+                wid.push(w);
             }
         }
+        wid.resize(wid.len() + coef::PK_GROUPS, 0);
 
         let mut expected = vec![0i32; nbc * 64];
         let (exp_om, exp_os) = split_reference(&mag, &sgn, nbc, &counts, &wid, &mut expected);
@@ -1677,6 +1775,29 @@ mod split_and_runs_tests {
         )
         .unwrap();
         assert_eq!(q_simd, expected, "SIMD split_unpack mismatch");
+
+        // Chunked range unpack (as used by recon_stripe_split_fused) must advance `wi` identically.
+        let mut q_chunked = vec![0i32; nbc * 64];
+        let (mut c_om, mut c_os, mut c_wi) = (0u64, 0u64, 0usize);
+        for chunk_start in (0..nbc).step_by(9) {
+            let chunk_n = (nbc - chunk_start).min(9);
+            let wi_used;
+            (c_om, c_os, wi_used) = split_unpack_range(
+                mag_exact,
+                sgn_exact,
+                chunk_n,
+                &counts[chunk_start..chunk_start + chunk_n],
+                &wid[c_wi..],
+                &mut q_chunked[chunk_start * 64..(chunk_start + chunk_n) * 64],
+                true,
+                c_om,
+                c_os,
+            );
+            c_wi += wi_used;
+        }
+        assert_eq!((c_om, c_os), (exp_om, exp_os), "chunked bit offsets");
+        assert_eq!(c_wi + coef::PK_GROUPS, wid.len(), "chunked wi total");
+        assert_eq!(q_chunked, expected, "chunked split_unpack_range mismatch");
 
         // Verify DC slot qb[0] is never overwritten even on gi == 15.
         for bc in 0..nbc {

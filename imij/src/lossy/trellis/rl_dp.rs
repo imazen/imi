@@ -424,7 +424,11 @@ fn channel_impl_norm<const REUSE: bool, const PRUNE: bool>(
                 rv: &mut [f64; 4 * CAND_PAD]|
      -> (f64, u8, u8) {
         let p = pos[i] as usize;
+        let nc = ncand[i];
+        let least_i = least[i];
+        let zd_pm1 = zd[p - 1];
         let mut bc = f64::INFINITY;
+        let mut bc_eps = f64::INFINITY;
         let (mut bj, mut bk) = (u8::MAX, 0u8);
         // Which of the four run rows `rv` holds this call's entries for
         // (`step_eval`'s lane cache; reset per position).
@@ -439,7 +443,7 @@ fn channel_impl_norm<const REUSE: bool, const PRUNE: bool>(
             // it alone reaches the best cost no earlier j can win (exact:
             // acceptance needs a strictly smaller cost).
             let jj = if m == 0 { 0 } else { pos[m - 1] as usize };
-            if PRUNE && (zd[p - 1] - zd[jj]) + least[i] >= bc {
+            if PRUNE && (zd_pm1 - zd[jj]) + least_i >= bc {
                 break;
             }
             let (j, prev) = if m == 0 {
@@ -455,41 +459,61 @@ fn channel_impl_norm<const REUSE: bool, const PRUNE: bool>(
                 (j, cost[m - 1])
             };
             if prev.is_finite() {
-                let rb = prev + (zd[p - 1] - zd[j]);
-                // A predecessor's eval costs `r` plus `row + extra` terms
-                // that are all nonnegative, and `r` itself is at least
-                // `rb` (the ZRL bits are nonnegative), so
-                // `rb + least[i]` (rounding slack allowed) already
-                // lower-bounds it: skip when it cannot beat `bc`, before
-                // spending the ZRL adds.
-                if rb + least[i] < bc * (1.0 + 1e-14) {
+                let rb = prev + (zd_pm1 - zd[j]);
+                if rb + least_i < bc_eps {
                     let mut start = j + 1;
                     let mut run = p - j - 1;
                     let mut r = rb;
-                    while run > coef::MAX_RUN as usize {
-                        r += prices.bits[tk[start] as usize][coef::ZRL as usize];
-                        start += 4;
-                        run -= 4;
+                    let had_zrl = run > coef::MAX_RUN as usize;
+                    if had_zrl {
+                        while run > coef::MAX_RUN as usize {
+                            r += prices.bits[tk[start] as usize][coef::ZRL as usize];
+                            start += 4;
+                            run -= 4;
+                        }
                     }
-                    if r + least[i] < bc * (1.0 + 1e-14)
-                        && let Some((c, ci)) = incant!(
+                    if !had_zrl || r + least_i < bc_eps {
+                        let row = &prices.bits[tk[start] as usize];
+                        if nc == 1 {
+                            let c = r
+                                + row[run * CAND_PAD + cands.cls[i][0] as usize]
+                                + cands.extra[i][0];
+                            if c < bc {
+                                bc = c;
+                                bc_eps = c * (1.0 + 1e-14);
+                                bj = if m == 0 { u8::MAX } else { (m - 1) as u8 };
+                                bk = 0;
+                            }
+                        } else if nc == 2 {
+                            let base = run * CAND_PAD;
+                            let c0 = r + row[base + cands.cls[i][0] as usize] + cands.extra[i][0];
+                            let c1 = r + row[base + cands.cls[i][1] as usize] + cands.extra[i][1];
+                            let (c, ci) = if c1 < c0 { (c1, 1u8) } else { (c0, 0u8) };
+                            if c < bc {
+                                bc = c;
+                                bc_eps = c * (1.0 + 1e-14);
+                                bj = if m == 0 { u8::MAX } else { (m - 1) as u8 };
+                                bk = ci;
+                            }
+                        } else if let Some((c, ci)) = incant!(
                             step_eval(
                                 r,
-                                &prices.bits[tk[start] as usize],
+                                row,
                                 run,
                                 i,
                                 cands,
-                                ncand[i],
+                                nc,
                                 rv,
                                 &mut built,
                                 bc,
                             ) with token,
                             [v3, neon, wasm128, scalar]
-                        )
-                    {
-                        bc = c;
-                        bj = if m == 0 { u8::MAX } else { (m - 1) as u8 };
-                        bk = ci;
+                        ) {
+                            bc = c;
+                            bc_eps = c * (1.0 + 1e-14);
+                            bj = if m == 0 { u8::MAX } else { (m - 1) as u8 };
+                            bk = ci;
+                        }
                     }
                 }
             }

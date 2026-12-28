@@ -289,31 +289,84 @@ pub(in crate::lossy) fn stripe_raw_split(
     counts: &[u8],
     widths: &[u8],
 ) -> (Vec<u8>, Vec<u8>) {
-    debug_assert_eq!(counts.len(), sc.nby * bw * NCH);
-    debug_assert_eq!(widths.len(), counts.len() * coef::PK_GROUPS);
-    let (mut mag, mut sgn) = (rawbits::RawWriter::default(), rawbits::RawWriter::default());
-    for b in 0..sc.nby * bw {
-        for c in 0..NCH {
-            let bc = b * NCH + c;
-            let q: &[i32; 64] = sc.q[bc * 64..][..64].try_into().unwrap();
-            let n = counts[bc] as usize;
-            for gi in 0..n {
-                let len = coef::pk_len(gi);
-                let vals: [i32; 4] = core::array::from_fn(|j| {
-                    if j < len {
-                        q[ZIGZAG[1 + 4 * gi + j] as usize]
-                    } else {
-                        0
-                    }
-                });
-                let w = u32::from(widths[bc * coef::PK_GROUPS + gi]);
-                for &v in &vals[..len] {
-                    mag.put(v.unsigned_abs(), w);
+    let nbc = sc.nby * bw * NCH;
+    debug_assert_eq!(counts.len(), nbc);
+    debug_assert_eq!(widths.len(), nbc * coef::PK_GROUPS);
+    let mut mag = rawbits::RawWriter::with_capacity(nbc * 6);
+    let mut sgn = rawbits::RawWriter::with_capacity(nbc * 2);
+    for (bc, (&cnt, q_slice)) in counts
+        .iter()
+        .zip(sc.q.as_chunks::<64>().0.iter())
+        .enumerate()
+    {
+        let n = cnt as usize;
+        if n == 0 {
+            continue;
+        }
+        let wrow = &widths[bc * coef::PK_GROUPS..][..coef::PK_GROUPS];
+        for (gi, &wb) in wrow[..n].iter().enumerate() {
+            let w = u32::from(wb);
+            if w == 0 {
+                continue;
+            }
+            let base = 1 + 4 * gi;
+            if gi < coef::PK_GROUPS - 1 {
+                let v0 = q_slice[ZIGZAG[base] as usize];
+                let v1 = q_slice[ZIGZAG[base + 1] as usize];
+                let v2 = q_slice[ZIGZAG[base + 2] as usize];
+                let v3 = q_slice[ZIGZAG[base + 3] as usize];
+                let m0 = v0.unsigned_abs();
+                let m1 = v1.unsigned_abs();
+                let m2 = v2.unsigned_abs();
+                let m3 = v3.unsigned_abs();
+                if w <= 14 {
+                    let packed = u64::from(m0)
+                        | (u64::from(m1) << w)
+                        | (u64::from(m2) << (2 * w))
+                        | (u64::from(m3) << (3 * w));
+                    mag.put_u64(packed, 4 * w);
+                } else {
+                    mag.put(m0, w);
+                    mag.put(m1, w);
+                    mag.put(m2, w);
+                    mag.put(m3, w);
                 }
-                for &v in &vals[..len] {
+                let mut sb = 0u32;
+                let mut sn = 0u32;
+                for v in [v0, v1, v2, v3] {
                     if v != 0 {
-                        sgn.put((v < 0) as u32, 1);
+                        sb |= ((v < 0) as u32) << sn;
+                        sn += 1;
                     }
+                }
+                if sn != 0 {
+                    sgn.put(sb, sn);
+                }
+            } else {
+                let v0 = q_slice[ZIGZAG[base] as usize];
+                let v1 = q_slice[ZIGZAG[base + 1] as usize];
+                let v2 = q_slice[ZIGZAG[base + 2] as usize];
+                let m0 = v0.unsigned_abs();
+                let m1 = v1.unsigned_abs();
+                let m2 = v2.unsigned_abs();
+                if w <= 19 {
+                    let packed = u64::from(m0) | (u64::from(m1) << w) | (u64::from(m2) << (2 * w));
+                    mag.put_u64(packed, 3 * w);
+                } else {
+                    mag.put(m0, w);
+                    mag.put(m1, w);
+                    mag.put(m2, w);
+                }
+                let mut sb = 0u32;
+                let mut sn = 0u32;
+                for v in [v0, v1, v2] {
+                    if v != 0 {
+                        sb |= ((v < 0) as u32) << sn;
+                        sn += 1;
+                    }
+                }
+                if sn != 0 {
+                    sgn.put(sb, sn);
                 }
             }
         }
@@ -327,19 +380,33 @@ pub(in crate::lossy) fn stripe_counts_widths(sc: &StripeCoefs, bw: usize) -> (Ve
     let nbc = sc.nby * bw * NCH;
     let mut counts = vec![0u8; nbc];
     let mut widths = vec![0u8; nbc * coef::PK_GROUPS];
-    for bc in 0..nbc {
-        let q: &[i32; 64] = sc.q[bc * 64..][..64].try_into().unwrap();
-        let ac = sc.nz[bc] & !1;
-        let eob = if ac == 0 { 0 } else { 63 - ac.leading_zeros() };
+    let q_blocks = sc.q.as_chunks::<64>().0;
+    for (bc, (&nz, q)) in sc.nz[..nbc].iter().zip(q_blocks.iter()).enumerate() {
+        let ac = nz & !1;
+        if ac == 0 {
+            continue;
+        }
+        let eob = 63 - ac.leading_zeros();
         let n = eob.div_ceil(4) as usize;
         counts[bc] = n as u8;
-        for gi in 0..n {
-            let len = coef::pk_len(gi);
-            let m = (0..len)
-                .map(|j| q[ZIGZAG[1 + 4 * gi + j] as usize].unsigned_abs())
-                .max()
-                .unwrap();
-            widths[bc * coef::PK_GROUPS + gi] = (32 - m.leading_zeros()) as u8;
+        let wrow = &mut widths[bc * coef::PK_GROUPS..][..n];
+        let mut gmask = ac >> 1;
+        for (gi, wout) in wrow.iter_mut().enumerate() {
+            if (gmask & 0xF) != 0 {
+                let base = 1 + 4 * gi;
+                let m = if gi < coef::PK_GROUPS - 1 {
+                    q[ZIGZAG[base] as usize].unsigned_abs()
+                        | q[ZIGZAG[base + 1] as usize].unsigned_abs()
+                        | q[ZIGZAG[base + 2] as usize].unsigned_abs()
+                        | q[ZIGZAG[base + 3] as usize].unsigned_abs()
+                } else {
+                    q[ZIGZAG[base] as usize].unsigned_abs()
+                        | q[ZIGZAG[base + 1] as usize].unsigned_abs()
+                        | q[ZIGZAG[base + 2] as usize].unsigned_abs()
+                };
+                *wout = (32 - m.leading_zeros()) as u8;
+            }
+            gmask >>= 4;
         }
     }
     (counts, widths)
@@ -507,6 +574,196 @@ pub(in crate::lossy) fn huffman_tables(
     huf::HufTables::build(&hist[0], &hist[1], &hist[2], effort, bank, k_mode)
 }
 
+/// Single-pass fused split-Huffman extraction: computes group counts, widths,
+/// section symbols (`luma`, `chroma`, `wid`), and raw `(magnitudes, signs)`
+/// bitstreams in one sequential scan over `sc.q` without allocating stripe-wide
+/// `counts` or `widths` buffers.
+#[cfg(feature = "encode")]
+pub(in crate::lossy) fn stripe_huffman_fused(sc: &StripeCoefs, bw: usize) -> HuffmanStripe {
+    let nblocks = sc.nby * bw;
+    let nbc = nblocks * NCH;
+    let q_blocks = sc.q.as_chunks::<64>().0;
+    let mut syms = huf::Syms {
+        luma: Vec::with_capacity(nblocks),
+        chroma: Vec::with_capacity(nblocks * (NCH - 1)),
+        wid: Vec::with_capacity(nbc * 4),
+    };
+    let mut mag = rawbits::RawWriter::with_capacity(nbc * 6);
+    let mut sgn = rawbits::RawWriter::with_capacity(nbc * 2);
+    let slice_q = huf::slice_len(nblocks);
+    let mut prev_luma = 0u8;
+
+    for b in 0..nblocks {
+        if b % slice_q == 0 {
+            prev_luma = 0;
+        }
+        let bc0 = b * NCH;
+        let ac0 = sc.nz[bc0] & !1;
+        let ln = if ac0 == 0 {
+            0u32
+        } else {
+            (63 - ac0.leading_zeros()).div_ceil(4)
+        };
+        syms.luma
+            .push((huf::class(prev_luma as u32) as u8, ln as u8));
+        prev_luma = ln as u8;
+        let cl = huf::class(ln);
+
+        for c in 0..NCH {
+            let bc = bc0 + c;
+            let ac = if c == 0 { ac0 } else { sc.nz[bc] & !1 };
+            let n = if c == 0 {
+                ln as usize
+            } else if ac == 0 {
+                0
+            } else {
+                (63 - ac.leading_zeros()).div_ceil(4) as usize
+            };
+            if c > 0 {
+                syms.chroma
+                    .push((((c - 1) * huf::CLASSES + cl) as u8, n as u8));
+            }
+            if n == 0 {
+                continue;
+            }
+            let q = &q_blocks[bc];
+            let l_ctx = if c == 0 { n as u32 } else { ln };
+            let mut gmask = ac >> 1;
+            for gi in 0..n {
+                let ctx = huf::wid_ctx(c, gi, l_ctx) as u8;
+                if (gmask & 0xF) == 0 {
+                    syms.wid.push((ctx, 0));
+                    gmask >>= 4;
+                    continue;
+                }
+                let base = 1 + 4 * gi;
+                if gi < coef::PK_GROUPS - 1 {
+                    let v0 = q[ZIGZAG[base] as usize];
+                    let v1 = q[ZIGZAG[base + 1] as usize];
+                    let v2 = q[ZIGZAG[base + 2] as usize];
+                    let v3 = q[ZIGZAG[base + 3] as usize];
+                    let m0 = v0.unsigned_abs();
+                    let m1 = v1.unsigned_abs();
+                    let m2 = v2.unsigned_abs();
+                    let m3 = v3.unsigned_abs();
+                    let w = 32 - (m0 | m1 | m2 | m3).leading_zeros();
+                    syms.wid.push((ctx, w as u8));
+                    if w <= 14 {
+                        let packed = u64::from(m0)
+                            | (u64::from(m1) << w)
+                            | (u64::from(m2) << (2 * w))
+                            | (u64::from(m3) << (3 * w));
+                        mag.put_u64(packed, 4 * w);
+                    } else {
+                        mag.put(m0, w);
+                        mag.put(m1, w);
+                        mag.put(m2, w);
+                        mag.put(m3, w);
+                    }
+                    let mut sb = 0u32;
+                    let mut sn = 0u32;
+                    for v in [v0, v1, v2, v3] {
+                        if v != 0 {
+                            sb |= ((v < 0) as u32) << sn;
+                            sn += 1;
+                        }
+                    }
+                    if sn != 0 {
+                        sgn.put(sb, sn);
+                    }
+                } else {
+                    let v0 = q[ZIGZAG[base] as usize];
+                    let v1 = q[ZIGZAG[base + 1] as usize];
+                    let v2 = q[ZIGZAG[base + 2] as usize];
+                    let m0 = v0.unsigned_abs();
+                    let m1 = v1.unsigned_abs();
+                    let m2 = v2.unsigned_abs();
+                    let w = 32 - (m0 | m1 | m2).leading_zeros();
+                    syms.wid.push((ctx, w as u8));
+                    if w <= 19 {
+                        let packed =
+                            u64::from(m0) | (u64::from(m1) << w) | (u64::from(m2) << (2 * w));
+                        mag.put_u64(packed, 3 * w);
+                    } else {
+                        mag.put(m0, w);
+                        mag.put(m1, w);
+                        mag.put(m2, w);
+                    }
+                    let mut sb = 0u32;
+                    let mut sn = 0u32;
+                    for v in [v0, v1, v2] {
+                        if v != 0 {
+                            sb |= ((v < 0) as u32) << sn;
+                            sn += 1;
+                        }
+                    }
+                    if sn != 0 {
+                        sgn.put(sb, sn);
+                    }
+                }
+                gmask >>= 4;
+            }
+        }
+    }
+    HuffmanStripe {
+        symbols: syms,
+        magnitudes: mag.finish(),
+        signs: sgn.finish(),
+    }
+}
+
+/// Flat L1-resident canonical Huffman section encoder (bit-identical to
+/// `huf::Encoder::encode_section`, without nested `Vec` indirection or
+/// per-section `Vec<Vec<u8>>` heap allocations).
+#[cfg(feature = "encode")]
+struct FastHufEncoder {
+    /// Packed `code | (len << 16)` indexed by `(table << 5) | sym`.
+    flat: [u32; (huf::MAX_CNT_TABLES + huf::MAX_WID_TABLES) * 32],
+}
+
+#[cfg(feature = "encode")]
+impl FastHufEncoder {
+    fn new(tables: &huf::HufTables) -> Self {
+        let mut flat = [0u32; (huf::MAX_CNT_TABLES + huf::MAX_WID_TABLES) * 32];
+        for (t, lens) in tables.lens.iter().enumerate() {
+            let max_len = lens.iter().copied().max().unwrap_or(0);
+            let (mut c, mut prev) = (0u32, 0u8);
+            let base = t << 5;
+            for l in 1..=max_len {
+                for (s, &ls) in lens.iter().enumerate() {
+                    if ls == l {
+                        c <<= l - prev;
+                        prev = l;
+                        let code = c.reverse_bits() >> (32 - l as u32);
+                        flat[base + s] = code | (u32::from(l) << 16);
+                        c += 1;
+                    }
+                }
+            }
+        }
+        Self { flat }
+    }
+
+    fn encode_section(&self, syms: &[(u8, u8)], map: &[u8], out: &mut Vec<u8>) {
+        let q = huf::slice_len(syms.len());
+        let mut parts: [Vec<u8>; huf::STREAMS] = Default::default();
+        for (dst, part) in parts.iter_mut().zip(syms.chunks(q)) {
+            let mut w = rawbits::RawWriter::with_capacity(part.len() / 2 + 8);
+            for &(ctx, s) in part {
+                let entry = self.flat[((map[ctx as usize] as usize) << 5) | s as usize];
+                w.put(entry & 0xFFFF, entry >> 16);
+            }
+            *dst = w.finish();
+        }
+        for p in &parts[..huf::STREAMS - 1] {
+            put_varint(out, p.len() as u64);
+        }
+        for p in &parts {
+            out.extend_from_slice(p);
+        }
+    }
+}
+
 /// Split-Huffman stores three side-information sections, then raw magnitudes
 /// and signs. Canonical codes are shared by all stripe workers.
 #[cfg(feature = "encode")]
@@ -538,14 +795,7 @@ pub(in crate::lossy) fn encode_huffman_stripes(
         cfg.threads,
         |_, sc| -> Result<_, Error> {
             pulse.check().map_err(|_| Error::Cancelled)?;
-            let (counts, widths) = stripe_counts_widths(sc, sc.bw);
-            let symbols = huf::stripe_syms(&counts, &widths, sc.nby * sc.bw);
-            let (magnitudes, signs) = stripe_raw_split(sc, sc.bw, &counts, &widths);
-            Ok(HuffmanStripe {
-                symbols,
-                magnitudes,
-                signs,
-            })
+            Ok(stripe_huffman_fused(sc, sc.bw))
         },
     )
     .into_iter()
@@ -563,19 +813,21 @@ pub(in crate::lossy) fn encode_huffman_stripes(
     );
     let code = |tables: &huf::HufTables| -> Result<(Vec<u8>, Vec<Vec<u8>>), Error> {
         pulse.check().map_err(|_| Error::Cancelled)?;
-        let encoder = tables.encoder();
+        let encoder = FastHufEncoder::new(tables);
         let stripes = crate::par::par_map(
             syms.iter().zip(raw.iter()).collect(),
             cfg.threads,
             |_, (symbols, (magnitudes, signs))| -> Result<_, Error> {
                 pulse.check().map_err(|_| Error::Cancelled)?;
-                let mut out = Vec::new();
+                let mut out =
+                    Vec::with_capacity(magnitudes.len() + signs.len() + symbols.wid.len() + 64);
+                let mut section = Vec::with_capacity(symbols.wid.len() / 2 + 32);
                 for (symbols, map) in [
                     (&symbols.luma, &tables.luma_map[..]),
                     (&symbols.chroma, &tables.chroma_map[..]),
                     (&symbols.wid, &tables.wid_map[..]),
                 ] {
-                    let mut section = Vec::new();
+                    section.clear();
                     encoder.encode_section(symbols, map, &mut section);
                     put_varint(&mut out, section.len() as u64);
                     out.extend_from_slice(&section);

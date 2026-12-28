@@ -1157,6 +1157,23 @@ fn row_u16_wasm128(
 
 #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
 #[rite]
+#[inline(always)]
+pub(super) fn codes16_vec(
+    token: X64V4xToken,
+    sp: ScaledParams,
+    planes: [core::arch::x86_64::__m512; 3],
+    inv: [f32; 3],
+) -> [core::arch::x86_64::__m512; 3] {
+    use magetypes::simd::generic::f32x16;
+
+    let splat = |a| f32x16::splat_t(token, a);
+    let clamp = |v: f32x16<X64V4xToken>, lo, hi| v.clamp(lo, hi);
+    let planes = planes.map(|v| f32x16::<X64V4xToken>::from_raw_t(token, v));
+    qybr_codes!(f32x16<X64V4xToken>, splat, clamp, planes, inv, sp).map(|v| v.raw())
+}
+
+#[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+#[rite]
 pub(super) fn codes16(
     token: X64V4xToken,
     sp: ScaledParams,
@@ -1169,6 +1186,74 @@ pub(super) fn codes16(
     let clamp = |v: f32x16<X64V4xToken>, lo, hi| v.clamp(lo, hi);
     let planes = planes.map(|p| f32x16::load_t(token, p));
     qybr_codes!(f32x16<X64V4xToken>, splat, clamp, planes, inv, sp).map(|v| v.raw())
+}
+
+#[cfg(target_arch = "aarch64")]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn block_rows_u8_neon(
+    token: NeonToken,
+    params: QYbrParams,
+    planes: &[f32],
+    ps: usize,
+    xb: usize,
+    inv: [f32; 3],
+    out: &mut [&mut [u8]],
+    r0: usize,
+    x0: usize,
+    rows: usize,
+    width: usize,
+) {
+    let sp = ScaledParams::new(params, 255.0);
+    let rb = width * 3;
+    for (y, dst_row) in out[r0..r0 + rows].iter_mut().enumerate() {
+        let p0 = &planes[y * ps + xb..][..ps - xb];
+        let p1 = &planes[(8 + y) * ps + xb..][..ps - xb];
+        let p2 = &planes[(16 + y) * ps + xb..][..ps - xb];
+        row_u8_neon_x16(
+            token,
+            sp,
+            p0,
+            p1,
+            p2,
+            inv,
+            &mut dst_row[x0 * 3..][..rb],
+            width,
+        );
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn block_rows_u8_v3(
+    token: X64V3Token,
+    params: QYbrParams,
+    planes: &[f32],
+    ps: usize,
+    xb: usize,
+    inv: [f32; 3],
+    out: &mut [&mut [u8]],
+    r0: usize,
+    x0: usize,
+    rows: usize,
+    width: usize,
+) {
+    let sp = ScaledParams::new(params, 255.0);
+    let rb = width * 3;
+    for (y, dst_row) in out[r0..r0 + rows].iter_mut().enumerate() {
+        let p0 = &planes[y * ps + xb..][..ps - xb];
+        let p1 = &planes[(8 + y) * ps + xb..][..ps - xb];
+        let p2 = &planes[(16 + y) * ps + xb..][..ps - xb];
+        row_u8_impl_v3(
+            token,
+            sp,
+            p0,
+            p1,
+            p2,
+            inv,
+            &mut dst_row[x0 * 3..][..rb],
+            width,
+        );
+    }
 }
 
 // ============================================================================

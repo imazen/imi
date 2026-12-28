@@ -133,11 +133,13 @@ pub(crate) use encode::encode_lossy_v4_frame_with_progress;
 pub(crate) use encode::{encode_lossy_v4_frame, encode_lossy_v4_with_progress};
 #[cfg(all(test, feature = "encode"))]
 use entropy_encode::ans_tables;
+#[cfg(all(any(test, feature = "lab"), feature = "encode"))]
+use entropy_encode::stripe_tokens;
 #[cfg(feature = "encode")]
 use entropy_encode::{
     Coded, HuffmanStripe, TokenHistogram, ans_tables_for_decisions, encode_ans_stripes,
     encode_huffman_stripes, huffman_tables, seed_bank, seed_exact, split_units,
-    stripe_counts_widths, stripe_raw_split, stripe_symbols, stripe_tokens,
+    stripe_counts_widths, stripe_raw_split, stripe_symbols,
 };
 #[cfg(feature = "encode")]
 use partition::{small_on, superblocks_on};
@@ -197,21 +199,33 @@ pub(crate) fn validate_plane_lossy_config(
 
 /// Entropy-work counts of the quantized image: [run-level tokens, coded
 /// groups (split-Huffman), block-channels with any coded group].
+///
+/// Computed purely from the per-block-channel zigzag support mask `sc.nz`
+/// without reading `sc.q` (each set bit at `k` after `start` produces
+/// `1 + ((k - start) >> 2)` run-level tokens, matching `stripe_tokens`
+/// identically).
 #[cfg(feature = "encode")]
 fn side_stats(stripes: &[StripeCoefs], bw: usize, threads: usize) -> [u64; 3] {
+    let _ = bw;
     let per: Vec<[u64; 3]> =
         crate::par::par_map(stripes.iter().collect(), threads, |_, sc: &StripeCoefs| {
-            let mut n = 0u64;
-            stripe_tokens(sc, bw, Group::ALL, |_, _, _, _, _| n += 1);
-            let (mut groups, mut coded) = (0u64, 0u64);
+            let (mut tokens, mut groups, mut coded) = (0u64, 0u64, 0u64);
             for &m in &sc.nz {
-                let ac = m & !1;
+                tokens += 1; // EOB token
+                let mut ac = m & !1;
                 if ac != 0 {
                     groups += (63 - ac.leading_zeros() as u64).div_ceil(4);
                     coded += 1;
+                    let mut start = 1u32;
+                    while ac != 0 {
+                        let k = ac.trailing_zeros();
+                        ac &= ac - 1;
+                        tokens += 1 + u64::from((k - start) >> 2);
+                        start = k + 1;
+                    }
                 }
             }
-            [n, groups, coded]
+            [tokens, groups, coded]
         });
     per.iter()
         .fold([0; 3], |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2]])
@@ -342,6 +356,76 @@ fn fill_color_row<const BPS: usize>(
     }
 }
 
+/// Single-pass RGB8 / RGBA8 -> planar `f32` row fill through a 256-entry LUT
+/// (`ci == [0, 1, 2]`), avoiding 3 strided passes over the input row.
+#[cfg(feature = "encode")]
+fn fill_rgb8_lut_row(
+    row: &[u8],
+    planes: &mut [f32],
+    pw: usize,
+    y: usize,
+    w: usize,
+    channels: usize,
+    lut: &[f32; 256],
+) {
+    let (p0_all, rest) = planes.split_at_mut(8 * pw);
+    let (p1_all, p2_all) = rest.split_at_mut(8 * pw);
+    let d0 = &mut p0_all[y * pw..][..pw];
+    let d1 = &mut p1_all[y * pw..][..pw];
+    let d2 = &mut p2_all[y * pw..][..pw];
+    if channels == 3 {
+        for (x, p) in row[..w * 3].as_chunks::<3>().0.iter().enumerate() {
+            d0[x] = lut[p[0] as usize];
+            d1[x] = lut[p[1] as usize];
+            d2[x] = lut[p[2] as usize];
+        }
+    } else {
+        for (x, p) in row[..w * 4].as_chunks::<4>().0.iter().enumerate() {
+            d0[x] = lut[p[0] as usize];
+            d1[x] = lut[p[1] as usize];
+            d2[x] = lut[p[2] as usize];
+        }
+    }
+    let (l0, l1, l2) = (d0[w - 1], d1[w - 1], d2[w - 1]);
+    d0[w..].fill(l0);
+    d1[w..].fill(l1);
+    d2[w..].fill(l2);
+}
+
+/// Single-pass RGB8 / RGBA8 -> planar `f32` row fill without a LUT (`ci == [0, 1, 2]`).
+#[cfg(feature = "encode")]
+fn fill_rgb8_direct_row(
+    row: &[u8],
+    planes: &mut [f32],
+    pw: usize,
+    y: usize,
+    w: usize,
+    channels: usize,
+) {
+    let (p0_all, rest) = planes.split_at_mut(8 * pw);
+    let (p1_all, p2_all) = rest.split_at_mut(8 * pw);
+    let d0 = &mut p0_all[y * pw..][..pw];
+    let d1 = &mut p1_all[y * pw..][..pw];
+    let d2 = &mut p2_all[y * pw..][..pw];
+    if channels == 3 {
+        for (x, p) in row[..w * 3].as_chunks::<3>().0.iter().enumerate() {
+            d0[x] = p[0] as f32;
+            d1[x] = p[1] as f32;
+            d2[x] = p[2] as f32;
+        }
+    } else {
+        for (x, p) in row[..w * 4].as_chunks::<4>().0.iter().enumerate() {
+            d0[x] = p[0] as f32;
+            d1[x] = p[1] as f32;
+            d2[x] = p[2] as f32;
+        }
+    }
+    let (l0, l1, l2) = (d0[w - 1], d1[w - 1], d2[w - 1]);
+    d0[w..].fill(l0);
+    d1[w..].fill(l1);
+    d2[w..].fill(l2);
+}
+
 /// The encoder's row pipeline (`fill_block_row` in the encoder):
 /// `rows(by, planes, extremes)` writes block row `by`'s color-converted (and
 /// deringed) planes for every column of the image, `NCH * 8 * pw` samples,
@@ -350,6 +434,14 @@ fn fill_color_row<const BPS: usize>(
 /// recompute rows (the trellis, lab RDOQ).
 #[cfg(feature = "encode")]
 type RowPlanes<'a> = &'a (dyn Fn(usize, &mut [f32], &mut Vec<(u64, bool)>) + Sync);
+
+/// SWAR test: whether any byte in `w` equals `0xFF`.
+#[cfg(feature = "encode")]
+#[inline(always)]
+fn has_byte_ff(w: u64) -> bool {
+    let inv = !w;
+    (inv.wrapping_sub(0x0101_0101_0101_0101) & w & 0x8080_8080_8080_8080) != 0
+}
 
 /// Per block of one block row: the mask of white samples (every color
 /// channel at its maximum code, raster order) and whether every sample has
@@ -368,6 +460,93 @@ fn block_extremes(
     white_code: &[u32; 3],
     out: &mut Vec<(u64, bool)>,
 ) {
+    out.clear();
+    if kind == InputKind::U8 && ci == [0, 1, 2] && *white_code == [255, 255, 255] && nci == 3 {
+        let full_bx = g.w / 8;
+        let row_ptrs: [&[u8]; 8] =
+            core::array::from_fn(|y| &pixels[(y0 + y).min(g.h - 1) * stride..]);
+        for bx in 0..full_bx {
+            let off = bx * 24;
+            let mut white = 0u64;
+            let mut any_nz = 0u64;
+            for (y, row) in row_ptrs.iter().enumerate() {
+                let s = &row[off..off + 24];
+                let w0 = u64::from_ne_bytes(s[0..8].try_into().unwrap());
+                let w1 = u64::from_ne_bytes(s[8..16].try_into().unwrap());
+                let w2 = u64::from_ne_bytes(s[16..24].try_into().unwrap());
+                any_nz |= w0 | w1 | w2;
+                if has_byte_ff(w0) || has_byte_ff(w1) || has_byte_ff(w2) {
+                    let base = y * 8;
+                    for (x, p) in s.as_chunks::<3>().0.iter().enumerate() {
+                        if *p == [255, 255, 255] {
+                            white |= 1u64 << (base + x);
+                        }
+                    }
+                }
+            }
+            out.push((white, any_nz == 0));
+        }
+        for bx in full_bx..g.bw {
+            let mut white = 0u64;
+            let mut black = true;
+            for (y, row) in row_ptrs.iter().enumerate() {
+                for x in 0..8 {
+                    let at = (bx * 8 + x).min(g.w - 1) * 3;
+                    let p = [row[at], row[at + 1], row[at + 2]];
+                    if p == [255, 255, 255] {
+                        white |= 1u64 << (y * 8 + x);
+                    }
+                    black &= p == [0, 0, 0];
+                }
+            }
+            out.push((white, black));
+        }
+        return;
+    }
+    if kind == InputKind::U8 && ci == [0, 1, 2] && *white_code == [255, 255, 255] && nci == 4 {
+        const RGB_MASK: u64 = u64::from_ne_bytes([0xFF, 0xFF, 0xFF, 0, 0xFF, 0xFF, 0xFF, 0]);
+        let full_bx = g.w / 8;
+        let row_ptrs: [&[u8]; 8] =
+            core::array::from_fn(|y| &pixels[(y0 + y).min(g.h - 1) * stride..]);
+        for bx in 0..full_bx {
+            let off = bx * 32;
+            let mut white = 0u64;
+            let mut any_nz = 0u64;
+            for (y, row) in row_ptrs.iter().enumerate() {
+                let s = &row[off..off + 32];
+                let w0 = u64::from_ne_bytes(s[0..8].try_into().unwrap()) & RGB_MASK;
+                let w1 = u64::from_ne_bytes(s[8..16].try_into().unwrap()) & RGB_MASK;
+                let w2 = u64::from_ne_bytes(s[16..24].try_into().unwrap()) & RGB_MASK;
+                let w3 = u64::from_ne_bytes(s[24..32].try_into().unwrap()) & RGB_MASK;
+                any_nz |= w0 | w1 | w2 | w3;
+                if has_byte_ff(w0) || has_byte_ff(w1) || has_byte_ff(w2) || has_byte_ff(w3) {
+                    let base = y * 8;
+                    for (x, p) in s.as_chunks::<4>().0.iter().enumerate() {
+                        if p[0] == 255 && p[1] == 255 && p[2] == 255 {
+                            white |= 1u64 << (base + x);
+                        }
+                    }
+                }
+            }
+            out.push((white, any_nz == 0));
+        }
+        for bx in full_bx..g.bw {
+            let mut white = 0u64;
+            let mut black = true;
+            for (y, row) in row_ptrs.iter().enumerate() {
+                for x in 0..8 {
+                    let at = (bx * 8 + x).min(g.w - 1) * 4;
+                    let p = [row[at], row[at + 1], row[at + 2]];
+                    if p == [255, 255, 255] {
+                        white |= 1u64 << (y * 8 + x);
+                    }
+                    black &= p == [0, 0, 0];
+                }
+            }
+            out.push((white, black));
+        }
+        return;
+    }
     let bps = match kind {
         InputKind::U8 => 1,
         _ => 2,
@@ -380,7 +559,6 @@ fn block_extremes(
             u16::from_ne_bytes([row[at], row[at + 1]]) as u32
         }
     };
-    out.clear();
     for bx in 0..g.bw {
         let mut white = 0u64;
         let mut black = true;

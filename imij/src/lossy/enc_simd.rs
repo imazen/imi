@@ -207,7 +207,20 @@ fn quant_row_impl(
     nz: &mut [u64],
 ) {
     let freq_zb = round < 0.0;
-    let rnd = f32x8::splat_t(token, round.abs());
+    let rnd_rows: [f32x8; 8] = if freq_zb {
+        core::array::from_fn(|k| {
+            let arr: [f32; 8] = core::array::from_fn(|u| {
+                let f = ((k + u) as f32 / 14.0).clamp(0.0, 1.0);
+                0.46 - 0.13 * f
+            });
+            f32x8::from_array_t(token, arr)
+        })
+    } else {
+        [f32x8::splat_t(token, round.abs()); 8]
+    };
+    let inv_rows: [f32x8; 8] = core::array::from_fn(|k| {
+        f32x8::load_t(token, inv_step[k * 8..k * 8 + 8].try_into().unwrap())
+    });
     // Clamp before conversion: a wide HDR coefficient can exceed i32 even
     // though the encoded magnitude is limited to 22 bits. SIMD conversion
     // of an out-of-range float is not a saturating conversion on every tier.
@@ -223,17 +236,7 @@ fn quant_row_impl(
         let mut mask = 0u64;
         for k in 0..8 {
             let row = f32x8::load_t(token, coefs[bx * 64 + k * 8..][..8].try_into().unwrap());
-            let isk: &[f32; 8] = inv_step[k * 8..k * 8 + 8].try_into().unwrap();
-            let row_rnd = if freq_zb {
-                let arr: [f32; 8] = core::array::from_fn(|u| {
-                    let f = ((k + u) as f32 / 14.0).clamp(0.0, 1.0);
-                    0.46 - 0.13 * f
-                });
-                f32x8::from_array_t(token, arr)
-            } else {
-                rnd
-            };
-            let v = row.abs() * f32x8::load_t(token, isk) + row_rnd;
+            let v = row.abs() * inv_rows[k] + rnd_rows[k];
             let a = f32x8::blend(v.simd_lt(cap), v, cap).to_i32x8();
             let q = i32x8::blend(row.simd_lt(zero).bitcast_to_i32(), izero - a, a);
             q.store((&mut dst[k * 8..k * 8 + 8]).try_into().unwrap());
@@ -309,6 +312,60 @@ fn color_rows_impl(
     }
 }
 
+#[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+#[arcane]
+#[allow(clippy::too_many_arguments)]
+fn color_rows_v4(
+    token: X64V4Token,
+    scale: [f32; 3],
+    opsin: &[[f32; 3]; 3],
+    bias: f32,
+    cbrt_bias: f32,
+    p0: &mut [f32],
+    p1: &mut [f32],
+    p2: &mut [f32],
+) -> usize {
+    use magetypes::simd::generic::f32x16;
+
+    let n = p0.len().min(p1.len()).min(p2.len());
+    let done = n / 16 * 16;
+    let s0 = f32x16::splat_t(token, scale[0]);
+    let s1 = f32x16::splat_t(token, scale[1]);
+    let s2 = f32x16::splat_t(token, scale[2]);
+    let half = f32x16::splat_t(token, 0.5);
+    let zero = f32x16::zero_t(token);
+    let ob = f32x16::splat_t(token, bias);
+    let cb = f32x16::splat_t(token, cbrt_bias);
+    let m: [[f32x16<X64V4Token>; 3]; 3] =
+        core::array::from_fn(|r| core::array::from_fn(|c| f32x16::splat_t(token, opsin[r][c])));
+    let (c0, _) = p0[..done].as_chunks_mut::<16>();
+    let (c1, _) = p1[..done].as_chunks_mut::<16>();
+    let (c2, _) = p2[..done].as_chunks_mut::<16>();
+    for ((p0, p1), p2) in c0.iter_mut().zip(c1).zip(c2) {
+        let a = f32x16::load_t(token, p0);
+        let b = f32x16::load_t(token, p1);
+        let c = f32x16::load_t(token, p2);
+        let l = (m[0][0] * a + m[0][1] * b + m[0][2] * c + ob)
+            .max(zero)
+            .cbrt_midp()
+            - cb;
+        let middle = (m[1][0] * a + m[1][1] * b + m[1][2] * c + ob)
+            .max(zero)
+            .cbrt_midp()
+            - cb;
+        let s = (m[2][0] * a + m[2][1] * b + m[2][2] * c + ob)
+            .max(zero)
+            .cbrt_midp()
+            - cb;
+        let x = (l - middle) * half;
+        let y = (l + middle) * half;
+        (y * s0).store(p0);
+        (x * s1).store(p1);
+        ((s - y) * s2).store(p2);
+    }
+    done
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn color_rows(
     scale: [f32; 3],
@@ -319,6 +376,25 @@ pub(crate) fn color_rows(
     p1: &mut [f32],
     p2: &mut [f32],
 ) {
+    #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+    if let Some(t) = <X64V4Token as archmage::SimdToken>::summon() {
+        let done = color_rows_v4(t, scale, opsin, bias, cbrt_bias, p0, p1, p2);
+        if done < p0.len().min(p1.len()).min(p2.len()) {
+            incant!(
+                color_rows_impl(
+                    scale,
+                    opsin,
+                    bias,
+                    cbrt_bias,
+                    &mut p0[done..],
+                    &mut p1[done..],
+                    &mut p2[done..],
+                ),
+                [v3, neon, wasm128, scalar]
+            );
+        }
+        return;
+    }
     incant!(
         color_rows_impl(scale, opsin, bias, cbrt_bias, p0, p1, p2),
         [v3, neon, wasm128, scalar]
@@ -547,6 +623,22 @@ mod tests {
         );
         #[allow(unused_mut)]
         let mut got: Vec<(&str, (Vec<f32>, Vec<f32>, Vec<f32>))> = Vec::new();
+        #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+        if let Some(t) = <archmage::X64V4Token as archmage::SimdToken>::summon() {
+            let (mut a, mut b, mut c) = (plane(0), plane(5), plane(11));
+            let done = color_rows_v4(
+                t,
+                [1.0, 2.0, 0.5],
+                &opsin,
+                super::super::color::OPSIN_BIAS,
+                super::super::color::CBRT_BIAS,
+                &mut a,
+                &mut b,
+                &mut c,
+            );
+            assert_eq!(done, n);
+            got.push(("v4", (a, b, c)));
+        }
         #[cfg(target_arch = "x86_64")]
         if let Some(t) = <archmage::X64V3Token as archmage::SimdToken>::summon() {
             let (mut a, mut b, mut c) = (plane(0), plane(5), plane(11));

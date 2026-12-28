@@ -790,16 +790,7 @@ impl<'a> LossyUnit<'a> {
             superblock::validate(&ac.roles, &ac.skip, bw)?;
         }
         let use_split_fused = split_streams.is_some() && !has_merge && !has_small && !skips;
-        let skip_fill_dc = {
-            #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-            {
-                !use_split_fused && has_merge && !skips && !crate::v1::force_scalar()
-            }
-            #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-            {
-                false
-            }
-        };
+        let skip_fill_dc = !use_split_fused && has_merge && !crate::v1::force_scalar();
         if !use_split_fused {
             if let Some((mag, sgn)) = split_streams {
                 if ac.q_dirty {
@@ -821,7 +812,7 @@ impl<'a> LossyUnit<'a> {
             }
         }
         let direct_rgba8 = rgba8
-            && !skips
+            && p.control != 2
             && p.info.channels == Channels::Rgb
             && p.info.sample == SampleType::U8
             && !p.info.has_custom_precision();
@@ -864,10 +855,13 @@ impl<'a> LossyUnit<'a> {
             simd::Small::NONE
         };
         let rgb_row = width * 3 * bps;
-        // Direct RGB (or opaque RGBA8) reconstruction writes every pixel and
-        // needs no staging copy for ordinary 8x8, superblock merges, and 4x4
-        // small transforms.
-        let use_staged = skips || p.info.channels != Channels::Rgb || (rgba8 && !direct_rgba8);
+        // Direct RGB (or opaque RGBA8 for stills/exact blocks) writes every
+        // decoded pixel directly into `output` with zero staging copy; any
+        // bypassed exact 8x8 blocks are patched directly into `output`.
+        // Inter frames (`p.control == 2`) stay staged so per-block-row
+        // cancellation preserves untouched rows in `output`.
+        let use_staged =
+            p.control == 2 || p.info.channels != Channels::Rgb || (rgba8 && !direct_rgba8);
         if use_staged && ac.staged.len() < rgb_bytes {
             resize_fallible(&mut ac.staged, rgb_bytes, 0)?;
         }
@@ -940,6 +934,63 @@ impl<'a> LossyUnit<'a> {
             ac.q_dirty = false;
         }
         if !use_staged {
+            if exact_count != 0 {
+                let mut exact_at = 0usize;
+                let source = input.exact.unwrap();
+                for by in 0..bh {
+                    for bx in 0..bw {
+                        if ac.skip[by * bw + bx] == 0 {
+                            continue;
+                        }
+                        let sy = exact_at * 8;
+                        exact_at += 1;
+                        let cols = 8.min(width - bx * 8);
+                        if direct_rgba8 {
+                            for y in 0..8.min(height - by * 8) {
+                                let src = &source.pixels[(sy + y) * source.stride..][..cols * 3];
+                                let dst =
+                                    &mut output[(by * 8 + y) * stride + bx * 8 * 4..][..cols * 4];
+                                for (d, s) in dst
+                                    .as_chunks_mut::<4>()
+                                    .0
+                                    .iter_mut()
+                                    .zip(src.as_chunks::<3>().0)
+                                {
+                                    *d = [s[0], s[1], s[2], 255];
+                                }
+                            }
+                        } else {
+                            let bytes = cols * 3 * bps;
+                            for y in 0..8.min(height - by * 8) {
+                                let dst = (by * 8 + y) * stride + bx * 8 * 3 * bps;
+                                output[dst..][..bytes].copy_from_slice(
+                                    &source.pixels[(sy + y) * source.stride..][..bytes],
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            if p.control == 2 && ac.skip.contains(&1) {
+                let source = input.reference.unwrap();
+                let bpp = p.info.channels.count() * bps;
+                for by in 0..bh {
+                    session.adapter_work(0)?;
+                    for bx in 0..bw {
+                        if ac.skip[by * bw + bx] == 0 {
+                            continue;
+                        }
+                        let bytes = (8.min(width - bx * 8)) * bpp;
+                        for y in 0..8.min(height - by * 8) {
+                            let dy = by * 8 + y;
+                            let dx = bx * 8 * bpp;
+                            output[dy * stride + dx..][..bytes].copy_from_slice(
+                                &source.pixels[dy * source.stride + dx..][..bytes],
+                            );
+                        }
+                    }
+                }
+            }
             session.adapter_work(0)?;
             return Ok(rect);
         }
