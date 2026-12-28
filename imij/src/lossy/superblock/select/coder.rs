@@ -104,14 +104,14 @@ impl Coder {
 
 /// Position of the last nonzero coefficient in zigzag order (0 = none), from
 /// the unit's [`nonzero`] mask.
-pub(super) fn eob_of_mask(m: u64) -> u32 {
+pub(in crate::lossy) fn eob_of_mask(m: u64) -> u32 {
     if m == 0 { 0 } else { 63 - m.leading_zeros() }
 }
 
 /// The zigzag positions 1..=63 of `q` that are nonzero, bit k for position
 /// k: each raster row's nonzero byte through [`ZZ_BITS`].
 #[inline]
-pub(super) fn nonzero(q: &[i32; 64]) -> u64 {
+pub(in crate::lossy) fn nonzero(q: &[i32; 64]) -> u64 {
     let mut m = 0u64;
     for (r, row) in q.as_chunks::<8>().0.iter().enumerate() {
         let mut byte = 0usize;
@@ -156,19 +156,19 @@ static ZZ_BITS: [[u64; 256]; 8] = {
 /// split-Huffman count reference (the previous block's luma count for luma,
 /// the block's luma count for chroma).
 #[derive(Clone, Copy)]
-pub(super) struct Refs {
-    pub(super) eob: u32,
-    pub(super) count: u32,
+pub(in crate::lossy) struct Refs {
+    pub(in crate::lossy) eob: u32,
+    pub(in crate::lossy) count: u32,
 }
 
 impl Refs {
     /// Chroma references of a block whose luma unit is `luma`.
-    pub(super) fn of_luma(luma: &[i32; 64]) -> Self {
+    pub(in crate::lossy) fn of_luma(luma: &[i32; 64]) -> Self {
         Self::of_mask(nonzero(luma))
     }
 
     /// [`Self::of_luma`] from the luma unit's [`nonzero`] mask.
-    pub(super) fn of_mask(m: u64) -> Self {
+    pub(in crate::lossy) fn of_mask(m: u64) -> Self {
         let eob = eob_of_mask(m);
         Self {
             eob,
@@ -179,12 +179,18 @@ impl Refs {
 
 /// Bits of one unit of plane `ch` under the frozen coder (its DC slot is
 /// not coded here).
-pub(super) fn unit_bits(coder: &Coder, ch: usize, q: &[i32; 64], r: Refs) -> f64 {
+pub(in crate::lossy) fn unit_bits(coder: &Coder, ch: usize, q: &[i32; 64], r: Refs) -> f64 {
     unit_bits_m(coder, ch, q, nonzero(q), r)
 }
 
 /// [`unit_bits`] given the unit's [`nonzero`] mask `m`.
-pub(super) fn unit_bits_m(coder: &Coder, ch: usize, q: &[i32; 64], m: u64, r: Refs) -> f64 {
+pub(in crate::lossy) fn unit_bits_m(
+    coder: &Coder,
+    ch: usize,
+    q: &[i32; 64],
+    m: u64,
+    r: Refs,
+) -> f64 {
     match coder {
         Coder::RunLevel(p) => unit_bits_rl(p, ch, q, m, r.eob),
         Coder::SplitHuf(h) => unit_bits_sh(h, ch, q, m, r.count),

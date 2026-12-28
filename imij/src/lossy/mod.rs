@@ -103,6 +103,10 @@ pub use trellis::LossyTrellis;
 mod config;
 #[cfg(feature = "encode")]
 mod encode;
+#[cfg(all(feature = "encode", feature = "zenpsy"))]
+pub(crate) mod patch_rdo;
+#[cfg(all(feature = "encode", feature = "zenpsy"))]
+pub use patch_rdo::PatchRdoConfig;
 #[cfg(feature = "encode")]
 mod entropy_encode;
 #[cfg(feature = "encode")]
@@ -129,6 +133,8 @@ pub(crate) use encode::encode_lossy;
 pub(crate) use encode::encode_lossy_coefs;
 #[cfg(feature = "encode")]
 pub(crate) use encode::encode_lossy_v4_frame_with_progress;
+#[cfg(all(feature = "encode", feature = "zenpsy"))]
+pub(crate) use encode::encode_lossy_v4_with_patch_rdo;
 #[cfg(feature = "encode")]
 pub(crate) use encode::{encode_lossy_v4_frame, encode_lossy_v4_with_progress};
 #[cfg(all(test, feature = "encode"))]

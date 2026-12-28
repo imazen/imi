@@ -580,6 +580,78 @@ impl ImiEncoderConfig {
             .map_err(|error| error.traced())
     }
 
+    /// Encodes a lossy V4 image with perceptual [`zenpsy_api::PatchSession`]
+    /// rate-distortion optimization driven by `prepared_ref`.
+    ///
+    /// Decoupled from all concrete metric crates: pass any prepared reference
+    /// implementing [`zenpsy_api::PreparePatchSession`]. Output stays 100%
+    /// wire-compatible V4 with zero decode overhead.
+    #[cfg(feature = "zenpsy")]
+    pub fn encode_samples_with_patch_rdo<P: zenpsy_api::PreparePatchSession>(
+        &self,
+        image: ImageRef<'_>,
+        meta: &Metadata,
+        prepared_ref: &zenpsy_api::PreparedReference<P>,
+        patch_rdo: &crate::PatchRdoConfig,
+    ) -> Result<Vec<u8>, crate::At<Error>> {
+        self.encode_samples_with_patch_rdo_progress(
+            image,
+            meta,
+            prepared_ref,
+            patch_rdo,
+            &how_far::NoPulse,
+        )
+    }
+
+    /// [`Self::encode_samples_with_patch_rdo`] reporting progress through `pulse`.
+    #[cfg(feature = "zenpsy")]
+    pub fn encode_samples_with_patch_rdo_progress<P: zenpsy_api::PreparePatchSession>(
+        &self,
+        image: ImageRef<'_>,
+        meta: &Metadata,
+        prepared_ref: &zenpsy_api::PreparedReference<P>,
+        patch_rdo: &crate::PatchRdoConfig,
+        pulse: &dyn how_far::Pulse,
+    ) -> Result<Vec<u8>, crate::At<Error>> {
+        self.encode_samples_with_patch_rdo_raw(image, meta, prepared_ref, patch_rdo, pulse)
+            .map_err(|error| error.traced())
+    }
+
+    #[cfg(feature = "zenpsy")]
+    fn encode_samples_with_patch_rdo_raw<P: zenpsy_api::PreparePatchSession>(
+        &self,
+        image: ImageRef<'_>,
+        meta: &Metadata,
+        prepared_ref: &zenpsy_api::PreparedReference<P>,
+        patch_rdo: &crate::PatchRdoConfig,
+        pulse: &dyn how_far::Pulse,
+    ) -> Result<Vec<u8>, Error> {
+        if self.row_groups.is_some() {
+            return Err(Error::Unsupported(
+                "patch RDO requires whole-image lossy coding",
+            ));
+        }
+        patch_rdo.validate()?;
+        match self.lower() {
+            Lowered::Lossless(_) => Err(Error::Unsupported("patch RDO requires lossy encoding")),
+            Lowered::Lossy(c) => crate::lossy::encode_lossy_v4_with_patch_rdo(
+                image.pixels,
+                image.stride,
+                image.info,
+                meta,
+                &c,
+                pulse,
+                prepared_ref,
+                patch_rdo,
+            ),
+        }
+    }
+
+    #[cfg(all(test, feature = "zenpsy"))]
+    pub(crate) fn to_lossy_config_for_test(&self) -> crate::lossy::LossyConfig {
+        self.lossy_config()
+    }
+
     pub(crate) fn encode_samples_with_progress_raw(
         &self,
         image: ImageRef<'_>,

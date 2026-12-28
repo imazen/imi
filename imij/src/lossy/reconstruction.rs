@@ -4,7 +4,7 @@
 use super::*;
 
 #[derive(Clone, Copy)]
-pub(super) struct Reconstruction<'a> {
+pub(in crate::lossy) struct Reconstruction<'a> {
     pub info: &'a ImageInfo,
     pub color: LossyColor,
     pub qybr: super::qybr::QYbrParams,

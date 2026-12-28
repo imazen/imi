@@ -307,6 +307,8 @@ pub use lossy::LossyLabSwitches;
 #[cfg(feature = "lab")]
 #[doc(hidden)]
 pub use lossy::LossyTrellis;
+#[cfg(all(feature = "encode", feature = "zenpsy"))]
+pub use lossy::PatchRdoConfig;
 #[cfg(feature = "lab")]
 #[doc(hidden)]
 pub use lossy::SmallLab;
