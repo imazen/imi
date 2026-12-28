@@ -9,8 +9,8 @@
 //!
 //! A rectangle of the primary image (the `DATA` image: frame 0 or page 1)
 //! decodes from the units (stripe, column group) it intersects; nothing else
-//! is decoded. [`RegionReader`](crate::region::RegionReader) reads through
-//! [`ReadAt`](crate::planes::ReadAt), so a file on disk or behind HTTP range
+//! is decoded. [`RegionReader`] reads through
+//! [`ReadAt`], so a file on disk or behind HTTP range
 //! requests is read only where needed: the header, the `DATA` head (models,
 //! tables, the unit table hint), and the records of those units. A lossy
 //! unit also needs the DC record of the DC stripe it lies in.
