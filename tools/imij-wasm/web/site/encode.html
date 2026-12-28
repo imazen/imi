@@ -708,7 +708,20 @@
         ['Decode', `${r.decodeMs.toFixed(2)} ms`, `median of ${r.decodeReps}, 1 thread, WebAssembly`],
       ];
       if (r.codec) cells.push(['Browser', r.nativeMs ? fmt(r.nativeMs,2)+' ms' : 'Unavailable', 'createImageBitmap']);
-      $('metrics').innerHTML = cells.map(([k, v, s]) => `<div><dt>${k}</dt><dd>${v}<small>${s}</small></dd></div>`).join('');
+      $('metrics').replaceChildren(
+        ...cells.map(([k, v, s]) => {
+          const wrap = document.createElement('div');
+          const dt = document.createElement('dt');
+          dt.textContent = k;
+          const dd = document.createElement('dd');
+          dd.textContent = v;
+          const small = document.createElement('small');
+          small.textContent = s;
+          dd.append(small);
+          wrap.append(dt, dd);
+          return wrap;
+        }),
+      );
       const dl = $('download');
       if (dl.href) URL.revokeObjectURL(dl.href);
       $('cmd').parentElement.hidden = !!r.codec;
@@ -811,7 +824,7 @@
       clearPeers();
       $('cmd').parentElement.hidden=false;
       shown = null; optStart = null; optBest = null; candidates = []; selected = null;
-      $('metrics').innerHTML = ''; $('cands').innerHTML = ''; $('opt-panel').hidden = true;
+      $('metrics').replaceChildren(); $('cands').replaceChildren(); $('opt-panel').hidden = true;
       if ($('download').href) URL.revokeObjectURL($('download').href);
       $('download').removeAttribute('href'); $('download').hidden = true;
       $('open-atlas').hidden = true;
@@ -855,7 +868,14 @@
       const sel = $('objective'), cur = sel.value;
       const opts = Object.entries(OBJECTIVES).filter(([, o]) => o.modes.includes(mode));
       if (sel.dataset.mode !== mode) {
-        sel.innerHTML = opts.map(([k, o]) => `<option value="${k}">${o.label}</option>`).join('');
+        sel.replaceChildren(
+          ...opts.map(([k, o]) => {
+            const opt = document.createElement('option');
+            opt.value = k;
+            opt.textContent = o.label;
+            return opt;
+          }),
+        );
         sel.dataset.mode = mode;
         sel.value = opts.some(([k]) => k === cur) ? cur : opts[0][0];
         $('target').value = OBJECTIVES[sel.value].def ?? '';
@@ -874,14 +894,45 @@
     function renderCandidates() {
       $('metric-col').textContent = objective.short;
       const best = optBest;
-      $('cands').innerHTML = candidates.map((c, i) => {
-        const m = objective.metric(c.r);
-        const mtxt = objective.short === 'bytes' ? (c.r.q?.exact ? 'exact' : `±${c.r.q?.maxErr}`) : m === Infinity ? '∞' : m == null ? '—' : objective.short === 'SSIM' ? m.toFixed(4) : objective.short === 'PSNR' ? m.toFixed(2) : String(m);
-        return `<tr class="${c === best ? 'best' : ''} ${c === selected ? 'selected' : ''} ${c.ok ? '' : 'miss'}">
-          <td>${i + 1}</td><td>${c.label}${c === best ? '<span class="badge">best</span>' : ''}</td>
-          <td class="num">${c.r.bytes.toLocaleString('en-US')}</td><td class="num">${mtxt}</td><td class="num">${c.r.decodeMs.toFixed(2)} ms</td>
-          <td>${c.ok ? 'met' : 'missed'}</td><td><button type="button" data-cand="${i}">Load</button></td></tr>`;
-      }).join('');
+      $('cands').replaceChildren(
+        ...candidates.map((c, i) => {
+          const m = objective.metric(c.r);
+          const mtxt = objective.short === 'bytes' ? (c.r.q?.exact ? 'exact' : `±${c.r.q?.maxErr}`) : m === Infinity ? '∞' : m == null ? '—' : objective.short === 'SSIM' ? m.toFixed(4) : objective.short === 'PSNR' ? m.toFixed(2) : String(m);
+          const tr = document.createElement('tr');
+          if (c === best) tr.classList.add('best');
+          if (c === selected) tr.classList.add('selected');
+          if (!c.ok) tr.classList.add('miss');
+          const cell = (text, cls) => {
+            const td = document.createElement('td');
+            if (cls) td.className = cls;
+            if (text != null) td.textContent = text;
+            return td;
+          };
+          const tdLabel = cell(c.label);
+          if (c === best) {
+            const badge = document.createElement('span');
+            badge.className = 'badge';
+            badge.textContent = 'best';
+            tdLabel.append(badge);
+          }
+          const tdBtn = cell();
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.dataset.cand = String(i);
+          btn.textContent = 'Load';
+          tdBtn.append(btn);
+          tr.append(
+            cell(String(i + 1)),
+            tdLabel,
+            cell(c.r.bytes.toLocaleString('en-US'), 'num'),
+            cell(mtxt, 'num'),
+            cell(`${c.r.decodeMs.toFixed(2)} ms`, 'num'),
+            cell(c.ok ? 'met' : 'missed'),
+            tdBtn,
+          );
+          return tr;
+        }),
+      );
       $('use-best').disabled = !optBest || busy || optRunning;
       $('restore').disabled = !candidates.length || busy || optRunning;
       $('all-trials').textContent = 'All '+candidates.length+' measured trials';

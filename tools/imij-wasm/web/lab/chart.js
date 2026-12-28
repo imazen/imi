@@ -52,16 +52,25 @@ export function renderPoints(trials, best, selected, peers, locked, load) {
   const x = (b) => 44 + xFraction(b) * (width - 66),
     y = (s) => height - 30 - (s / maxY) * (height - 50);
   svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-  let html = '<text x="6" y="13">MP/s ↑</text>';
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const el = (tag, attrs, text) => {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    if (text != null) node.textContent = text;
+    return node;
+  };
+  const nodes = [el('text', { x: 6, y: 13 }, 'MP/s ↑')];
   for (let i = 0; i <= 4; i++) {
     const s = (maxY * i) / 4,
       b = tick(i / 4);
-    html += `<line x1="44" x2="${width - 14}" y1="${y(s)}" y2="${y(s)}"/>
-      <text x="39" y="${y(s) + 3}" text-anchor="end">${s.toFixed(1)}</text>
-      <text x="${x(b)}" y="${height - 13}" text-anchor="middle">${(b / 1000).toFixed(1)}</text>`;
+    nodes.push(
+      el('line', { x1: 44, x2: width - 14, y1: y(s), y2: y(s) }),
+      el('text', { x: 39, y: y(s) + 3, 'text-anchor': 'end' }, s.toFixed(1)),
+      el('text', { x: x(b), y: height - 13, 'text-anchor': 'middle' }, (b / 1000).toFixed(1)),
+    );
   }
-  html += '<text x="6" y="' + (height - 13) + '">kB</text>';
-  if (logSize) html += '<text x="' + (width - 12) + '" y="13" text-anchor="end">Log size</text>';
+  nodes.push(el('text', { x: 6, y: height - 13 }, 'kB'));
+  if (logSize) nodes.push(el('text', { x: width - 12, y: 13, 'text-anchor': 'end' }, 'Log size'));
   const marks = [];
   for (const { index, type, ms, speed, bytes } of data) {
     const r = points[index].r,
@@ -69,16 +78,43 @@ export function renderPoints(trials, best, selected, peers, locked, load) {
     const cx = x(bytes),
       cy = y(speed);
     const pair = data.find((d) => d.index === index && d.type !== type);
-    if (pair && type === 'WASM')
-      html += `<line x1="${cx}" x2="${cx}" y1="${cy}" y2="${y(pair.speed)}" style="stroke:${color};opacity:.55"/>`;
+    if (pair && type === 'WASM') {
+      const link = el('line', { x1: cx, x2: cx, y1: cy, y2: y(pair.speed) });
+      link.style.stroke = color;
+      link.style.opacity = '.55';
+      nodes.push(link);
+    }
     const title = `${labels[index]} · ${bytes} B · ${r.bpp.toFixed(2)} bpp · ${type} ${speed.toFixed(2)} MP/s · ${ms.toFixed(3)} ms`;
-    if (points[index] === selected)
-      html += `<circle cx="${cx}" cy="${cy}" r="11" stroke="var(--ink)" fill="none" opacity=".65" pointer-events="none"/>`;
-    marks.push(
-      `<circle data-index="${index}" data-path="${type}" role="button" tabindex="${locked ? -1 : 0}" aria-label="${title}" cx="${cx}" cy="${cy}" r="${type === 'WASM' ? 5 : 8}" stroke="${color}" stroke-width="2" fill="${type === 'WASM' ? color : 'transparent'}"><title>${title}</title></circle>`,
-    );
+    if (points[index] === selected) {
+      nodes.push(
+        el('circle', {
+          cx,
+          cy,
+          r: 11,
+          stroke: 'var(--ink)',
+          fill: 'none',
+          opacity: '.65',
+          'pointer-events': 'none',
+        }),
+      );
+    }
+    const mark = el('circle', {
+      'data-index': index,
+      'data-path': type,
+      role: 'button',
+      tabindex: locked ? -1 : 0,
+      'aria-label': title,
+      cx,
+      cy,
+      r: type === 'WASM' ? 5 : 8,
+      stroke: color,
+      'stroke-width': 2,
+      fill: type === 'WASM' ? color : 'transparent',
+    });
+    mark.append(el('title', {}, title));
+    marks.push(mark);
   }
-  svg.innerHTML = html + marks.join('');
+  svg.replaceChildren(...nodes, ...marks);
   svg.onclick = (e) => {
     if (!locked && e.target.dataset.index != null) load(points[e.target.dataset.index]);
   };
