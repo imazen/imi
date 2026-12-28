@@ -445,8 +445,8 @@ impl<S: ReadAt> Reader<S> {
         self.owner = Arc::new(());
         Ok(self)
     }
-    /// Find the last valid footer (`IMIJSET\x03` or legacy `IMIJSET\x02`) within
-    /// an explicit tail scan budget after a torn append.
+    /// Find the last valid `IMIJSET\x03` footer within an explicit tail scan
+    /// budget after a torn append.
     /// No old bytes are changed. Callers may increase the budget or retain a known snapshot.
     pub fn recover(source: S, max_scan_bytes: u64) -> crate::SetResult<Self> {
         Self::recover_inner(source, max_scan_bytes, None)
@@ -478,55 +478,37 @@ impl<S: ReadAt> Reader<S> {
                 if bytes.len() < TRAILER_V3 {
                     break;
                 }
-                // Scan candidate footer end positions from newest to oldest.
+                // Scan candidate v3 footer end positions from newest to oldest.
                 for tail_end in (TRAILER_V3..=bytes.len()).rev() {
-                    let candidate = {
-                        // Candidate 1: v3 trailer ending at `tail_end`.
-                        let trailer = &bytes[tail_end - TRAILER_V3..tail_end];
-                        if &trailer[..8] == MAGIC_V3 {
-                            let flen =
-                                u32::from_le_bytes(trailer[8..12].try_into().unwrap()) as usize;
-                            let abs_end = start + tail_end as u64;
-                            if (MIN_FOOTER_V3..=MAX_FOOTER_V3).contains(&flen)
-                                && abs_end >= flen as u64
-                            {
-                                let abs_start = abs_end - flen as u64;
-                                if abs_start >= start {
-                                    let rel = (abs_start - start) as usize;
-                                    Snapshot::parse_v3_with_provider(
-                                        &bytes[rel..tail_end],
-                                        abs_start,
-                                        hash_provider.as_deref(),
-                                    )
-                                    .ok()
-                                } else {
-                                    let mut exact = vec![0; flen];
-                                    source
-                                        .read_exact_at(abs_start, &mut exact)
-                                        .map_err(source_error)?;
-                                    Snapshot::parse_v3_with_provider(
-                                        &exact,
-                                        abs_start,
-                                        hash_provider.as_deref(),
-                                    )
-                                    .ok()
-                                }
-                            } else {
-                                None
-                            }
-                        } else if tail_end >= FOOTER_V2
-                            && bytes[tail_end - FOOTER_V2..tail_end].starts_with(MAGIC_V2)
-                        {
-                            let abs_start = start + (tail_end - FOOTER_V2) as u64;
-                            Snapshot::parse_v2_with_provider(
-                                &bytes[tail_end - FOOTER_V2..tail_end],
-                                abs_start,
-                                hash_provider.as_deref(),
-                            )
-                            .ok()
-                        } else {
-                            None
-                        }
+                    let trailer = &bytes[tail_end - TRAILER_V3..tail_end];
+                    if &trailer[..8] != MAGIC_V3 {
+                        continue;
+                    }
+                    let flen = u32::from_le_bytes(trailer[8..12].try_into().unwrap()) as usize;
+                    let abs_end = start + tail_end as u64;
+                    if !(MIN_FOOTER_V3..=MAX_FOOTER_V3).contains(&flen) || abs_end < flen as u64 {
+                        continue;
+                    }
+                    let abs_start = abs_end - flen as u64;
+                    let candidate = if abs_start >= start {
+                        let rel = (abs_start - start) as usize;
+                        Snapshot::parse_v3_with_provider(
+                            &bytes[rel..tail_end],
+                            abs_start,
+                            hash_provider.as_deref(),
+                        )
+                        .ok()
+                    } else {
+                        let mut exact = vec![0; flen];
+                        source
+                            .read_exact_at(abs_start, &mut exact)
+                            .map_err(source_error)?;
+                        Snapshot::parse_v3_with_provider(
+                            &exact,
+                            abs_start,
+                            hash_provider.as_deref(),
+                        )
+                        .ok()
                     };
                     if let Some(snapshot) = candidate {
                         let root = match read_page(
@@ -559,7 +541,7 @@ impl<S: ReadAt> Reader<S> {
                 if start == lower {
                     break;
                 }
-                end = add(start, (FOOTER_V2 - 1) as u64)?;
+                end = add(start, (TRAILER_V3 - 1) as u64)?;
             }
             Err(bad("no committed footer in recovery budget"))
         })
@@ -684,26 +666,23 @@ impl<S: ReadAt> Reader<S> {
             &owned
         };
         let raw = Snapshot::locate_tail_footer(window)?;
-        // Tamper-evident hash chain: every v3 generation > 1 commits to the
+        // Tamper-evident hash chain: every generation > 1 commits to the
         // exact raw bytes of its predecessor's footer under the newer segment's algorithm.
-        if current.version == 3 {
-            let expected = current
-                .prev_footer_digest
-                .as_ref()
-                .ok_or_else(|| bad("v3 generation missing prev_footer_digest"))?;
-            let actual = current
-                .algo
-                .try_digest_io(raw, self.hash_provider.as_deref())?;
-            if actual != *expected {
-                return Err(bad("archive generation hash chain mismatch"));
-            }
+        let expected = current
+            .prev_footer_digest
+            .as_ref()
+            .ok_or_else(|| bad("v3 generation missing prev_footer_digest"))?;
+        let actual = current
+            .algo
+            .try_digest_io(raw, self.hash_provider.as_deref())?;
+        if actual != *expected {
+            return Err(bad("archive generation hash chain mismatch"));
         }
         let prev_at = current
             .previous
             .checked_sub(raw.len() as u64)
             .ok_or_else(|| bad("archive footer bounds/checksum"))?;
-        let prev =
-            Snapshot::parse_exact_with_provider(raw, prev_at, self.hash_provider.as_deref())?;
+        let prev = Snapshot::parse_v3_with_provider(raw, prev_at, self.hash_provider.as_deref())?;
         if prev.end != current.previous
             || prev.generation.checked_add(1) != Some(current.generation)
         {
@@ -809,16 +788,11 @@ impl<S: ReadAt> Reader<S> {
             };
             let meta = decode_commit_cbor(&bytes)?;
             let unsigned_cbor = encode_commit_cbor(&meta, false)?;
-            let root_digest = snapshot
-                .root
-                .hash
-                .full_digest()
-                .ok_or_else(|| bad("commit signature requires full-width v3 root digest"))?;
             let payload = build_signing_payload(
                 snapshot.generation,
                 snapshot.entries,
                 &snapshot.algo,
-                root_digest,
+                &snapshot.root.hash,
                 snapshot.prev_footer_digest.as_ref(),
                 &unsigned_cbor,
             )?;
@@ -1933,7 +1907,7 @@ fn validate_page(
         || node.len > MAX_PAGE as u64
         || add(node.offset, node.len)? > before
         || bytes.len() as u64 != node.len
-        || !node.hash.matches(&algo.try_digest_io(bytes, provider)?)
+        || node.hash != algo.try_digest_io(bytes, provider)?
     {
         return Err(bad("index page bounds/checksum"));
     }
@@ -2185,7 +2159,7 @@ pub struct DimensionListing {
     cicp: Option<u32>,
     filename: Option<String>,
     end: u64,
-    root_hash: PageHash,
+    root_hash: ArchiveDigest,
     failed: bool,
 }
 impl DimensionListing {
@@ -2248,7 +2222,7 @@ pub struct Listing {
     heap: BinaryHeap<Reverse<(u64, usize)>>,
     ready: Vec<Option<Entry>>,
     end: u64,
-    root_hash: PageHash,
+    root_hash: ArchiveDigest,
     failed: bool,
 }
 impl Listing {
@@ -2366,7 +2340,7 @@ mod structural_tests {
                 max: None,
                 offset: 0,
                 len: bytes.len() as u64,
-                hash: algorithm.try_digest(bytes, None).unwrap().into(),
+                hash: algorithm.try_digest(bytes, None).unwrap(),
                 bounds: None,
                 cicp_bounds: None,
                 filename_bounds: None,

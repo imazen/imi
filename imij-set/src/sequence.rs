@@ -1,5 +1,5 @@
 //! Optional sequence locations stored as an ordinary archive blob.
-use crate::wire::{NONE, SLOT, add, bad, digest_slot, hash_err, slot_matches_v2 as slot_matches};
+use crate::wire::{NONE, SLOT, add, bad, hash_err};
 use crate::{BlobRef, Entry, EntryMetadata, EntrySource, Reader, Summary, Writer};
 use imij::planes::ReadAt;
 use imij::planes::Rect;
@@ -8,6 +8,20 @@ use imij::{
 };
 use std::io::{self, Write};
 use std::sync::Arc;
+
+fn digest_slot(digest: Digest) -> [u8; SLOT] {
+    let width = digest.algorithm().width().min(SLOT);
+    let mut slot = [0; SLOT];
+    slot[..width].copy_from_slice(&digest.as_bytes()[..width]);
+    slot
+}
+
+fn slot_matches(slot: &[u8], digest: Digest) -> bool {
+    let width = digest.algorithm().width().min(SLOT);
+    slot.len() == SLOT
+        && slot[width..].iter().all(|&byte| byte == 0)
+        && digest.matches_prefix(&slot[..width])
+}
 
 /// Unified sequence-index format (`IMIJSEQ\x05`): explicit `fRAM` offset and
 /// four-byte controls prefix length in every row, plus header byte 18 naming

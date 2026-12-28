@@ -30,6 +30,7 @@ mod policy;
 pub mod pyramid;
 mod reader;
 mod sequence;
+mod v2_rewrite;
 mod wire;
 mod writer;
 pub use algo::{ArchiveAlgorithm, ArchiveDigest};
@@ -50,6 +51,7 @@ pub use reader::{
     Listing, Reader,
 };
 pub use sequence::{SequenceIndex, SequenceIndexRef, SequenceLocation};
+pub use v2_rewrite::{rewrite_v2_to_v3, rewrite_v2_to_v3_with_stop};
 pub use whereat::At;
 pub use wire::{Entry, Snapshot, Summary};
 pub use writer::{IndexPlacement, Writer};
@@ -246,15 +248,19 @@ pub fn compact<S: imij::planes::ReadAt, W: std::io::Write>(
     compact_with_pulse(reader, sink, &NoPulse)
 }
 
-/// Rewrite every committed generation using the current archive container format.
+/// Rewrite every committed `IMIJSET\x03` generation using the current index
+/// page and footer encodings.
 ///
-/// Accepts v2 archive containers supported by [`Reader`].
-/// Rebuilds index pages and footers while retaining keys, summaries, metadata,
+/// Rebuilds index pages and footers while retaining keys, tombstones, summaries,
+/// metadata, unsigned commit metadata (dropping stale detached signatures),
 /// append generations and each generation's digest algorithm. All blobs,
 /// including superseded entries, are copied and their original digests checked.
 /// Preserving digest identities keeps embedded sequence-index bindings valid.
 ///
-/// This is a **container-only** upgrade: contained IMI files, nested archives,
+/// To migrate retired `IMIJSET\x02` archives to `IMIJSET\x03`, use
+/// [`rewrite_v2_to_v3`] (or `imij-set upgrade-v2`).
+///
+/// This is a **container-only** rewrite: contained IMI files, nested archives,
 /// sequence-index blobs and other opaque data retain their exact bytes and format
 /// versions. It neither decodes pixels nor changes hash algorithms. Use
 /// [`compact`] separately when removing superseded keys is intended.

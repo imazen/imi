@@ -367,7 +367,7 @@ pub fn imij_set::Snapshot::generation(&self) -> u64
 pub fn imij_set::Snapshot::has_commit_metadata(&self) -> bool
 pub fn imij_set::Snapshot::prev_footer_digest(&self) -> core::option::Option<&imij_set::ArchiveDigest>
 pub fn imij_set::Snapshot::previous_end(&self) -> core::option::Option<u64>
-pub fn imij_set::Snapshot::root_digest(&self) -> core::option::Option<&imij_set::ArchiveDigest>
+pub fn imij_set::Snapshot::root_digest(&self) -> &imij_set::ArchiveDigest
 pub fn imij_set::Snapshot::segment_entries(&self) -> u64
 #[non_exhaustive] pub struct imij_set::Summary
 pub imij_set::Summary::channels: u8
@@ -420,5 +420,7 @@ pub fn imij_set::compact_with_pulse<S: imij::planes::io::ReadAt, W: core::io::wr
 pub fn imij_set::compact_with_stop<S: imij::planes::io::ReadAt, W: core::io::write::Write>(&mut imij_set::Reader<S>, W, &dyn enough::Stop) -> imij_set::SetResult<(W, imij_set::Snapshot)>
 pub fn imij_set::morton_decode_2d(u64) -> (u32, u32)
 pub fn imij_set::morton_encode_2d(u32, u32) -> u64
+pub fn imij_set::rewrite_v2_to_v3<S: imij::planes::io::ReadAt, W: core::io::write::Write>(S, W) -> imij_set::SetResult<(W, imij_set::Snapshot)>
+pub fn imij_set::rewrite_v2_to_v3_with_stop<S: imij::planes::io::ReadAt, W: core::io::write::Write>(S, W, core::option::Option<alloc::rcs::arc::Arc<dyn imij::hash::HashProvider>>, &dyn enough::Stop) -> imij_set::SetResult<(W, imij_set::Snapshot)>
 pub fn imij_set::upgrade_container<S: imij::planes::io::ReadAt, W: core::io::write::Write>(&mut imij_set::Reader<S>, W) -> imij_set::SetResult<(W, imij_set::Snapshot)>
 pub type imij_set::SetResult<T> = core::result::Result<T, whereat::at::At<imij_set::SetError>>

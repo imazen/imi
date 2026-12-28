@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
-use imij_set::{EntryMetadata, HashAlgorithm, IndexPlacement, Reader, Summary, Writer};
+use imij_set::{
+    EntryMetadata, FileSource, HashAlgorithm, IndexPlacement, Reader, Summary, Writer,
+    rewrite_v2_to_v3,
+};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -132,13 +135,14 @@ impl Drop for StagedCreate {
 }
 
 const HELP: &str = "\
-Inspect, verify, and package IMIJ-set archives.
+Inspect, verify, and package IMIJ-set v3 archives.
 
 Usage:
   imij-set list ARCHIVE
   imij-set verify ARCHIVE
   imij-set pack [--hash ALGORITHM] [--pack-index | --no-pack-index]
                 [--interleaved] [--] NEW_ARCHIVE INPUT...
+  imij-set upgrade-v2 [--] INPUT_V2 OUTPUT_V3
 
 list writes a TSV inventory of the latest entries and their complete digests.
 verify checks the archive index and every latest entry's encoded bytes.
@@ -147,6 +151,9 @@ pack keeps input bytes unchanged, uses basenames as entry names, stages through
 a 4 MiB buffered .part file with sync_data + close-before-rename, and refuses to
 overwrite an existing archive. Default: xxh3-128, AtCommit + packed index.
 --interleaved emits index pages between blobs (lower writer RAM).
+upgrade-v2 rewrites a retired IMIJSET\\x02 archive into a hash-chained
+IMIJSET\\x03 archive, verifying every page and blob digest while staging
+atomically without overwriting OUTPUT_V3.
 
 Algorithms: xxh3-128 (default), blake3-256 (built-in);
             sha256, sha384, sha512 (recognized on inspection; require a HashProvider)
@@ -171,6 +178,10 @@ enum Command {
         placement: IndexPlacement,
         output: PathBuf,
         inputs: Vec<PathBuf>,
+    },
+    UpgradeV2 {
+        input: PathBuf,
+        output: PathBuf,
     },
 }
 
@@ -241,6 +252,19 @@ impl Command {
                     output: output.into(),
                     inputs: inputs.iter().map(PathBuf::from).collect(),
                 })
+            }
+            (Some("upgrade-v2"), rest) => {
+                let rest = match rest.split_first() {
+                    Some((flag, tail)) if flag == "--" => tail,
+                    _ => rest,
+                };
+                match rest {
+                    [input, output] => Ok(Self::UpgradeV2 {
+                        input: input.into(),
+                        output: output.into(),
+                    }),
+                    _ => Err("upgrade-v2 requires INPUT_V2 and OUTPUT_V3 paths".into()),
+                }
             }
             _ => Err(format!("unknown command {:?}", command)),
         }
@@ -322,6 +346,24 @@ fn pack(
     Ok(())
 }
 
+fn upgrade_v2(input: &Path, output: &Path, out: &mut impl Write) -> io::Result<()> {
+    let source = FileSource::open(input)
+        .map_err(|error| path_error("open", input, imij_set::SetError::into_io(error)))?;
+    let staged = StagedCreate::open(output).map_err(|error| path_error("create", output, error))?;
+    let (staged, snap) = rewrite_v2_to_v3(source, staged)
+        .map_err(|error| path_error("upgrade-v2", input, imij_set::SetError::into_io(error)))?;
+    staged
+        .publish()
+        .map_err(|error| path_error("publish", output, error))?;
+    writeln!(
+        out,
+        "Upgraded v2 archive to v3 ({} generation(s), {} bytes).",
+        snap.generation(),
+        snap.end()
+    )?;
+    Ok(())
+}
+
 fn inspect(path: &Path, verify: bool, out: &mut impl Write) -> io::Result<()> {
     let mut reader = Reader::open_file(path)
         .map_err(|error| path_error("read", path, imij_set::SetError::into_io(error)))?;
@@ -390,6 +432,7 @@ fn main() -> ExitCode {
             output,
             inputs,
         } => pack(algorithm, pack_index, placement, &output, inputs),
+        Command::UpgradeV2 { input, output } => upgrade_v2(&input, &output, &mut out),
     };
     match result.and_then(|()| out.flush()) {
         Ok(()) => ExitCode::SUCCESS,

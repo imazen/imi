@@ -538,8 +538,7 @@ impl<W: Write> Writer<W> {
             len: bytes.len() as u64,
             hash: self
                 .algo
-                .try_digest_io(&bytes, self.hash_provider.as_deref())?
-                .into(),
+                .try_digest_io(&bytes, self.hash_provider.as_deref())?,
             bounds,
             cicp_bounds,
             filename_bounds,
@@ -632,15 +631,11 @@ impl<W: Write> Writer<W> {
             let mut meta = self.commit_meta.take().unwrap_or_default();
             if !self.commit_signers.is_empty() {
                 let unsigned_cbor = encode_commit_cbor(&meta, false)?;
-                let root_digest = root
-                    .hash
-                    .full_digest()
-                    .ok_or_else(|| bad("missing full root digest"))?;
                 let payload = build_signing_payload(
                     self.generation,
                     self.count,
                     &self.algo,
-                    root_digest,
+                    &root.hash,
                     prev_footer_digest.as_ref(),
                     &unsigned_cbor,
                 )?;

@@ -99,3 +99,112 @@ fn pack_list_and_verify_wide_digests() {
         );
     }
 }
+
+#[test]
+fn upgrade_v2_cli_rewrites_retired_v2_archive_and_refuses_overwrite() {
+    let scratch = Scratch::new();
+
+    // Synthesize a minimal valid IMIJSET\x02 file on disk.
+    let mut w = imij_set::Writer::new(Vec::new())
+        .with_hash_algorithm(HashAlgorithm::Blake3_256)
+        .unwrap();
+    let mut meta = imij_set::EntryMetadata::default();
+    meta.set_filename(Some("sample.imi".into()));
+    w.insert_with_metadata(
+        1,
+        5,
+        0,
+        imij_set::Summary::default(),
+        &meta,
+        &mut b"hello".as_slice(),
+    )
+    .unwrap();
+    let (mut bytes, snap) = w.finish().unwrap();
+    let at = bytes.len() - snap.footer_len() as usize;
+    let v3_footer = bytes.split_off(at);
+    let root_off = u64::from_le_bytes(v3_footer[16..24].try_into().unwrap());
+    let root_len = u64::from_le_bytes(v3_footer[24..32].try_into().unwrap());
+    let root_digest = HashAlgorithm::Blake3_256
+        .try_digest(
+            &bytes[root_off as usize..(root_off + root_len) as usize],
+            None,
+        )
+        .unwrap();
+    let mut v2_footer = b"IMIJSET\x02".to_vec();
+    let end = (at + 136) as u64;
+    for n in [end, u64::MAX, root_off, root_len] {
+        v2_footer.extend_from_slice(&n.to_le_bytes());
+    }
+    v2_footer.extend_from_slice(root_digest.as_bytes());
+    for n in [1u64, 0u64, 1u64] {
+        v2_footer.extend_from_slice(&n.to_le_bytes());
+    }
+    v2_footer.push(HashAlgorithm::Blake3_256.wire());
+    v2_footer.extend_from_slice(&[0u8; 7]);
+    let fdigest = HashAlgorithm::Blake3_256
+        .try_digest(&v2_footer, None)
+        .unwrap();
+    v2_footer.extend_from_slice(fdigest.as_bytes());
+    assert_eq!(v2_footer.len(), 136);
+    bytes.extend_from_slice(&v2_footer);
+    fs::write(scratch.0.join("old.imijset"), &bytes).unwrap();
+
+    // Direct list/verify on v2 MUST fail closed with upgrade-v2 guidance.
+    let list_v2 = scratch
+        .command()
+        .args(["list", "old.imijset"])
+        .output()
+        .unwrap();
+    assert!(!list_v2.status.success());
+    assert!(
+        String::from_utf8_lossy(&list_v2.stderr).contains("upgrade-v2"),
+        "stderr: {}",
+        String::from_utf8_lossy(&list_v2.stderr)
+    );
+
+    // upgrade-v2 rewrites to v3.
+    let upgraded = scratch
+        .command()
+        .args(["upgrade-v2", "old.imijset", "new.imijset"])
+        .output()
+        .unwrap();
+    assert!(
+        upgraded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&upgraded.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&upgraded.stdout).contains("Upgraded v2 archive to v3"),
+        "stdout: {}",
+        String::from_utf8_lossy(&upgraded.stdout)
+    );
+
+    // Refuses to overwrite existing output.
+    let second = scratch
+        .command()
+        .args(["upgrade-v2", "old.imijset", "new.imijset"])
+        .output()
+        .unwrap();
+    assert!(!second.status.success());
+
+    // Rewritten v3 passes both verify and list!
+    let verify = scratch
+        .command()
+        .args(["verify", "new.imijset"])
+        .output()
+        .unwrap();
+    assert!(verify.status.success());
+    assert_eq!(verify.stdout, b"Verified 1 entries (5 payload bytes).\n");
+
+    let list = scratch
+        .command()
+        .args(["list", "new.imijset"])
+        .output()
+        .unwrap();
+    assert!(list.status.success());
+    assert!(
+        String::from_utf8(list.stdout)
+            .unwrap()
+            .contains("\"sample.imi\"")
+    );
+}

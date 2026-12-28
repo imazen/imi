@@ -1,6 +1,6 @@
 //! IMI Tabular Profile v1 (`imi.tabular.v1` / `.imitab`):
 //! flat typed columnar tables stored directly as standalone V4 `.imi` column
-//! chunks inside `imij-set` v2 archives.
+//! chunks inside `imij-set` v3 archives.
 //!
 //! Zero Arrow/Parquet dependencies.
 #![forbid(unsafe_code)]

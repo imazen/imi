@@ -1,7 +1,7 @@
 use crate::EntryMetadata;
 use crate::algo::{ArchiveAlgorithm, ArchiveDigest};
 use crate::commit::MAX_COMMIT_META_BYTES;
-use imij::{Digest, HashAlgorithm, HashProvider};
+use imij::{Digest, HashProvider};
 use std::io::{self, ErrorKind};
 use std::sync::Arc;
 
@@ -10,10 +10,6 @@ pub(crate) const LEAF: usize = 256;
 pub(crate) const MAX_PAGE: usize = 64 * 1024;
 pub(crate) const PACKED_PAGE: u8 = 8;
 pub(crate) const TOMBSTONE_LEAF_KIND: u8 = 9;
-
-/// Version 2 footer: fixed 136 bytes with 32-byte digest slots (read-supported for compatibility).
-pub(crate) const FOOTER_V2: usize = 136;
-pub(crate) const MAGIC_V2: &[u8; 8] = b"IMIJSET\x02";
 
 /// Version 3 footer: variable-length full-width body + full-width footer digest + 16-byte EOF trailer.
 pub(crate) const MAGIC_V3: &[u8; 8] = b"IMIJSET\x03";
@@ -68,74 +64,6 @@ pub(crate) fn sort_slice_by<T>(s: &mut [T], less: fn(&T, &T) -> bool) {
 }
 
 pub(crate) const SLOT: usize = Digest::MAX_WIDTH;
-
-pub(crate) fn digest_slot(digest: Digest) -> [u8; SLOT] {
-    let width = digest.algorithm().width().min(SLOT);
-    let mut slot = [0; SLOT];
-    slot[..width].copy_from_slice(&digest.as_bytes()[..width]);
-    slot
-}
-
-/// Check a legacy v2 / sequence-index 32-byte fixed slot against a complete
-/// digest. Short digests require canonical zero padding; wide digests store a
-/// 32-byte prefix.
-pub(crate) fn slot_matches_v2(slot: &[u8], digest: Digest) -> bool {
-    let width = digest.algorithm().width().min(SLOT);
-    slot.len() == SLOT
-        && slot[width..].iter().all(|&byte| byte == 0)
-        && digest.matches_prefix(&slot[..width])
-}
-
-/// Full-width page digest (all v3 pages and all child nodes), plus prefix
-/// compatibility solely for reading legacy v2 footers with wide algorithms.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum PageHash {
-    Full(ArchiveDigest),
-    V2Prefix {
-        algorithm: HashAlgorithm,
-        bytes: [u8; SLOT],
-    },
-}
-
-impl From<ArchiveDigest> for PageHash {
-    fn from(digest: ArchiveDigest) -> Self {
-        Self::Full(digest)
-    }
-}
-
-impl From<Digest> for PageHash {
-    fn from(digest: Digest) -> Self {
-        Self::Full(ArchiveDigest::from(digest))
-    }
-}
-
-impl PageHash {
-    fn from_v2_slot(algorithm: HashAlgorithm, bytes: [u8; SLOT]) -> io::Result<Self> {
-        if algorithm.width() > SLOT {
-            Ok(Self::V2Prefix { algorithm, bytes })
-        } else {
-            Digest::from_slot(algorithm, &bytes)
-                .map(|d| Self::Full(ArchiveDigest::from(d)))
-                .ok_or_else(|| bad("archive footer root digest padding"))
-        }
-    }
-
-    pub(crate) fn full_digest(&self) -> Option<&ArchiveDigest> {
-        match self {
-            Self::Full(digest) => Some(digest),
-            Self::V2Prefix { .. } => None,
-        }
-    }
-
-    pub(crate) fn matches(&self, digest: &ArchiveDigest) -> bool {
-        match self {
-            Self::Full(expected) => expected == digest,
-            Self::V2Prefix { algorithm, bytes } => {
-                *digest.algorithm() == *algorithm && digest.matches_prefix(bytes)
-            }
-        }
-    }
-}
 
 pub(crate) fn add(a: u64, b: u64) -> io::Result<u64> {
     a.checked_add(b)
@@ -283,7 +211,7 @@ pub(crate) struct Node {
     pub max: Option<u64>,
     pub offset: u64,
     pub len: u64,
-    pub hash: PageHash,
+    pub hash: ArchiveDigest,
     pub bounds: Option<Bounds>,
     pub cicp_bounds: Option<CicpBounds>,
     pub filename_bounds: Option<FilenameBounds>,
@@ -476,17 +404,14 @@ impl Node {
         for n in [self.max.expect("child maximum"), self.offset, self.len] {
             out.extend_from_slice(&n.to_le_bytes());
         }
-        let PageHash::Full(hash) = &self.hash else {
-            unreachable!("writer child nodes carry full digests");
-        };
-        out.extend_from_slice(hash.as_bytes());
+        out.extend_from_slice(self.hash.as_bytes());
     }
     pub fn read(c: &mut Cursor<'_>, algo: &ArchiveAlgorithm) -> io::Result<Self> {
         Ok(Self {
             max: Some(c.fixed()?),
             offset: c.fixed()?,
             len: c.fixed()?,
-            hash: c.digest(algo)?.into(),
+            hash: c.digest(algo)?,
             bounds: None,
             cicp_bounds: None,
             filename_bounds: None,
@@ -502,10 +427,9 @@ pub(crate) struct CommitMetaRef {
     pub digest: ArchiveDigest,
 }
 
-/// A committed archive generation. Obtained by reading or finishing a writer.
+/// A committed `IMIJSET\x03` archive generation. Obtained by reading or finishing a writer.
 #[derive(Clone, Debug)]
 pub struct Snapshot {
-    pub(crate) version: u8,
     pub(crate) end: u64,
     pub(crate) previous: u64,
     pub(crate) root: Node,
@@ -517,18 +441,18 @@ pub struct Snapshot {
     pub(crate) footer_len: u64,
     /// Full-width digest of this generation's footer.
     pub(crate) footer_digest: ArchiveDigest,
-    /// Hash-chain link to the preceding footer's raw bytes (present on v3 generations > 1).
+    /// Hash-chain link to the preceding footer's raw bytes (present on generations > 1).
     pub(crate) prev_footer_digest: Option<ArchiveDigest>,
-    /// Optional authenticated `commit_meta` blob location (v3).
+    /// Optional authenticated `commit_meta` blob location.
     pub(crate) commit_meta: Option<CommitMetaRef>,
     /// Exact raw bytes of this footer so subsequent appends can hash-chain onto it under any algorithm.
     pub(crate) raw_footer: Arc<[u8]>,
 }
 
 impl Snapshot {
-    /// Archive container format version (`3` for `IMIJSET\x03`, `2` for legacy `IMIJSET\x02`).
+    /// Archive container format version (`3` for `IMIJSET\x03`).
     pub fn format_version(&self) -> u8 {
-        self.version
+        3
     }
     pub fn end(&self) -> u64 {
         self.end
@@ -541,7 +465,7 @@ impl Snapshot {
     pub fn algorithm(&self) -> &ArchiveAlgorithm {
         &self.algo
     }
-    /// This footer's length in bytes (136 for v2; variable self-describing length for v3).
+    /// This footer's self-describing length in bytes (`68..=1024`).
     pub fn footer_len(&self) -> u64 {
         self.footer_len
     }
@@ -550,7 +474,7 @@ impl Snapshot {
         &self.footer_digest
     }
     /// Full-width hash-chain digest of the preceding generation's raw footer bytes
-    /// (always `Some` on `IMIJSET\x03` generations `> 1`, `None` on generation 1 or legacy v2).
+    /// (always `Some` on generations `> 1`, `None` on generation 1).
     pub fn prev_footer_digest(&self) -> Option<&ArchiveDigest> {
         self.prev_footer_digest.as_ref()
     }
@@ -566,10 +490,9 @@ impl Snapshot {
     pub fn commit_metadata_digest(&self) -> Option<&ArchiveDigest> {
         self.commit_meta.as_ref().map(|m| &m.digest)
     }
-    /// Full-width digest of this generation's root index page, when available
-    /// (always `Some` on `IMIJSET\x03` and on `IMIJSET\x02` with narrow `<= 32` B digests).
-    pub fn root_digest(&self) -> Option<&ArchiveDigest> {
-        self.root.hash.full_digest()
+    /// Full-width digest of this generation's root index page.
+    pub fn root_digest(&self) -> &ArchiveDigest {
+        &self.root.hash
     }
     /// The committed bytes before this footer.
     pub(crate) fn before(&self) -> u64 {
@@ -598,9 +521,6 @@ impl Snapshot {
         commit_meta: Option<CommitMetaRef>,
         provider: Option<&dyn HashProvider>,
     ) -> io::Result<(Self, Vec<u8>)> {
-        let PageHash::Full(root_digest) = &root.hash else {
-            return Err(bad("v3 writer requires full-width root digest"));
-        };
         if (generation == 1) != (previous == NONE)
             || (previous == NONE) != prev_footer_digest.is_none()
         {
@@ -633,7 +553,7 @@ impl Snapshot {
         }
         body.push(level);
         algo.encode_spec(&mut body);
-        body.extend_from_slice(root_digest.as_bytes());
+        body.extend_from_slice(root.hash.as_bytes());
         if let Some(prev_digest) = &prev_footer_digest {
             if prev_digest.algorithm() != &algo {
                 return Err(bad("v3 prev_footer_digest algorithm mismatch"));
@@ -664,7 +584,6 @@ impl Snapshot {
 
         let raw_footer: Arc<[u8]> = Arc::from(out.as_slice());
         let snapshot = Self {
-            version: 3,
             end,
             previous,
             root,
@@ -681,8 +600,8 @@ impl Snapshot {
         Ok((snapshot, out))
     }
 
-    /// Inspect the trailing bytes of a committed archive or generation ending at `end`
-    /// and return the exact raw footer slice (`IMIJSET\x03` or legacy `IMIJSET\x02`).
+    /// Inspect the trailing bytes of a committed `IMIJSET\x03` archive or generation
+    /// and return the exact raw footer slice. Fails closed on retired v1 and v2 footers.
     pub(crate) fn locate_tail_footer(tail: &[u8]) -> io::Result<&[u8]> {
         if tail.len() >= TRAILER_V3 {
             let trailer = &tail[tail.len() - TRAILER_V3..];
@@ -694,16 +613,16 @@ impl Snapshot {
                 return Ok(&tail[tail.len() - len..]);
             }
         }
-        if tail.len() >= FOOTER_V2 {
-            let v2 = &tail[tail.len() - FOOTER_V2..];
-            if v2.starts_with(MAGIC_V2) {
-                return Ok(v2);
-            }
+        if tail.len() >= 136 && tail[tail.len() - 136..].starts_with(b"IMIJSET\x02") {
+            return Err(io::Error::new(
+                ErrorKind::Unsupported,
+                "archive v2 (IMIJSET\\x02) is retired; rewrite to v3 with imij_set::rewrite_v2_to_v3 or `imij-set upgrade-v2`",
+            ));
         }
         Err(bad("archive footer magic/version"))
     }
 
-    /// Parse a trailing buffer ending at byte offset `end` (supports v3 and legacy v2).
+    /// Parse a trailing buffer ending at byte offset `end` (`IMIJSET\x03` only).
     pub(crate) fn parse_tail_with_provider(
         tail: &[u8],
         end: u64,
@@ -713,24 +632,7 @@ impl Snapshot {
         let at = end
             .checked_sub(raw.len() as u64)
             .ok_or_else(|| bad("archive footer offset underflow"))?;
-        Self::parse_exact_with_provider(raw, at, provider)
-    }
-
-    /// Parse an exact raw footer slice (`IMIJSET\x03` or `IMIJSET\x02`) starting at `at`.
-    pub(crate) fn parse_exact_with_provider(
-        bytes: &[u8],
-        at: u64,
-        provider: Option<&dyn HashProvider>,
-    ) -> io::Result<Self> {
-        if bytes.len() >= TRAILER_V3
-            && &bytes[bytes.len() - TRAILER_V3..bytes.len() - 8] == MAGIC_V3
-        {
-            Self::parse_v3_with_provider(bytes, at, provider)
-        } else if bytes.len() == FOOTER_V2 && bytes.starts_with(MAGIC_V2) {
-            Self::parse_v2_with_provider(bytes, at, provider)
-        } else {
-            Err(bad("archive footer magic/version"))
-        }
+        Self::parse_v3_with_provider(raw, at, provider)
     }
 
     pub(crate) fn parse_v3_with_provider(
@@ -822,13 +724,12 @@ impl Snapshot {
             max: None,
             offset: root_offset,
             len: root_len,
-            hash: PageHash::Full(root_digest),
+            hash: root_digest,
             bounds: None,
             cicp_bounds: None,
             filename_bounds: None,
         };
         Ok(Self {
-            version: 3,
             end,
             previous,
             root,
@@ -840,79 +741,6 @@ impl Snapshot {
             footer_digest: stored_footer_digest,
             prev_footer_digest,
             commit_meta,
-            raw_footer: Arc::from(bytes),
-        })
-    }
-
-    pub(crate) fn parse_v2_with_provider(
-        bytes: &[u8],
-        at: u64,
-        provider: Option<&dyn HashProvider>,
-    ) -> io::Result<Self> {
-        if bytes.len() != FOOTER_V2 || !bytes.starts_with(MAGIC_V2) {
-            return Err(bad("archive footer magic/version"));
-        }
-        let mut c = Cursor(&bytes[8..]);
-        let end = c.fixed()?;
-        let previous = c.fixed()?;
-        let (root_offset, root_len) = (c.fixed()?, c.fixed()?);
-        let slot: [u8; Digest::MAX_WIDTH] = c.take(Digest::MAX_WIDTH)?.try_into().unwrap();
-        let entries = c.fixed()?;
-        let level = c.fixed()?;
-        let generation = c.fixed()?;
-        let id = c.take(8)?;
-        let Some(algo) = HashAlgorithm::from_wire(id[0]) else {
-            return Err(io::Error::new(
-                ErrorKind::Unsupported,
-                format!(
-                    "archive digest algorithm ID {} is not supported by this build",
-                    id[0]
-                ),
-            ));
-        };
-        if id[1..] != [0; 7] {
-            return Err(bad("archive footer reserved bytes"));
-        }
-        let root_hash = PageHash::from_v2_slot(algo, slot)?;
-        let hash = c.take(SLOT)?;
-        let computed = algo
-            .try_digest(&bytes[..FOOTER_V2 - SLOT], provider)
-            .map_err(hash_err)?;
-        let checked = slot_matches_v2(hash, computed);
-        c.end()?;
-        let root = Node {
-            max: None,
-            offset: root_offset,
-            len: root_len,
-            hash: root_hash,
-            bounds: None,
-            cicp_bounds: None,
-            filename_bounds: None,
-        };
-        if end != add(at, FOOTER_V2 as u64)?
-            || level > 15
-            || generation == 0
-            || (previous != NONE && (previous >= at || previous < FOOTER_V2 as u64))
-            || root.len < 4
-            || root.len > MAX_PAGE as u64
-            || add(root.offset, root.len)? > at
-            || !checked
-        {
-            return Err(bad("archive footer bounds/checksum"));
-        }
-        Ok(Self {
-            version: 2,
-            end,
-            previous,
-            root,
-            entries,
-            level: level as u8,
-            generation,
-            algo: ArchiveAlgorithm::from_standard(algo),
-            footer_len: FOOTER_V2 as u64,
-            footer_digest: ArchiveDigest::from(computed),
-            prev_footer_digest: None,
-            commit_meta: None,
             raw_footer: Arc::from(bytes),
         })
     }
@@ -1203,6 +1031,7 @@ pub(crate) fn children(
 mod leaf_tests {
     use super::*;
     use crate::Value;
+    use imij::HashAlgorithm;
 
     fn entry(key: u64, metadata: EntryMetadata) -> Entry {
         Entry {

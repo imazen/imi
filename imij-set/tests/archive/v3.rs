@@ -1,7 +1,8 @@
-//! Comprehensive tests for `IMIJSET\x03`: hash-chained generations, legacy v2
-//! interoperability, explicit tombstones, time-travel open, optional
-//! `commit_meta` + detached DI signatures (including 50 KiB PQ envelopes),
-//! custom named algorithms (`algo_id = 255`), and zero-decode 4-facet diffing.
+//! Comprehensive tests for `IMIJSET\x03`: hash-chained generations, retired v2
+//! fail-closed rejection and isolated `rewrite_v2_to_v3`, explicit tombstones,
+//! time-travel open, optional `commit_meta` + detached DI signatures (including
+//! 50 KiB PQ envelopes), custom named algorithms (`algo_id = 255`), and
+//! zero-decode 4-facet diffing.
 
 use imij::planes::{ReadAt, SliceReader};
 use imij::v4::CheckDescriptor;
@@ -11,8 +12,8 @@ use imij::{
 };
 use imij_set::{
     ArchiveAlgorithm, BlobMetadata, BlobRef, CommitMetadata, CommitSignature, CommitSigner,
-    CommitVerifier, EntryMetadata, IndexPlacement, KeyChange, Reader, Summary, Value, Writer,
-    compact, upgrade_container,
+    CommitVerifier, EntryMetadata, IndexPlacement, KeyChange, Reader, SetError, Summary, Value,
+    Writer, compact, rewrite_v2_to_v3, rewrite_v2_to_v3_with_stop, upgrade_container,
 };
 use std::io;
 use std::ops::Range;
@@ -206,45 +207,39 @@ fn hash_chain_verifies_mixed_algorithms_and_rejects_history_rewrite() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. Legacy IMIJSET\x02 read compatibility, recovery, append chaining, upgrade
+// 2. Retired IMIJSET\x02 fails closed on Reader and rewrites cleanly to v3
 // ---------------------------------------------------------------------------
 
-fn build_legacy_v2_archive(
+fn replace_v3_footer_with_v2(
+    bytes: &mut Vec<u8>,
+    snap: &imij_set::Snapshot,
+    previous_v2: u64,
     algorithm: HashAlgorithm,
     provider: Option<&dyn HashProvider>,
-) -> Vec<u8> {
-    // Emit a v3 archive first so we reuse its identical leaf page bytes, then replace its
-    // v3 footer with an exact 136-byte IMIJSET\x02 footer.
-    let mut w = Writer::new(Vec::new())
-        .with_hash_algorithm(algorithm)
-        .unwrap();
-    if provider.is_some() {
-        w = w.with_hash_provider(Arc::new(TestProvider)).unwrap();
-    }
-    w.insert(10, 5, 0, Summary::default(), &mut b"hello".as_slice())
-        .unwrap();
-    let (mut bytes, snap) = w.finish().unwrap();
+) -> u64 {
     let at = bytes.len() - snap.footer_len() as usize;
     let v3_footer = bytes.split_off(at);
     let root_off = u64::from_le_bytes(v3_footer[16..24].try_into().unwrap());
     let root_len = u64::from_le_bytes(v3_footer[24..32].try_into().unwrap());
+    let entries = u64::from_le_bytes(v3_footer[32..40].try_into().unwrap());
+    let generation = u64::from_le_bytes(v3_footer[40..48].try_into().unwrap());
+    let level = v3_footer[48];
     let root_digest = algorithm
         .try_digest(
             &bytes[root_off as usize..(root_off + root_len) as usize],
             provider,
         )
         .unwrap();
-
     let mut v2 = b"IMIJSET\x02".to_vec();
     let end = (at + 136) as u64;
-    for n in [end, u64::MAX, root_off, root_len] {
+    for n in [end, previous_v2, root_off, root_len] {
         v2.extend_from_slice(&n.to_le_bytes());
     }
     let mut root_slot = [0u8; 32];
     let rw = algorithm.width().min(32);
     root_slot[..rw].copy_from_slice(&root_digest.as_bytes()[..rw]);
     v2.extend_from_slice(&root_slot);
-    for n in [1u64, 0u64, 1u64] {
+    for n in [entries, u64::from(level), generation] {
         v2.extend_from_slice(&n.to_le_bytes());
     }
     v2.push(algorithm.wire());
@@ -255,77 +250,228 @@ fn build_legacy_v2_archive(
     v2.extend_from_slice(&fslot);
     assert_eq!(v2.len(), 136);
     bytes.extend_from_slice(&v2);
-    bytes
+    end
 }
 
 #[test]
-fn legacy_v2_archives_open_recover_append_to_v3_and_upgrade_cleanly() {
+fn retired_v2_archives_fail_closed_on_reader_and_rewrite_cleanly_to_v3() {
     let provider: Arc<dyn HashProvider> = Arc::new(TestProvider);
-    for (algo, needs_provider) in [
-        (HashAlgorithm::Xxh3_128, false),
-        (HashAlgorithm::Sha512, true),
-    ] {
-        let p_ref = needs_provider.then_some(&*provider);
-        let mut v2 = build_legacy_v2_archive(algo, p_ref);
 
-        let mut reader = if needs_provider {
-            Reader::open_with_provider(SliceReader::new(&v2), 64 * 1024, Arc::clone(&provider))
-                .unwrap()
-        } else {
-            Reader::open(SliceReader::new(&v2)).unwrap()
-        };
-        assert_eq!(reader.snapshot().format_version(), 2);
-        assert_eq!(reader.snapshot().footer_len(), 136);
-        assert!(reader.snapshot().prev_footer_digest().is_none());
-        let e = reader.get(10).unwrap().unwrap();
-        assert_eq!(reader.read_entry_bounded(&e, 16).unwrap(), b"hello");
-
-        // Recovery works on torn v2 archive too.
-        let mut torn = v2.clone();
-        torn.extend_from_slice(b"trailing garbage after torn append");
-        let rec = if needs_provider {
-            Reader::recover_with_provider(SliceReader::new(&torn), 4096, Arc::clone(&provider))
-                .unwrap()
-        } else {
-            Reader::recover(SliceReader::new(&torn), 4096).unwrap()
-        };
-        assert_eq!(rec.snapshot().format_version(), 2);
-        assert_eq!(rec.snapshot().end(), v2.len() as u64);
-
-        // Appending onto a v2 snapshot produces a v3 generation hash-chained to the v2 footer!
-        let v2_snap = reader.snapshot().clone();
-        let start = v2.len() as u64;
-        let mut app = Writer::append(&mut v2, &v2_snap, start).unwrap();
-        app.insert(20, 5, 0, Summary::default(), &mut b"world".as_slice())
-            .unwrap();
-        let (_, v3_snap) = app.finish().unwrap();
-        assert_eq!(v3_snap.format_version(), 3);
-        assert_eq!(v3_snap.generation(), 2);
-        assert!(v3_snap.prev_footer_digest().is_some());
-
-        let mut mixed =
-            Reader::open_with_provider(SliceReader::new(&v2), 64 * 1024, Arc::clone(&provider))
-                .unwrap();
-        let chain = mixed.verify_generation_chain().unwrap();
-        assert_eq!(chain[0].format_version(), 2);
-        assert_eq!(chain[1].format_version(), 3);
-        assert_eq!(mixed.get(10).unwrap().unwrap().len(), 5);
-        assert_eq!(mixed.get(20).unwrap().unwrap().len(), 5);
-
-        // upgrade_container upgrades BOTH generations to pure v3!
-        let (upgraded, up_snap) = upgrade_container(&mut mixed, Vec::new()).unwrap();
-        assert_eq!(up_snap.format_version(), 3);
-        let mut up_reader = Reader::open_with_provider(
-            SliceReader::new(&upgraded),
-            64 * 1024,
-            Arc::clone(&provider),
+    // Build a 3-generation v2 archive:
+    // - Gen 1: XXH3-128, >256 entries (forces kind-6 branch + kind-8 packed pages + metadata/CICP/filename)
+    // - Gen 2: BLAKE3-256, updates key 10 + adds attachment binding
+    // - Gen 3: SHA-512 (wide 64 B digest truncated to 32 B in v2 footer slots!), updates key 11
+    let mut w1 = Writer::new(Vec::new())
+        .with_hash_algorithm(HashAlgorithm::Xxh3_128)
+        .unwrap()
+        .with_index_placement(IndexPlacement::AtCommit)
+        .unwrap()
+        .with_packed_index(true)
+        .unwrap();
+    for key in 0..300u64 {
+        let mut summary = Summary::default();
+        summary.width = 16 + (key as u32 % 4);
+        summary.height = 32;
+        summary.cicp = (key % 2 == 0).then_some(Cicp::SRGB);
+        let mut meta = EntryMetadata::default();
+        meta.set_filename(Some(format!("frame_{key:04}.imi")));
+        let payload = format!("v2-gen1-payload-{key}");
+        w1.insert_with_metadata(
+            key,
+            payload.len() as u64,
+            0,
+            summary,
+            &meta,
+            &mut payload.as_bytes(),
         )
         .unwrap();
-        let up_chain = up_reader.verify_generation_chain().unwrap();
-        assert!(up_chain.iter().all(|s| s.format_version() == 3));
-        let e10 = up_reader.get(10).unwrap().unwrap();
-        assert_eq!(up_reader.read_entry_bounded(&e10, 16).unwrap(), b"hello");
     }
+    let (mut v2_bytes, s1) = w1.finish().unwrap();
+    let v2_end1 =
+        replace_v3_footer_with_v2(&mut v2_bytes, &s1, u64::MAX, HashAlgorithm::Xxh3_128, None);
+
+    // Single-gen v2 MUST fail closed on Reader::open (Unsupported) and Reader::recover!
+    let err = Reader::open(SliceReader::new(&v2_bytes)).err().unwrap();
+    assert_eq!(err.error().kind(), io::ErrorKind::Unsupported);
+    assert!(
+        err.to_string().contains("rewrite_v2_to_v3"),
+        "expected migration guidance, got: {err}"
+    );
+    assert!(Reader::recover(SliceReader::new(&v2_bytes), 4096).is_err());
+
+    // Append gen 2 (BLAKE3-256 with attachment) and convert its footer to v2.
+    let gen2_start = v2_end1.max(s1.end());
+    v2_bytes.resize(gen2_start as usize, 0);
+    let mut w2 = Writer::append(&mut v2_bytes, &s1, gen2_start)
+        .unwrap()
+        .with_hash_algorithm(HashAlgorithm::Blake3_256)
+        .unwrap();
+    let attached = w2
+        .insert_blob(10, &BlobMetadata::default(), b"v2-gen2-k10")
+        .unwrap();
+    let meta_ref = BlobMetadata::default()
+        .with_attachment("target", attached)
+        .unwrap();
+    w2.insert_blob(500, &meta_ref, b"v2-gen2-k500").unwrap();
+    let (_, s2) = w2.finish().unwrap();
+    let v2_end2 =
+        replace_v3_footer_with_v2(&mut v2_bytes, &s2, v2_end1, HashAlgorithm::Blake3_256, None);
+
+    // Append gen 3 (SHA-512 wide digest) and convert its footer to v2.
+    let gen3_start = v2_end2.max(s2.end());
+    v2_bytes.resize(gen3_start as usize, 0);
+    let mut w3 = Writer::append(&mut v2_bytes, &s2, gen3_start)
+        .unwrap()
+        .with_hash_algorithm(HashAlgorithm::Sha512)
+        .unwrap()
+        .with_hash_provider(Arc::clone(&provider))
+        .unwrap();
+    w3.insert(
+        11,
+        11,
+        0,
+        Summary::default(),
+        &mut b"v2-gen3-k11".as_slice(),
+    )
+    .unwrap();
+    let (_, s3) = w3.finish().unwrap();
+    let _v2_end3 = replace_v3_footer_with_v2(
+        &mut v2_bytes,
+        &s3,
+        v2_end2,
+        HashAlgorithm::Sha512,
+        Some(&*provider),
+    );
+
+    // Multi-gen wide-digest v2 MUST fail closed on Reader::open & Reader::recover!
+    let err = Reader::open_with_provider(
+        SliceReader::new(&v2_bytes),
+        64 * 1024,
+        Arc::clone(&provider),
+    )
+    .err()
+    .unwrap();
+    assert_eq!(err.error().kind(), io::ErrorKind::Unsupported);
+    assert!(
+        Reader::recover_with_provider(SliceReader::new(&v2_bytes), 4096, Arc::clone(&provider))
+            .is_err()
+    );
+
+    // Rewrite v2 -> v3 with provider!
+    let (v3_bytes, v3_snap) = rewrite_v2_to_v3_with_stop(
+        SliceReader::new(&v2_bytes),
+        Vec::new(),
+        Some(Arc::clone(&provider)),
+        &how_far::Unstoppable,
+    )
+    .unwrap();
+    assert_eq!(v3_snap.format_version(), 3);
+    assert_eq!(v3_snap.generation(), 3);
+    assert_eq!(*v3_snap.algorithm(), HashAlgorithm::Sha512);
+    // Upgraded SHA-512 footer now carries FULL 64-byte root & prev_footer digests!
+    assert_eq!(v3_snap.root_digest().as_bytes().len(), 64);
+    assert_eq!(v3_snap.prev_footer_digest().unwrap().as_bytes().len(), 64);
+
+    // Rewritten v3 opens, verifies the full hash chain, preserves attachments & time-travel!
+    let mut r3 = Reader::open_with_provider(
+        SliceReader::new(&v3_bytes),
+        64 * 1024,
+        Arc::clone(&provider),
+    )
+    .unwrap();
+    let chain = r3.verify_generation_chain().unwrap();
+    assert_eq!(chain.len(), 3);
+    assert!(chain.iter().all(|s| s.format_version() == 3));
+    assert_eq!(*chain[0].algorithm(), HashAlgorithm::Xxh3_128);
+    assert_eq!(*chain[1].algorithm(), HashAlgorithm::Blake3_256);
+    assert_eq!(*chain[2].algorithm(), HashAlgorithm::Sha512);
+
+    // Latest view checks
+    let e10 = r3.get(10).unwrap().unwrap();
+    assert_eq!(r3.read_entry_bounded(&e10, 64).unwrap(), b"v2-gen2-k10");
+    let e11 = r3.get(11).unwrap().unwrap();
+    assert_eq!(r3.read_entry_bounded(&e11, 64).unwrap(), b"v2-gen3-k11");
+    let e500 = r3.get(500).unwrap().unwrap();
+    let linked = r3.attachment(&e500, "target").unwrap().unwrap();
+    assert_eq!(linked.key(), 10);
+    let e299 = r3.get(299).unwrap().unwrap();
+    assert_eq!(e299.metadata().filename(), Some("frame_0299.imi"));
+    assert_eq!(
+        r3.read_entry_bounded(&e299, 64).unwrap(),
+        b"v2-gen1-payload-299"
+    );
+
+    // Time-travel to gen 1 recovers pre-replacement key 10!
+    let mut r1 = Reader::open_at_generation_with_provider(
+        SliceReader::new(&v3_bytes),
+        1,
+        64 * 1024,
+        Some(Arc::clone(&provider)),
+    )
+    .unwrap();
+    let old10 = r1.get(10).unwrap().unwrap();
+    assert_eq!(
+        r1.read_entry_bounded(&old10, 64).unwrap(),
+        b"v2-gen1-payload-10"
+    );
+
+    // Passing an already-v3 archive to rewrite_v2_to_v3 fails with InvalidInput.
+    let err = rewrite_v2_to_v3(SliceReader::new(&v3_bytes), Vec::new()).unwrap_err();
+    assert_eq!(err.error().kind(), io::ErrorKind::InvalidInput);
+
+    // Tampered v2 blob fails closed during rewrite!
+    let mut bad_blob = v2_bytes.clone();
+    bad_blob[0] ^= 0xFF;
+    assert!(
+        rewrite_v2_to_v3_with_stop(
+            SliceReader::new(&bad_blob),
+            Vec::new(),
+            Some(Arc::clone(&provider)),
+            &how_far::Unstoppable,
+        )
+        .is_err()
+    );
+
+    // Tampered v2 footer fails closed during rewrite!
+    let mut bad_footer = v2_bytes.clone();
+    let last = bad_footer.len() - 1;
+    bad_footer[last] ^= 0x01;
+    assert!(
+        rewrite_v2_to_v3_with_stop(
+            SliceReader::new(&bad_footer),
+            Vec::new(),
+            Some(Arc::clone(&provider)),
+            &how_far::Unstoppable,
+        )
+        .is_err()
+    );
+
+    // Empty v2 archive rewrites cleanly via convenience `rewrite_v2_to_v3`.
+    let (mut empty_v2, empty_s) = Writer::new(Vec::new()).finish().unwrap();
+    replace_v3_footer_with_v2(
+        &mut empty_v2,
+        &empty_s,
+        u64::MAX,
+        HashAlgorithm::Xxh3_128,
+        None,
+    );
+    let (empty_v3, empty_v3_snap) =
+        rewrite_v2_to_v3(SliceReader::new(&empty_v2), Vec::new()).unwrap();
+    assert_eq!(empty_v3_snap.segment_entries(), 0);
+    let mut re = Reader::open(SliceReader::new(&empty_v3)).unwrap();
+    assert!(re.listing().unwrap().next(&mut re).unwrap().is_none());
+
+    // Cooperative cancellation returns SetError::Cancelled.
+    struct AlwaysStop;
+    impl how_far::Stop for AlwaysStop {
+        fn check(&self) -> Result<(), how_far::StopReason> {
+            Err(how_far::StopReason::Cancelled)
+        }
+    }
+    let err =
+        rewrite_v2_to_v3_with_stop(SliceReader::new(&empty_v2), Vec::new(), None, &AlwaysStop)
+            .unwrap_err();
+    assert!(matches!(err.error(), SetError::Cancelled));
 }
 
 // ---------------------------------------------------------------------------

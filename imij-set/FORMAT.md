@@ -9,9 +9,9 @@ hash-chained generations. To find one image, start at the end of the archive.
 ![IMIJ-Set v3 archive layout, B-tree index, and extensions](../docs/diagrams/imijset-layout.svg)
 
 1. Read the trailing bytes (`IMIJSET\x03` 16-byte EOF trailer names the exact
-   `footer_len`, or legacy 136-byte `IMIJSET\x02`). The [commit footer](#commit-footer)
-   authenticates itself, locates the root [index page](#index-pages) of the
-   newest segment, and hash-chains the previous generation's footer.
+   `footer_len`). The [commit footer](#commit-footer) authenticates itself,
+   locates the root [index page](#index-pages) of the newest segment, and
+   hash-chains the previous generation's footer.
 2. At each [branch](#branch-child-descriptors), choose the first child
    whose maximum key is at least the requested key. For example, with
    maxima 20, 50 and 90, look for key 37 in the second child.
@@ -55,9 +55,10 @@ Each append segment has an algorithm for its blobs, index pages, optional
 
 Every `IMIJSET\x03` footer, branch, and leaf stores **complete, untruncated
 digests** at full `digest_width` (`1..=64` bytes — including full 48-byte
-`SHA-384` and 64-byte `SHA-512`). Legacy `IMIJSET\x02` archives remain readable
-and upgradeable via `upgrade_container`; their 136-byte footers truncated root
-and footer digests wider than 32 bytes to 32-byte slots.
+`SHA-384` and 64-byte `SHA-512`). Retired `IMIJSET\x02` archives (whose
+136-byte footers truncated root and footer digests wider than 32 bytes) fail
+closed on `Reader` and can be rewritten into `IMIJSET\x03` with
+`rewrite_v2_to_v3` or `imij-set upgrade-v2`.
 
 A split can be packaged as a [governed scope](extensions.md#governed-held-out-scopes).
 The outer archive indexes the scope as a blob. The scope has its own
@@ -125,8 +126,7 @@ bytes of generation `G - 1`'s footer in `prev_footer_digest` under generation
 `G`'s own algorithm. Replacing or altering any earlier generation — even with a
 valid self-consistent footer at the same `previous_end` — breaks the chain and
 fails closed on traversal, `verify_generation_chain()`, time-travel opens
-(`open_at_generation` / `open_at_commit`), and `diff_generations()`. Appending
-a v3 segment onto a legacy v2 snapshot chains the exact 136-byte v2 footer.
+(`open_at_generation` / `open_at_commit`), and `diff_generations()`.
 
 ### Optional `commit_meta` CBOR blob and detached DI signatures
 
@@ -161,13 +161,17 @@ signs the domain-separated canonical commit statement:
 where `unsigned_commit_meta_cbor` is the deterministic CBOR encoding of
 `commit_meta` with the `"signatures"` key omitted.
 
-### Legacy version 2 compatibility (`IMIJSET\x02`) and retired v1
+### Retired versions (`IMIJSET\x01` and `IMIJSET\x02`)
 
-`Reader::open`, `Reader::recover`, `Writer::append`, and `upgrade_container`
-continue to accept legacy 136-byte `IMIJSET\x02` footers (32-byte fixed digest
-slots, no `prev_footer_digest`, no `commit_meta`, no tombstones). Historical v1
-archives (80-byte `IMIJSET\x01` footers) are retired and fail closed; use the
-standalone `imij-migrate` tooling to migrate them.
+`Reader::open` and `Reader::recover` accept `IMIJSET\x03` exclusively and fail
+closed on both historical v1 (80-byte `IMIJSET\x01`) and retired v2 (136-byte
+`IMIJSET\x02`) footers.
+
+- **Rewriting v2 to v3:** Use the isolated `imij_set::rewrite_v2_to_v3` /
+  `rewrite_v2_to_v3_with_stop` helper or the `imij-set upgrade-v2 INPUT OUTPUT`
+  CLI subcommand. It verifies every v2 footer, index page, and blob digest while
+  streaming blobs unchanged into a pure hash-chained `IMIJSET\x03` archive.
+- **Migrating v1:** Use the standalone `imij-migrate` tooling.
 
 A footer references only earlier bytes. Previous-generation end positions
 strictly decrease and generation numbers decrease by exactly one. A snapshot

@@ -1,6 +1,6 @@
 # IMI Tabular Profile v1 (`imi.tabular.v1` / `.imitab`) — Normative Specification & Rust API
 
-**Status:** Normative IMI v1 specification (`imij` v1 + `imij-set` v2 + `imij-table`).
+**Status:** Normative IMI v1 specification (`imij` v1 + `imij-set` v3 + `imij-table`).
 **Baseline:** `imazen/imi` v1 (`Feature::Planar = 21`, `HEADER_PLANAR = 33`, `HEADER_RESOURCE_HINT = 8`, `SecurityProfile` / `MetadataLimits`, `metadata_pack` Mode 2 Zstd, `CborWriter`, `cATG` v2, `cALB` v3, `LosslessTuning::raw_bytes_only`, `imij-set` `whereat`/`how-far`, `imij-table` + `imitab` CLI).
 
 ---
@@ -11,7 +11,7 @@
 
 - **Scope:** Flat typed tables (all 11 numeric types, booleans, temporal/decimal/UUID/fixed-binary, categorical & high-cardinality UTF-8/binary strings, JSON/CBOR documents, and native 2D fixed-size embedding matrices) with configurable sentinel nulls (`cALB`), optional 1-bit mask planes (`cALB.mask_plane`), column projection pushdown, row-group zone-map predicate pruning, crash-safe append-only row groups, and multimodal `.imiset` co-location with images.
 - **Reused machinery (zero duplication):**
-  - Container, range reads, HTTP 206, checksums (`XXH3-128`/`BLAKE3`/`SHA-256`), append generations, compaction, governed held-out scopes → **`imij-set` v2**.
+  - Container, range reads, HTTP 206, full-width checksums (`XXH3-128`/`BLAKE3-256`/`SHA-256`/`SHA-384`/`SHA-512`/custom DI), hash-chained append generations, compaction, governed held-out scopes → **`imij-set` v3**.
   - Compression (`Scalar`, `Bilevel`, `Zstd`, `ZstdDict`, `MinLZ`, `misa77`, adaptive rANS, wide ordered-delta/float-XOR), memory budgets (`DecodeSession`), raster checksums (`cSUM`/`pSUM`) → **`imij` V4**.
   - Configurable null sentinels, physical units, scale/offset, exact 64-bit valid bounds, bitwise float nodata, mask-plane binding → **`cALB` v2/v3**.
   - Categorical / low-cardinality string & byte dictionaries → **`cATG` v2**.
@@ -22,7 +22,7 @@
 ## 2. Container, Key Addressing, Appends & Compaction
 
 ### 2.1 File Extensions & Co-Location
-- **`.imitab`** (MIME `application/vnd.imij.table+v1`): Standalone single-table file. Physically a standard **`imij-set` v3** archive (`IMIJSET\x03` hash-chained commit footer; legacy v2 readers supported).
+- **`.imitab`** (MIME `application/vnd.imij.table+v1`): Standalone single-table file. Physically a standard **`imij-set` v3** archive (`IMIJSET\x03` hash-chained commit footer).
   - Reserved manifest key: **`TABLE_MANIFEST_KEY = u64::MAX`** (`0xFFFF_FFFF_FFFF_FFFF`), with archive entry attribute `imij.tabular.manifest = "imi.tabular.v1"`.
   - Default index placement: `imij_set::IndexPlacement::AtCommit` (a single tail read fetches the commit footer + branch levels + manifest lookup).
 - **`.imiset`** (multimodal archive): One or more named tables co-located inside an ordinary `imij-set` v3 archive alongside IMI images, `PlaneSet`s, and governed held-out scopes.

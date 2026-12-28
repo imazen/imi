@@ -1,10 +1,9 @@
 # imij-set
 
-Append-only, tamper-evident versioned archives (`IMIJSET\x03`, with legacy
-`IMIJSET\x02` read compatibility) of standalone IMI files and opaque blobs.
-Entries are copied unchanged by ordinary writes; the archive does not decode
-images. `entry_source` presents an entry as `imij::planes::ReadAt`, including
-batched remote region reads.
+Append-only, tamper-evident versioned archives (`IMIJSET\x03`) of standalone
+IMI files and opaque blobs. Entries are copied unchanged by ordinary writes; the
+archive does not decode images. `entry_source` presents an entry as
+`imij::planes::ReadAt`, including batched remote region reads.
 
 Each `IMIJSET\x03` generation stores full-width digests (16–64 bytes, including
 full 48-byte `SHA-384`, 64-byte `SHA-512`, and custom named `algo_id = 255` DI
@@ -24,6 +23,7 @@ or run it in the checkout with `just imij-set`:
 imij-set pack --hash blake3-256 images.imijset first.imij second.imij
 imij-set list images.imijset
 imij-set verify images.imijset
+imij-set upgrade-v2 legacy-v2.imijset upgraded-v3.imijset
 ```
 
 `imij-set pack` defaults to `IndexPlacement::AtCommit` with packed index pages
@@ -168,12 +168,21 @@ retained sequence bindings, or the default when there are none. Conflicting
 binding algorithms fail before writing; use `upgrade_container` to retain them
 in separate generations.
 
-`upgrade_container(&mut reader, sink)` rewrites supported v1/v2 archives with
-current index pages and v2 footers. It streams every generation, preserving
-keys, metadata, summaries, blob bytes and digest algorithms. Sequence-index
-bindings remain unchanged. It retains superseded entries and append history;
-it does not upgrade contained IMI files or nested archives. Blob copying uses
-64 KiB chunks and index state is bounded by page/tree limits and `max_segments`.
+`upgrade_container(&mut reader, sink)` rewrites every committed `IMIJSET\x03`
+generation with current index pages and footers. It streams every generation,
+preserving keys, tombstones, metadata, summaries, unsigned commit metadata
+(dropping stale signatures), blob bytes and per-generation digest algorithms.
+Sequence-index bindings remain unchanged. It retains superseded entries and
+append history; it does not rewrite contained IMI files or nested archives.
+Blob copying uses 64 KiB chunks and index state is bounded by page/tree limits
+and `max_segments`.
+
+Retired `IMIJSET\x02` archives fail closed on `Reader::open` and
+`Reader::recover`. To migrate an existing v2 archive into `IMIJSET\x03`, call
+`rewrite_v2_to_v3` / `rewrite_v2_to_v3_with_stop` (or run
+`imij-set upgrade-v2 INPUT_V2 OUTPUT_V3`), which validates every v2 footer,
+index page, and blob digest while streaming blobs unchanged into a hash-chained
+v3 archive.
 Use an immutable source and a separate empty staging sink. Only publish after
 success: an error can leave partial output, including earlier completed
 generations. The API flushes output; file sync and atomic publication belong
