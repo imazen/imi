@@ -39,22 +39,23 @@ be published after a forward writer commits its footer. Loose part files alone
 do not provide the mapping required by a random-access reader.
 
 Each append segment has an algorithm for its blobs, index pages, optional
-`commit_meta`, `prev_footer_digest`, and footer:
+`commit_meta`, `prev_footer_digest`, and footer using the registered IMI digest
+IDs (IMIJ SPEC 1.4.2):
 
-- Registered IMI digest IDs (IMIJ SPEC 1.4.2):
-  - `1` (`XXH3-128`, 16 B, canonical big-endian `XXH128_canonicalFromHash`,
-    writer default) and `2` (`BLAKE3-256`, 32 B) are built in as Pure safe-Rust.
-  - `3` (`SHA-256`, 32 B), `4` (`SHA-384`, 48 B), and `5` (`SHA-512`, 64 B) are
-    supported via an application-supplied `HashProvider`
-    (`Writer::with_hash_provider`, `Reader::open_with_provider`).
-  - ID `0` (pre-freeze `XXH3-64`) is retired; `6..=15` are reserved.
-- Named custom DI algorithms (`algo_id = 255` in `IMIJSET\x03`):
-  - Encoded as `[255][name_len: u8 (1..=64)][name: ASCII [a-z0-9._-]][digest_width: u8 (1..=64)]`.
-  - Passed to `HashProvider::start` as `CheckDescriptor { suite_id: 255, result_bytes: digest_width, parameters: name.as_bytes() }`.
+- `1` (`XXH3-128`, 16 B, canonical big-endian `XXH128_canonicalFromHash`,
+  default for `Writer::new`) and `2` (`BLAKE3-256`, 32 B) are built in as Pure
+  safe-Rust.
+- `3` (`SHA-256`, 32 B), `4` (`SHA-384`, 48 B), and `5` (`SHA-512`, 64 B) are
+  supported via an application-supplied `HashProvider`
+  (`Writer::with_hash_provider`, `OpenOptions::new().hash_provider(...)`).
+- ID `0` (pre-freeze `XXH3-64`) is retired; `6..=255` are reserved for future
+  registered algorithms.
+- `Writer::append` inherits the previous generation's algorithm by default so
+  appending onto a cryptographic archive never silently downgrades to `XXH3-128`.
 - A reader refuses any algorithm it has no built-in implementation or provider for.
 
 Every `IMIJSET\x03` footer, branch, and leaf stores **complete, untruncated
-digests** at full `digest_width` (`1..=64` bytes — including full 48-byte
+digests** at full `digest_width` (`16..=64` bytes — including full 48-byte
 `SHA-384` and 64-byte `SHA-512`). Retired `IMIJSET\x02` archives (whose
 136-byte footers truncated root and footer digests wider than 32 bytes) fail
 closed on `Reader` and can be rewritten into `IMIJSET\x03` with
@@ -113,7 +114,7 @@ Fields of `body` in wire order:
 | 8 | `entries` | Entry count in this segment, including replacements and tombstones |
 | 8 | `generation` | 1-based generation number (`(generation == 1) == (previous_end == u64::MAX)`) |
 | 1 | `level` | Root index page level (`0..=15`) |
-| 1 or `3 + name_len` | `algo_spec` | `1..=5`, or `255 \|\| name_len(1..=64) \|\| ascii_name \|\| digest_width(1..=64)` |
+| 1 | `algo_id` | Registered IMI digest algorithm ID (`1..=5`; `6..=255` reserved) |
 | `digest_width` | `root_page_digest` | Complete, untruncated digest of the root index page |
 | `digest_width` *(if `previous_end != u64::MAX`)* | `prev_footer_digest` | Complete digest (under this segment's algorithm) of the preceding footer's exact raw bytes |
 | `8 + 8 + digest_width` *(if `flags & 1 != 0`)* | `commit_meta_offset`, `commit_meta_len`, `commit_meta_digest` | Authenticated location of optional `commit_meta` CBOR blob (`1..=1,048,576` bytes, `< footer_start`) |
@@ -125,8 +126,9 @@ and must be zero.
 bytes of generation `G - 1`'s footer in `prev_footer_digest` under generation
 `G`'s own algorithm. Replacing or altering any earlier generation — even with a
 valid self-consistent footer at the same `previous_end` — breaks the chain and
-fails closed on traversal, `verify_generation_chain()`, time-travel opens
-(`open_at_generation` / `open_at_commit`), and `diff_generations()`.
+fails closed on traversal, `verify_generation_chain()`, `verify_commit_and_chain()`,
+time-travel opens (`OpenOptions::at_generation` / `at_commit`, `into_generation` /
+`into_commit`), and `diff_generations()`.
 
 ### Optional `commit_meta` CBOR blob and detached DI signatures
 
@@ -141,18 +143,19 @@ When `FLAG_COMMIT_META` is set, the footer points to a deterministic RFC 8949
 | `"author"` | text | Optional author string (`<= 1024` bytes, no NUL) |
 | `"message"` | text | Optional commit message (`<= 64 KiB`, no NUL) |
 | `"attrs"` | map | Optional custom typed attributes (`String -> Value`, up to 256 entries) |
-| `"signatures"` | array of maps | Optional 1..=16 detached signatures `{ "key_id": text, "scheme": text, "sig": bytes (1..=65536 B) }` |
+| `"signatures"` | array of maps | Optional 1..=16 detached signatures with distinct `(scheme, key_id)` pairs `{ "key_id": text, "scheme": text, "sig": bytes (1..=65536 B) }` |
 
-Each detached signature (produced via `CommitSigner` and verified via
-`CommitVerifier`, zero signature crypto dependencies in `imij-set`, supporting
-64-byte Ed25519 through ~50 KiB post-quantum `SLH-DSA` and hybrid multi-signatures)
-signs the domain-separated canonical commit statement:
+Each detached signature (produced via `CommitSigner` and verified as a complete
+set via `CommitVerifier::verify(payload, signatures)`, zero signature crypto
+dependencies in `imij-set`, supporting 64-byte Ed25519 through ~50 KiB
+post-quantum `SLH-DSA` and hybrid classical + PQ policies resistant to
+single-signature stripping) signs the domain-separated canonical commit statement:
 
 ```
 "IMIJSET/v3/commit-sig\0"
   || generation (u64 LE)
   || entries (u64 LE)
-  || algo_spec
+  || algo_id (u8)
   || root_page_digest (digest_width bytes)
   || prev_footer_digest_len (u8: 0 or digest_width) || prev_footer_digest
   || unsigned_commit_meta_cbor_len (u32 LE) || unsigned_commit_meta_cbor
@@ -177,10 +180,10 @@ A footer references only earlier bytes. Previous-generation end positions
 strictly decrease and generation numbers decrease by exactly one. A snapshot
 is valid independently of any later, incomplete append. A reader may find it
 by backward scanning with an explicit byte budget; bytes after its end are
-uncommitted. Recovery checks the root page, not every descendant. Unkeyed
-checksums alone provide accidental-corruption detection; pair a cryptographic
-digest (`BLAKE3-256`, `SHA-256/384/512`, or custom PQ suite) with detached
-`CommitSigner` signatures for authenticity.
+uncommitted. Recovery checks the root page, not every descendant. Unkeyed checksums alone provide accidental-corruption detection; pair a
+cryptographic digest (`BLAKE3-256` or `SHA-256/384/512`) across the full
+generation chain with detached `CommitSigner` signatures and
+`Reader::verify_commit_and_chain(..., true)` for tamper-evident authenticity.
 
 The writer flushes its supplied sink on successful `finish`. Flush passes
 bytes to that sink's next layer and provides no durability guarantee. For a
@@ -313,9 +316,9 @@ predate kind 8 reject it. Writers default to direct pages.
 An append batch has a new sorted index, optional `commit_meta`, and hash-chained
 v3 footer linked to the prior commit. Newer entries replace older entries with
 the same numeric key; tombstones delete keys from the latest view without
-rewriting prior generations. `Reader::open_at_generation`,
-`Reader::open_at_commit`, and `Reader::into_generation` open any historical
-generation after verifying the hash chain back to it. Listing merges sorted
+rewriting prior generations. `OpenOptions::at_generation`,
+`OpenOptions::at_commit`, `Reader::into_generation`, and `Reader::into_commit`
+open any historical generation after verifying the hash chain back to it. Listing merges sorted
 segment cursors and resolves replacements and tombstones before emitting live
 entries. No rewritten directory proportional to the archive size is required
 for append. Lookup cost grows with segment count; compaction creates one new

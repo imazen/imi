@@ -1,9 +1,8 @@
 //! One description per blob. Standard fields keep their compact index columns.
-use crate::algo::{ArchiveAlgorithm, ArchiveDigest, CUSTOM_ALGO_WIRE};
 use crate::{
     Digest, Entry, EntryMetadata, HashAlgorithm, HashProvider, Reader, SetResult, Summary, Value,
     trace_io,
-    wire::{Cursor, bad},
+    wire::{Cursor, bad, hash_err},
 };
 use imij::science::{CborLimits, CborReader};
 use std::io;
@@ -65,42 +64,49 @@ impl IndexedImageDigests {
     pub const fn metadata(&self) -> Digest {
         self.metadata
     }
+    /// Canonical combined `(samples + interpretation)` content binding digest
+    /// (`"IMI/v1/content\0\0"`), when `samples()` was indexed.
+    pub fn content_digest(&self, provider: Option<&dyn HashProvider>) -> SetResult<Option<Digest>> {
+        trace_io(|| match self.samples {
+            Some(samples) => {
+                let d = imij::content_digest_from_parts(samples, self.interpretation, provider)
+                    .map_err(hash_err)?;
+                Ok(Some(d))
+            }
+            None => Ok(None),
+        })
+    }
 }
 
 /// A content binding. Resolving it checks the current entry before returning it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlobRef {
     pub(crate) key: u64,
     pub(crate) length: u64,
-    pub(crate) checksum: ArchiveDigest,
+    pub(crate) checksum: Digest,
 }
 
 impl BlobRef {
     /// Bind a later key when its exact bytes are already known. Use the
     /// target segment's algorithm. Prefer the receipt from `Writer::insert_blob`
     /// for a target that was written earlier, to avoid a second digest pass.
-    pub fn for_bytes(
-        key: u64,
-        algorithm: impl Into<ArchiveAlgorithm>,
-        bytes: &[u8],
-    ) -> SetResult<Self> {
+    pub fn for_bytes(key: u64, algorithm: HashAlgorithm, bytes: &[u8]) -> SetResult<Self> {
         Self::for_bytes_with_provider(key, algorithm, bytes, None)
     }
 
     /// Like [`Self::for_bytes`], consulting `provider` for DI-only algorithms
-    /// (`SHA-256`, `SHA-384`, `SHA-512`) or custom named algorithms.
+    /// (`SHA-256`, `SHA-384`, `SHA-512`).
     pub fn for_bytes_with_provider(
         key: u64,
-        algorithm: impl Into<ArchiveAlgorithm>,
+        algorithm: HashAlgorithm,
         bytes: &[u8],
         provider: Option<&dyn HashProvider>,
     ) -> SetResult<Self> {
-        let algorithm = algorithm.into();
         trace_io(|| {
             Ok(Self {
                 key,
                 length: bytes.len() as u64,
-                checksum: algorithm.try_digest_io(bytes, provider)?,
+                checksum: algorithm.try_digest(bytes, provider).map_err(hash_err)?,
             })
         })
     }
@@ -110,8 +116,8 @@ impl BlobRef {
     }
 
     pub(crate) fn encode(&self) -> Value {
-        let mut bytes = Vec::new();
-        self.checksum.algorithm().encode_spec(&mut bytes);
+        let mut bytes = Vec::with_capacity(17 + self.checksum.as_bytes().len());
+        bytes.push(self.checksum.algorithm().wire());
         bytes.extend_from_slice(&self.key.to_le_bytes());
         bytes.extend_from_slice(&self.length.to_le_bytes());
         bytes.extend_from_slice(self.checksum.as_bytes());
@@ -126,23 +132,16 @@ impl BlobRef {
             return Err(bad("short blob binding"));
         }
         let mut c = Cursor(bytes);
-        let algo = if bytes[0] == CUSTOM_ALGO_WIRE {
-            ArchiveAlgorithm::decode_spec(&mut c)?
-        } else {
-            let wire = c.byte()?;
-            let Some(std_algo) = HashAlgorithm::from_wire(wire) else {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    format!(
-                        "blob binding digest algorithm ID {wire} is not supported by this build"
-                    ),
-                ));
-            };
-            ArchiveAlgorithm::from_standard(std_algo)
+        let wire = c.byte()?;
+        let Some(algo) = HashAlgorithm::from_wire(wire) else {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!("blob binding digest algorithm ID {wire} is not supported by this build"),
+            ));
         };
         let key = c.fixed()?;
         let length = c.fixed()?;
-        let checksum = c.digest(&algo)?;
+        let checksum = c.digest(algo)?;
         c.end()?;
         Ok(Self {
             key,
@@ -169,7 +168,7 @@ impl Entry {
         BlobRef {
             key: self.key(),
             length: self.len(),
-            checksum: self.checksum.clone(),
+            checksum: self.checksum,
         }
     }
 }
@@ -373,14 +372,12 @@ impl BlobMetadata {
     }
 
     /// A mixed-algorithm compaction must retain the target digest identities.
-    pub(crate) fn binding_algorithms(
-        &self,
-    ) -> impl Iterator<Item = SetResult<ArchiveAlgorithm>> + '_ {
+    pub(crate) fn binding_algorithms(&self) -> impl Iterator<Item = SetResult<HashAlgorithm>> + '_ {
         self.metadata
             .attributes()
             .iter()
             .filter(|(key, _)| key.starts_with(LINK) || key.starts_with(REFERENCE))
-            .map(|(_, value)| trace_io(|| Ok(BlobRef::decode(value)?.checksum.algorithm().clone())))
+            .map(|(_, value)| trace_io(|| Ok(BlobRef::decode(value)?.checksum.algorithm())))
     }
 }
 

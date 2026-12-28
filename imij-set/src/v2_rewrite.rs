@@ -4,7 +4,6 @@
 //! footers. All v2 parsing lives exclusively in this module so v2 migration
 //! support stays decoupled from the core reader/writer and can be removed cleanly.
 
-use crate::algo::{ArchiveAlgorithm, ArchiveDigest};
 use crate::wire::{
     Bounds, CicpBounds, Cursor, FilenameBounds, MAGIC_V3, MAX_PAGE, NONE, Node, PACKED_PAGE, SLOT,
     TOMBSTONE_LEAF_KIND, TRAILER_V3, add, bad, children, entries, hash_err,
@@ -114,7 +113,7 @@ impl V2Segment {
 
 enum V2PageHash {
     RootSlot([u8; SLOT]),
-    ChildFull(ArchiveDigest),
+    ChildFull(Digest),
 }
 
 struct V2Node {
@@ -250,9 +249,8 @@ fn read_and_validate_v2_page<S: ReadAt>(
         return Err(bad("v2 index page kind invalid"));
     }
 
-    let archive_algo = ArchiveAlgorithm::from_standard(segment.algo);
     let (actual_max, bounds, cicp_bounds, filename_bounds, page) = if level == 0 {
-        let rows = entries(decoded, node.offset, &archive_algo)?;
+        let rows = entries(decoded, node.offset, segment.algo)?;
         (
             rows.last().map(|e| e.key),
             Bounds::from_entries(&rows),
@@ -261,7 +259,7 @@ fn read_and_validate_v2_page<S: ReadAt>(
             V2Page::Leaf(rows),
         )
     } else {
-        let kids = children(decoded, level, node.offset, &archive_algo)?;
+        let kids = children(decoded, level, node.offset, segment.algo)?;
         (
             kids.last().and_then(|n| n.max),
             Bounds::from_nodes(&kids),

@@ -11,7 +11,7 @@
 
 - **Scope:** Flat typed tables (all 11 numeric types, booleans, temporal/decimal/UUID/fixed-binary, categorical & high-cardinality UTF-8/binary strings, JSON/CBOR documents, and native 2D fixed-size embedding matrices) with configurable sentinel nulls (`cALB`), optional 1-bit mask planes (`cALB.mask_plane`), column projection pushdown, row-group zone-map predicate pruning, crash-safe append-only row groups, and multimodal `.imiset` co-location with images.
 - **Reused machinery (zero duplication):**
-  - Container, range reads, HTTP 206, full-width checksums (`XXH3-128`/`BLAKE3-256`/`SHA-256`/`SHA-384`/`SHA-512`/custom DI), hash-chained append generations, compaction, governed held-out scopes → **`imij-set` v3**.
+  - Container, range reads, HTTP 206, full-width checksums (`XXH3-128`/`BLAKE3-256`/`SHA-256`/`SHA-384`/`SHA-512`), hash-chained append generations, compaction, governed held-out scopes → **`imij-set` v3**.
   - Compression (`Scalar`, `Bilevel`, `Zstd`, `ZstdDict`, `MinLZ`, `misa77`, adaptive rANS, wide ordered-delta/float-XOR), memory budgets (`DecodeSession`), raster checksums (`cSUM`/`pSUM`) → **`imij` V4**.
   - Configurable null sentinels, physical units, scale/offset, exact 64-bit valid bounds, bitwise float nodata, mask-plane binding → **`cALB` v2/v3**.
   - Categorical / low-cardinality string & byte dictionaries → **`cATG` v2**.

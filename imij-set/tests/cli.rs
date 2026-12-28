@@ -208,3 +208,79 @@ fn upgrade_v2_cli_rewrites_retired_v2_archive_and_refuses_overwrite() {
             .contains("\"sample.imi\"")
     );
 }
+
+#[test]
+fn verify_all_generations_catches_corrupted_superseded_history() {
+    let scratch = Scratch::new();
+    let path = scratch.0.join("hist.imijset");
+
+    // Gen 1: key 1 = "gen1-old", Gen 2: key 1 = "gen2-new" (supersedes gen 1).
+    let mut w1 = imij_set::Writer::new(Vec::new())
+        .with_hash_algorithm(HashAlgorithm::Blake3_256)
+        .unwrap();
+    w1.insert(
+        1,
+        8,
+        0,
+        imij_set::Summary::default(),
+        &mut b"gen1-old".as_slice(),
+    )
+    .unwrap();
+    let (mut bytes, s1) = w1.finish().unwrap();
+    let start = bytes.len() as u64;
+    let mut w2 = imij_set::Writer::append(&mut bytes, &s1, start).unwrap();
+    w2.insert(
+        1,
+        8,
+        0,
+        imij_set::Summary::default(),
+        &mut b"gen2-new".as_slice(),
+    )
+    .unwrap();
+    w2.finish().unwrap();
+    fs::write(&path, &bytes).unwrap();
+
+    let ok_all = scratch
+        .command()
+        .args([
+            "verify",
+            "--all-generations",
+            "--max-segments",
+            "16",
+            "hist.imijset",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        ok_all.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok_all.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&ok_all.stdout).contains("Verified 2 generation(s)"),
+        "{}",
+        String::from_utf8_lossy(&ok_all.stdout)
+    );
+
+    // Corrupt byte 0 (gen 1's superseded blob). Latest-only verify passes, --all-generations catches it!
+    bytes[0] ^= 0xFF;
+    fs::write(&path, &bytes).unwrap();
+    let latest_only = scratch
+        .command()
+        .args(["verify", "hist.imijset"])
+        .output()
+        .unwrap();
+    assert!(latest_only.status.success());
+    let all_fail = scratch
+        .command()
+        .args(["verify", "--all-generations", "hist.imijset"])
+        .output()
+        .unwrap();
+    assert!(!all_fail.status.success());
+    assert!(
+        String::from_utf8_lossy(&all_fail.stderr)
+            .contains("gen 1 entry 1: entry checksum mismatch"),
+        "{}",
+        String::from_utf8_lossy(&all_fail.stderr)
+    );
+}

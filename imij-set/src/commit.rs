@@ -7,11 +7,10 @@
 //! digest, previous footer hash-chain digest, and unsigned commit metadata
 //! CBOR — with zero cryptographic signature dependencies in `imij-set`.
 
-use crate::algo::{ArchiveAlgorithm, ArchiveDigest};
 use crate::wire::bad;
-use crate::{SetResult, Value, trace_io};
+use crate::{Digest, HashAlgorithm, SetResult, Value, trace_io};
 use imij::science::{CborEvent, CborLimits, CborMapBuilder, CborReader, CborWriter};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 /// Maximum serialized `commit_meta` blob size (1 MiB, ample for multi-PQ `SLH-DSA` envelopes).
@@ -114,9 +113,15 @@ pub trait CommitSigner: Send + Sync {
 
 /// Application-supplied verifier invoked to authenticate detached commit signatures.
 pub trait CommitVerifier: Send + Sync {
-    /// Verify `signature` over the domain-separated canonical commit `payload`.
-    /// Return `Ok(())` only if the signature is valid and trusted by caller policy.
-    fn verify(&self, payload: &[u8], signature: &CommitSignature) -> io::Result<()>;
+    /// Verify the complete set of detached `signatures` (guaranteed non-empty
+    /// and deduplicated by `(scheme, key_id)`) over the domain-separated
+    /// canonical commit `payload`.
+    ///
+    /// Receiving the full slice lets implementations enforce hybrid classical +
+    /// post-quantum policies or k-of-n quorums so stripping a signature cannot
+    /// downgrade verification. Return `Ok(())` only if the signature set
+    /// satisfies caller policy.
+    fn verify(&self, payload: &[u8], signatures: &[CommitSignature]) -> io::Result<()>;
 }
 
 /// Optional per-generation commit metadata stored in an `IMIJSET\x03`
@@ -224,6 +229,13 @@ impl CommitMetadata {
     pub(crate) fn push_signature(&mut self, sig: CommitSignature) -> io::Result<()> {
         if self.signatures.len() >= MAX_SIGNATURES {
             return Err(bad("too many commit signatures"));
+        }
+        if self
+            .signatures
+            .iter()
+            .any(|s| s.scheme == sig.scheme && s.key_id == sig.key_id)
+        {
+            return Err(bad("duplicate commit signature (scheme, key_id)"));
         }
         self.signatures.push(sig);
         Ok(())
@@ -350,9 +362,9 @@ pub(crate) fn encode_commit_cbor(
 pub(crate) fn build_signing_payload(
     generation: u64,
     entries: u64,
-    algo: &ArchiveAlgorithm,
-    root_digest: &ArchiveDigest,
-    prev_footer_digest: Option<&ArchiveDigest>,
+    algo: HashAlgorithm,
+    root_digest: Digest,
+    prev_footer_digest: Option<Digest>,
     unsigned_cbor: &[u8],
 ) -> io::Result<Vec<u8>> {
     let cbor_len =
@@ -360,7 +372,7 @@ pub(crate) fn build_signing_payload(
     let mut out = Vec::with_capacity(
         COMMIT_SIG_DOMAIN.len()
             + 16
-            + 68
+            + 1
             + root_digest.as_bytes().len()
             + 1
             + prev_footer_digest.map_or(0, |d| d.as_bytes().len())
@@ -370,7 +382,7 @@ pub(crate) fn build_signing_payload(
     out.extend_from_slice(COMMIT_SIG_DOMAIN);
     out.extend_from_slice(&generation.to_le_bytes());
     out.extend_from_slice(&entries.to_le_bytes());
-    algo.encode_spec(&mut out);
+    out.push(algo.wire());
     out.extend_from_slice(root_digest.as_bytes());
     match prev_footer_digest {
         Some(prev) => {
@@ -549,6 +561,7 @@ pub(crate) fn decode_commit_cbor(bytes: &[u8]) -> io::Result<CommitMetadata> {
                 if n == 0 || n > MAX_SIGNATURES {
                     return Err(bad("commit signatures array count out of bounds"));
                 }
+                let mut seen_signers: BTreeSet<(String, String)> = BTreeSet::new();
                 for _ in 0..n {
                     let CborEvent::Map(fields) = next_event(&mut r)? else {
                         return Err(bad("commit signature entry must be a CBOR map"));
@@ -573,6 +586,9 @@ pub(crate) fn decode_commit_cbor(bytes: &[u8]) -> io::Result<CommitMetadata> {
                         key_id.ok_or_else(|| bad("missing commit signature key_id"))?,
                         sig.ok_or_else(|| bad("missing commit signature bytes"))?,
                     )?;
+                    if !seen_signers.insert((entry.scheme.clone(), entry.key_id.clone())) {
+                        return Err(bad("duplicate commit signature (scheme, key_id)"));
+                    }
                     meta.signatures.push(entry);
                 }
                 if !matches!(next_event(&mut r)?, CborEvent::End) {

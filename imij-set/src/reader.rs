@@ -1,10 +1,9 @@
-use crate::algo::{ArchiveAlgorithm, ArchiveDigest};
 use crate::commit::{
     CommitMetadata, CommitVerifier, build_signing_payload, decode_commit_cbor, encode_commit_cbor,
 };
 use crate::wire::*;
-use imij::HashProvider;
 use imij::planes::ReadAt;
+use imij::{Digest, HashAlgorithm, HashProvider, Hasher};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, VecDeque};
 use std::io::{self, Write};
@@ -14,11 +13,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 /// Which of the four image identity facets changed between two versions of a
 /// key, computed purely from leaf index metadata without decoding blobs.
+///
+/// Note: `samples_changed`, `interpretation_changed`, and `metadata_changed`
+/// compare caller-supplied `imij.digest.*` leaf declarations; decode the blobs
+/// via [`imij::image_digests`] when independent verification is required.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FacetChange {
-    /// Raw encoded bytes changed (length or blob digest differs).
-    pub raw_changed: bool,
+    /// Raw encoded bytes changed (`Some(true)` if lengths differ or digests
+    /// differ under the same algorithm; `Some(false)` if identical under the
+    /// same algorithm; `None` if same length under different algorithms).
+    pub raw_changed: Option<bool>,
     /// Decoded pixel raster digest (`imij.digest.samples`) changed when both
     /// entries recorded it under the same algorithm; `None` if absent or mismatched algorithm.
     pub samples_changed: Option<bool>,
@@ -31,31 +36,31 @@ pub struct FacetChange {
 }
 
 impl FacetChange {
-    /// True when the raw bytes changed while decoded samples, interpretation,
-    /// and descriptive metadata are all verified identical (e.g. recompression).
+    /// True when the raw bytes changed while indexed samples, interpretation,
+    /// and descriptive metadata are all declared identical (e.g. recompression).
     pub const fn is_recompression_only(&self) -> bool {
-        self.raw_changed
+        matches!(self.raw_changed, Some(true))
             && matches!(self.samples_changed, Some(false))
             && matches!(self.interpretation_changed, Some(false))
             && matches!(self.metadata_changed, Some(false))
     }
 
-    /// True when only descriptive metadata (`eXIf`/`xMPp`/`sMDT`/ancillary)
-    /// changed while decoded samples and interpretation are verified unchanged.
+    /// True when only indexed descriptive metadata (`eXIf`/`xMPp`/`sMDT`/ancillary)
+    /// changed while indexed samples and interpretation are declared unchanged.
     pub const fn is_metadata_only(&self) -> bool {
         matches!(self.samples_changed, Some(false))
             && matches!(self.interpretation_changed, Some(false))
             && matches!(self.metadata_changed, Some(true))
     }
 
-    /// True when visual or scientific interpretation changed while decoded
-    /// samples are verified unchanged.
+    /// True when indexed visual or scientific interpretation changed while
+    /// indexed samples are declared unchanged.
     pub const fn is_interpretation_only(&self) -> bool {
         matches!(self.samples_changed, Some(false))
             && matches!(self.interpretation_changed, Some(true))
     }
 
-    /// True when decoded sample values are verified to have changed.
+    /// True when indexed decoded sample values changed.
     pub const fn is_samples_changed(&self) -> bool {
         matches!(self.samples_changed, Some(true))
     }
@@ -298,6 +303,116 @@ impl<S: Clone> Reader<S> {
         }
     }
 }
+#[derive(Clone, Copy, Debug)]
+enum OpenTarget {
+    Latest,
+    Generation(u64),
+    Commit(Digest),
+    Recover(u64),
+}
+
+/// Composable builder for opening or recovering a [`Reader`] with custom tail
+/// sizing, [`Limits`], external [`HashProvider`], or historical time-travel.
+#[derive(Clone)]
+pub struct OpenOptions {
+    tail_bytes: Option<u64>,
+    limits: Limits,
+    hash_provider: Option<Arc<dyn HashProvider>>,
+    target: OpenTarget,
+}
+
+impl Default for OpenOptions {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OpenOptions {
+    /// Start with default limits, 64 KiB tail (1 MiB for [`Self::open_file`]),
+    /// no external [`HashProvider`], and latest generation.
+    pub fn new() -> Self {
+        Self {
+            tail_bytes: None,
+            limits: Limits::default(),
+            hash_provider: None,
+            target: OpenTarget::Latest,
+        }
+    }
+
+    /// Override the initial tail prefetch size in bytes (minimum 64 KiB).
+    pub fn tail_bytes(mut self, bytes: u64) -> Self {
+        self.tail_bytes = Some(bytes);
+        self
+    }
+
+    /// Set reader admission [`Limits`] (including `max_segments` before
+    /// time-travel traversal).
+    pub fn limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Supply an external [`HashProvider`] for DI-only algorithms
+    /// (`SHA-256`, `SHA-384`, `SHA-512`) or hardware-accelerated overrides.
+    pub fn hash_provider(mut self, provider: Arc<dyn HashProvider>) -> Self {
+        self.hash_provider = Some(provider);
+        self
+    }
+
+    /// Pin the opened reader to historical `generation` (`1..=latest`).
+    /// Verifies the hash chain from the latest footer back to `generation`.
+    pub fn at_generation(mut self, generation: u64) -> Self {
+        self.target = OpenTarget::Generation(generation);
+        self
+    }
+
+    /// Pin the opened reader to the exact commit identified by `footer_digest`.
+    /// Verifies the hash chain from the latest footer back to that commit.
+    pub fn at_commit(mut self, footer_digest: Digest) -> Self {
+        self.target = OpenTarget::Commit(footer_digest);
+        self
+    }
+
+    /// Scan backwards from EOF within `max_scan_bytes` to recover the last
+    /// valid `IMIJSET\x03` footer after a torn append.
+    pub fn recover(mut self, max_scan_bytes: u64) -> Self {
+        self.target = OpenTarget::Recover(max_scan_bytes);
+        self
+    }
+
+    /// Open `source` with the configured options.
+    pub fn open<S: ReadAt>(self, source: S) -> crate::SetResult<Reader<S>> {
+        let tail = self.tail_bytes.unwrap_or(MAX_PAGE as u64);
+        match self.target {
+            OpenTarget::Latest => Reader::open_inner(source, tail, self.limits, self.hash_provider),
+            OpenTarget::Generation(generation) => {
+                let reader = Reader::open_inner(source, tail, self.limits, self.hash_provider)?;
+                reader.into_generation(generation)
+            }
+            OpenTarget::Commit(digest) => {
+                let reader = Reader::open_inner(source, tail, self.limits, self.hash_provider)?;
+                reader.into_commit(digest)
+            }
+            OpenTarget::Recover(max_scan) => {
+                Reader::recover_inner(source, max_scan, self.limits, self.hash_provider)
+            }
+        }
+    }
+
+    /// Open a local or NFS file via [`crate::FileSource`] (defaulting tail
+    /// prefetch to 1 MiB when [`Self::tail_bytes`] was not explicitly set).
+    pub fn open_file(
+        mut self,
+        path: impl AsRef<Path>,
+    ) -> crate::SetResult<Reader<crate::FileSource>> {
+        if self.tail_bytes.is_none() {
+            self.tail_bytes = Some(crate::file_io::DEFAULT_FILE_TAIL_BYTES);
+        }
+        let source = crate::FileSource::open(path)?;
+        self.open(source)
+    }
+}
+
 impl<S: ReadAt> Reader<S> {
     pub fn open(source: S) -> crate::SetResult<Self> {
         Self::open_with_tail(source, MAX_PAGE as u64)
@@ -306,20 +421,12 @@ impl<S: ReadAt> Reader<S> {
     /// one read. Index pages inside the tail cost no further read; this
     /// memory is held while the reader lives.
     pub fn open_with_tail(source: S, tail_bytes: u64) -> crate::SetResult<Self> {
-        Self::open_inner(source, tail_bytes, None)
-    }
-    /// Open an archive using an external [`HashProvider`] for DI-only digest
-    /// algorithms (`SHA-256`, `SHA-384`, `SHA-512`) or overrides.
-    pub fn open_with_provider(
-        source: S,
-        tail_bytes: u64,
-        provider: Arc<dyn HashProvider>,
-    ) -> crate::SetResult<Self> {
-        Self::open_inner(source, tail_bytes, Some(provider))
+        Self::open_inner(source, tail_bytes, Limits::default(), None)
     }
     fn open_inner(
         mut source: S,
         tail_bytes: u64,
+        limits: Limits,
         hash_provider: Option<Arc<dyn HashProvider>>,
     ) -> crate::SetResult<Self> {
         crate::trace_io(|| {
@@ -346,7 +453,7 @@ impl<S: ReadAt> Reader<S> {
                 audit_receipt: None,
                 tail_start: start,
                 tail: Arc::from(tail),
-                limits: Limits::default(),
+                limits,
                 index_cache: Arc::new(Mutex::new(IndexCache::default())),
                 unpacker: imij::byte_pack::MinlzUnpacker::new(),
                 hash_provider,
@@ -357,62 +464,6 @@ impl<S: ReadAt> Reader<S> {
             out.page(&snap, &root, level)?;
             Ok(out)
         })
-    }
-    /// Open an archive pinned to historical `generation` (`1..=latest.generation()`).
-    /// Walks and cryptographically verifies the entire hash chain from the latest
-    /// footer back to `generation` before exposing entries.
-    pub fn open_at_generation(source: S, generation: u64) -> crate::SetResult<Self> {
-        Self::open_at_generation_with_provider(source, generation, MAX_PAGE as u64, None)
-    }
-    /// Like [`Self::open_at_generation`], specifying tail buffer size and an optional [`HashProvider`].
-    pub fn open_at_generation_with_provider(
-        source: S,
-        generation: u64,
-        tail_bytes: u64,
-        provider: Option<Arc<dyn HashProvider>>,
-    ) -> crate::SetResult<Self> {
-        let reader = Self::open_inner(source, tail_bytes, provider)?;
-        reader.into_generation(generation)
-    }
-    /// Open an archive pinned to the exact commit identified by `footer_digest`.
-    /// Walks and verifies the hash chain from the latest footer to find the
-    /// matching commit and verifies its root page.
-    pub fn open_at_commit(source: S, footer_digest: &ArchiveDigest) -> crate::SetResult<Self> {
-        Self::open_at_commit_with_provider(source, footer_digest, MAX_PAGE as u64, None)
-    }
-    /// Like [`Self::open_at_commit`], specifying tail buffer size and an optional [`HashProvider`].
-    pub fn open_at_commit_with_provider(
-        source: S,
-        footer_digest: &ArchiveDigest,
-        tail_bytes: u64,
-        provider: Option<Arc<dyn HashProvider>>,
-    ) -> crate::SetResult<Self> {
-        let mut reader = Self::open_inner(source, tail_bytes, provider)?;
-        let target = crate::trace_io(|| {
-            let mut seg = reader.snapshot.clone();
-            for _ in 0..reader.limits.max_segments {
-                if seg.footer_digest() == footer_digest {
-                    return Ok(seg);
-                }
-                match reader.previous(&seg)? {
-                    Some(prev) => seg = prev,
-                    None => {
-                        return Err(io::Error::new(
-                            io::ErrorKind::NotFound,
-                            "commit digest not found in archive generation chain",
-                        ));
-                    }
-                }
-            }
-            Err(bad("segment limit"))
-        })?;
-        crate::trace_io(|| {
-            reader.page(&target, &target.root, target.level)?;
-            Ok(())
-        })?;
-        reader.snapshot = target;
-        reader.owner = Arc::new(());
-        Ok(reader)
     }
     /// Re-pin an open reader to an earlier `generation` (`1..=self.snapshot().generation()`)
     /// without reopening the underlying source. Verifies the hash chain down to `generation`.
@@ -445,23 +496,43 @@ impl<S: ReadAt> Reader<S> {
         self.owner = Arc::new(());
         Ok(self)
     }
+    /// Re-pin an open reader to the exact commit identified by `footer_digest`
+    /// without reopening the underlying source. Verifies the hash chain from
+    /// the current snapshot back to that commit and verifies its root page.
+    pub fn into_commit(mut self, footer_digest: Digest) -> crate::SetResult<Self> {
+        let target = crate::trace_io(|| {
+            let mut seg = self.snapshot.clone();
+            for _ in 0..self.limits.max_segments {
+                if seg.footer_digest() == footer_digest {
+                    self.page(&seg, &seg.root, seg.level)?;
+                    return Ok(seg);
+                }
+                match self.previous(&seg)? {
+                    Some(prev) => seg = prev,
+                    None => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::NotFound,
+                            "commit digest not found in archive generation chain",
+                        ));
+                    }
+                }
+            }
+            Err(bad("segment limit"))
+        })?;
+        self.snapshot = target;
+        self.owner = Arc::new(());
+        Ok(self)
+    }
     /// Find the last valid `IMIJSET\x03` footer within an explicit tail scan
     /// budget after a torn append.
     /// No old bytes are changed. Callers may increase the budget or retain a known snapshot.
     pub fn recover(source: S, max_scan_bytes: u64) -> crate::SetResult<Self> {
-        Self::recover_inner(source, max_scan_bytes, None)
-    }
-    /// Like [`Self::recover`], supplying an external [`HashProvider`].
-    pub fn recover_with_provider(
-        source: S,
-        max_scan_bytes: u64,
-        provider: Arc<dyn HashProvider>,
-    ) -> crate::SetResult<Self> {
-        Self::recover_inner(source, max_scan_bytes, Some(provider))
+        Self::recover_inner(source, max_scan_bytes, Limits::default(), None)
     }
     fn recover_inner(
         mut source: S,
         max_scan_bytes: u64,
+        limits: Limits,
         hash_provider: Option<Arc<dyn HashProvider>>,
     ) -> crate::SetResult<Self> {
         crate::trace_io(|| {
@@ -531,7 +602,7 @@ impl<S: ReadAt> Reader<S> {
                             tail_start: snapshot.root.offset,
                             tail: Arc::from(root),
                             snapshot,
-                            limits: Limits::default(),
+                            limits,
                             index_cache: Arc::new(Mutex::new(IndexCache::default())),
                             unpacker,
                             hash_provider,
@@ -615,7 +686,7 @@ impl<S: ReadAt> Reader<S> {
                 node,
                 level,
                 segment.before(),
-                &segment.algo,
+                segment.algo,
                 &mut self.unpacker,
                 provider,
             )
@@ -625,7 +696,7 @@ impl<S: ReadAt> Reader<S> {
                 node,
                 level,
                 segment.before(),
-                &segment.algo,
+                segment.algo,
                 &mut self.unpacker,
                 provider,
             )?;
@@ -670,12 +741,12 @@ impl<S: ReadAt> Reader<S> {
         // exact raw bytes of its predecessor's footer under the newer segment's algorithm.
         let expected = current
             .prev_footer_digest
-            .as_ref()
             .ok_or_else(|| bad("v3 generation missing prev_footer_digest"))?;
         let actual = current
             .algo
-            .try_digest_io(raw, self.hash_provider.as_deref())?;
-        if actual != *expected {
+            .try_digest(raw, self.hash_provider.as_deref())
+            .map_err(hash_err)?;
+        if actual != expected {
             return Err(bad("archive generation hash chain mismatch"));
         }
         let prev_at = current
@@ -709,32 +780,24 @@ impl<S: ReadAt> Reader<S> {
         }
         Ok(segments)
     }
-    /// Return every committed generation from generation 1 through the current
-    /// snapshot in chronological order, verifying every footer digest and v3
-    /// `prev_footer_digest` hash-chain link along the way.
-    pub fn snapshots(&mut self) -> crate::SetResult<Vec<Snapshot>> {
-        crate::trace_io(|| {
-            let mut chain = self.generation_snapshots()?;
-            chain.reverse();
-            Ok(chain)
-        })
-    }
     /// Verify the entire generation hash chain (every footer digest, every v3
-    /// `prev_footer_digest` link, generation numbering `1..=N`, and every
-    /// generation's root index page digest) and return the snapshots in
-    /// chronological order (`generation 1..=N`).
+    /// `prev_footer_digest` link, generation numbering `1..=N`, every
+    /// generation's root index page digest, and every present `commit_meta`
+    /// CBOR blob digest) and return the snapshots in chronological order
+    /// (`generation 1..=N`).
     pub fn verify_generation_chain(&mut self) -> crate::SetResult<Vec<Snapshot>> {
         crate::trace_io(|| {
             let mut chain = self.generation_snapshots()?;
             chain.reverse();
             for snap in &chain {
                 self.page(snap, &snap.root, snap.level)?;
+                let _ = self.read_commit_meta_bytes(snap)?;
             }
             Ok(chain)
         })
     }
     fn read_commit_meta_bytes(&mut self, snapshot: &Snapshot) -> io::Result<Option<Vec<u8>>> {
-        let Some(cm) = &snapshot.commit_meta else {
+        let Some(cm) = snapshot.commit_meta else {
             return Ok(None);
         };
         let len = usize::try_from(cm.len).map_err(|_| bad("commit metadata exceeds usize"))?;
@@ -752,7 +815,8 @@ impl<S: ReadAt> Reader<S> {
         };
         let actual = snapshot
             .algo
-            .try_digest_io(&bytes, self.hash_provider.as_deref())?;
+            .try_digest(&bytes, self.hash_provider.as_deref())
+            .map_err(hash_err)?;
         if actual != cm.digest {
             return Err(bad("commit metadata digest mismatch"));
         }
@@ -791,17 +855,21 @@ impl<S: ReadAt> Reader<S> {
             let payload = build_signing_payload(
                 snapshot.generation,
                 snapshot.entries,
-                &snapshot.algo,
-                &snapshot.root.hash,
-                snapshot.prev_footer_digest.as_ref(),
+                snapshot.algo,
+                snapshot.root.hash,
+                snapshot.prev_footer_digest,
                 &unsigned_cbor,
             )?;
             Ok(Some((payload, meta)))
         })
     }
-    /// Verify all detached signatures on the current snapshot's `commit_meta`
-    /// envelope using `verifier`. Fails if the commit has no metadata or zero
-    /// signatures, or if any signature fails verification.
+    /// Verify the current snapshot's detached signature set using `verifier`.
+    /// Fails if the commit has no metadata or zero signatures, or if `verifier`
+    /// rejects the signature set.
+    ///
+    /// Note: this checks only the current snapshot's commit envelope. To verify
+    /// the entire generation hash chain and enforce cryptographic ancestors in
+    /// one call, use [`Self::verify_commit_and_chain`].
     pub fn verify_commit_signatures(
         &mut self,
         verifier: &dyn CommitVerifier,
@@ -809,7 +877,7 @@ impl<S: ReadAt> Reader<S> {
         let snap = self.snapshot.clone();
         self.verify_commit_signatures_for(&snap, verifier)
     }
-    /// Verify all detached signatures on `snapshot`'s `commit_meta` envelope.
+    /// Verify `snapshot`'s detached signature set using `verifier`.
     pub fn verify_commit_signatures_for(
         &mut self,
         snapshot: &Snapshot,
@@ -825,11 +893,35 @@ impl<S: ReadAt> Reader<S> {
             if meta.signatures().is_empty() {
                 return Err(bad("commit metadata contains no signatures"));
             }
-            for sig in meta.signatures() {
-                verifier.verify(&payload, sig)?;
-            }
+            verifier.verify(&payload, meta.signatures())?;
             Ok(meta)
         })
+    }
+    /// Verify the entire generation hash chain (`1..=current`, including footers,
+    /// `prev_footer_digest` links, root pages, and `commit_meta` digests) AND
+    /// authenticate the current snapshot's detached commit signatures.
+    ///
+    /// When `require_cryptographic_chain` is `true`, every generation in
+    /// `1..=current` must use a cryptographic hash ([`HashAlgorithm::is_cryptographic`],
+    /// rejecting non-cryptographic `XXH3-128` ancestors).
+    pub fn verify_commit_and_chain(
+        &mut self,
+        verifier: &dyn CommitVerifier,
+        require_cryptographic_chain: bool,
+    ) -> crate::SetResult<(CommitMetadata, Vec<Snapshot>)> {
+        let chain = self.verify_generation_chain()?;
+        if require_cryptographic_chain {
+            for snap in &chain {
+                if !snap.algorithm().is_cryptographic() {
+                    return Err(whereat::at!(crate::SetError::Io(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "archive generation chain contains non-cryptographic algorithm",
+                    ))));
+                }
+            }
+        }
+        let meta = self.verify_commit_signatures(verifier)?;
+        Ok((meta, chain))
     }
     /// Compare archive generations `from_gen` and `to_gen` (`1 <= from_gen <= to_gen <= current`)
     /// purely from index pages — reading and decoding zero blobs — and classify each
@@ -837,99 +929,158 @@ impl<S: ReadAt> Reader<S> {
     /// with four-facet change attribution ([`FacetChange`]) when `imij.digest.*` metadata is indexed.
     ///
     /// Cost is proportional to keys touched in `(from_gen, to_gen]` rather than total archive size.
+    /// For bounded result counts and cooperative cancellation, use [`Self::diff_generations_with_stop`].
     pub fn diff_generations(
         &mut self,
         from_gen: u64,
         to_gen: u64,
     ) -> crate::SetResult<Vec<KeyChange>> {
-        crate::trace_io(|| {
-            if from_gen == 0 || to_gen < from_gen || to_gen > self.snapshot.generation {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "invalid generation range for diff",
-                ));
+        self.diff_generations_with_stop(from_gen, to_gen, usize::MAX, &how_far::Unstoppable)
+    }
+    /// Bounded, cooperatively cancellable variant of [`Self::diff_generations`].
+    ///
+    /// Walks only `(from_gen, to_gen]` to discover touched keys (without
+    /// scanning the full generation chain up front), resolves each touched
+    /// key's prior state at `from_gen` within `Limits::max_segments`, caps
+    /// touched keys at `max_changes`, checks `stop` on every segment, scanned
+    /// entry, and resolved key, and returns historical entries unbound from
+    /// `self` when their generation differs from `self.snapshot()`.
+    pub fn diff_generations_with_stop(
+        &mut self,
+        from_gen: u64,
+        to_gen: u64,
+        max_changes: usize,
+        stop: &dyn how_far::Stop,
+    ) -> crate::SetResult<Vec<KeyChange>> {
+        crate::check_stop(stop)?;
+        if from_gen == 0 || to_gen < from_gen || to_gen > self.snapshot.generation {
+            return Err(whereat::at!(crate::SetError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid generation range for diff",
+            ))));
+        }
+        if from_gen == to_gen {
+            return Ok(Vec::new());
+        }
+        // Walk backwards only from current snapshot down to `from_gen`.
+        let mut seg = self.snapshot.clone();
+        let mut delta_segments: Vec<Snapshot> = Vec::new();
+        let mut steps = 0usize;
+        while seg.generation > from_gen {
+            crate::check_stop(stop)?;
+            if seg.generation <= to_gen {
+                delta_segments
+                    .try_reserve(1)
+                    .map_err(|e| whereat::at!(crate::SetError::Io(allocation_error(e))))?;
+                delta_segments.push(seg.clone());
             }
-            if from_gen == to_gen {
-                return Ok(Vec::new());
+            steps += 1;
+            if steps >= self.limits.max_segments {
+                return Err(whereat::at!(crate::SetError::Io(bad("segment limit"))));
             }
-            let mut chain = self.generation_snapshots()?;
-            chain.reverse(); // index g - 1 == generation g
-            let snap_from = chain[(from_gen - 1) as usize].clone();
+            seg = crate::trace_io(|| {
+                self.previous(&seg)?
+                    .ok_or_else(|| bad("generation chain ended before from_gen"))
+            })?;
+        }
+        if seg.generation != from_gen {
+            return Err(whereat::at!(crate::SetError::Io(bad("generation chain"))));
+        }
+        let snap_from = seg;
+        let to_is_current = to_gen == self.snapshot.generation;
 
-            // Collect newest record (live or tombstone) for every key touched in (from_gen, to_gen].
-            let mut touched: BTreeMap<u64, Entry> = BTreeMap::new();
-            for gen_idx in (from_gen..to_gen).rev() {
-                let seg = chain[gen_idx as usize].clone();
-                let mut scan = Scan::new(seg);
-                while let Some(entry) = scan.next(self)? {
-                    touched.entry(entry.key).or_insert(entry);
+        // `delta_segments` is already newest-first (`to_gen` down to `from_gen + 1`).
+        let mut touched: BTreeMap<u64, Entry> = BTreeMap::new();
+        for delta_seg in delta_segments {
+            crate::check_stop(stop)?;
+            let mut scan = Scan::new(delta_seg);
+            while let Some(entry) = crate::trace_io(|| scan.next(self))? {
+                crate::check_stop(stop)?;
+                if !touched.contains_key(&entry.key) {
+                    if touched.len() >= max_changes {
+                        return Err(whereat::at!(crate::SetError::Io(bad(
+                            "diff touched key limit"
+                        ))));
+                    }
+                    let entry = if to_is_current { entry } else { entry.unbind() };
+                    touched.insert(entry.key, entry);
                 }
             }
+        }
 
-            let mut changes = Vec::new();
-            for (key, after) in touched {
-                let before = self.get_at(&snap_from, key)?;
-                match (before, after.tombstone) {
-                    (None, true) => {
-                        // Added and deleted within (from_gen, to_gen]: no net change.
+        let mut changes = Vec::new();
+        for (key, after) in touched {
+            crate::check_stop(stop)?;
+            // `before` belongs to `from_gen < to_gen <= current`, so keep it unbound from `self`.
+            let before = crate::trace_io(|| self.get_at(&snap_from, key))?.map(Entry::unbind);
+            match (before, after.tombstone) {
+                (None, true) => {
+                    // Added and deleted within (from_gen, to_gen]: no net change.
+                }
+                (None, false) => {
+                    changes
+                        .try_reserve(1)
+                        .map_err(|e| whereat::at!(crate::SetError::Io(allocation_error(e))))?;
+                    changes.push(KeyChange::Added {
+                        after: Box::new(after),
+                    });
+                }
+                (Some(before), true) => {
+                    changes
+                        .try_reserve(1)
+                        .map_err(|e| whereat::at!(crate::SetError::Io(allocation_error(e))))?;
+                    changes.push(KeyChange::Deleted {
+                        before: Box::new(before),
+                    });
+                }
+                (Some(before), false) => {
+                    let raw_changed = if before.length != after.length {
+                        Some(true)
+                    } else if before.checksum.algorithm() == after.checksum.algorithm() {
+                        Some(before.checksum != after.checksum)
+                    } else {
+                        None
+                    };
+                    if raw_changed == Some(false) && before.fields == after.fields {
+                        continue;
                     }
-                    (None, false) => {
-                        changes.push(KeyChange::Added {
-                            after: Box::new(after),
-                        });
-                    }
-                    (Some(before), true) => {
-                        changes.push(KeyChange::Deleted {
-                            before: Box::new(before),
-                        });
-                    }
-                    (Some(before), false) => {
-                        let raw_changed =
-                            before.length != after.length || before.checksum != after.checksum;
-                        if !raw_changed && before.fields == after.fields {
-                            continue;
-                        }
-                        let b_facets = before
-                            .fields
-                            .image_digests()
-                            .map_err(crate::SetError::into_io)?;
-                        let a_facets = after
-                            .fields
-                            .image_digests()
-                            .map_err(crate::SetError::into_io)?;
-                        let cmp_digest = |x: imij::Digest, y: imij::Digest| -> Option<bool> {
-                            (x.algorithm() == y.algorithm()).then_some(x != y)
-                        };
-                        let facets = match (b_facets, a_facets) {
-                            (Some(bf), Some(af)) => FacetChange {
-                                raw_changed,
-                                samples_changed: match (bf.samples(), af.samples()) {
-                                    (Some(bs), Some(as_)) => cmp_digest(bs, as_),
-                                    _ => None,
-                                },
-                                interpretation_changed: cmp_digest(
-                                    bf.interpretation(),
-                                    af.interpretation(),
-                                ),
-                                metadata_changed: cmp_digest(bf.metadata(), af.metadata()),
+                    let b_facets = before.fields.image_digests()?;
+                    let a_facets = after.fields.image_digests()?;
+                    let cmp_digest = |x: Digest, y: Digest| -> Option<bool> {
+                        (x.algorithm() == y.algorithm()).then_some(x != y)
+                    };
+                    let facets = match (b_facets, a_facets) {
+                        (Some(bf), Some(af)) => FacetChange {
+                            raw_changed,
+                            samples_changed: match (bf.samples(), af.samples()) {
+                                (Some(bs), Some(as_)) => cmp_digest(bs, as_),
+                                _ => None,
                             },
-                            _ => FacetChange {
-                                raw_changed,
-                                samples_changed: None,
-                                interpretation_changed: None,
-                                metadata_changed: None,
-                            },
-                        };
-                        changes.push(KeyChange::Modified {
-                            before: Box::new(before),
-                            after: Box::new(after),
-                            facets,
-                        });
-                    }
+                            interpretation_changed: cmp_digest(
+                                bf.interpretation(),
+                                af.interpretation(),
+                            ),
+                            metadata_changed: cmp_digest(bf.metadata(), af.metadata()),
+                        },
+                        _ => FacetChange {
+                            raw_changed,
+                            samples_changed: None,
+                            interpretation_changed: None,
+                            metadata_changed: None,
+                        },
+                    };
+                    changes
+                        .try_reserve(1)
+                        .map_err(|e| whereat::at!(crate::SetError::Io(allocation_error(e))))?;
+                    changes.push(KeyChange::Modified {
+                        before: Box::new(before),
+                        after: Box::new(after),
+                        facets,
+                    });
                 }
             }
-            Ok(changes)
-        })
+        }
+        Ok(changes)
     }
     pub(crate) fn upgrade_container_into<W: Write>(
         &mut self,
@@ -942,7 +1093,7 @@ impl<S: ReadAt> Reader<S> {
                 None => crate::Writer::new(sink),
                 Some(previous) => crate::Writer::append(sink, previous, previous.end())?,
             };
-            let mut writer = writer.with_hash_algorithm(segment.algo.clone())?;
+            let mut writer = writer.with_hash_algorithm(segment.algo)?;
             if let Some(provider) = self.hash_provider.clone() {
                 writer = writer.with_hash_provider(provider)?;
             }
@@ -1293,7 +1444,7 @@ impl<S: ReadAt> Reader<S> {
                 node,
                 level,
                 before,
-                &segment.algo,
+                segment.algo,
                 &mut self.unpacker,
                 self.hash_provider.as_deref(),
             )?;
@@ -1341,7 +1492,7 @@ impl<S: ReadAt> Reader<S> {
             heap: BinaryHeap::new(),
             ready: Vec::new(),
             end: self.snapshot.end,
-            root_hash: self.snapshot.root.hash.clone(),
+            root_hash: self.snapshot.root.hash,
             failed: false,
         };
         for i in 0..listing.states.len() {
@@ -1442,7 +1593,7 @@ impl<S: ReadAt> Reader<S> {
             cicp,
             filename,
             end: self.snapshot.end,
-            root_hash: self.snapshot.root.hash.clone(),
+            root_hash: self.snapshot.root.hash,
             failed: false,
         })
     }
@@ -1464,11 +1615,8 @@ impl<S: ReadAt> Reader<S> {
         self.check_public_entry(entry)
             .map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
         let mut buffer = [0; 64 * 1024];
-        let mut hash = entry
-            .checksum
-            .algorithm()
-            .start_hasher(self.hash_provider.as_deref())
-            .map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+        let mut hash = Hasher::try_new(entry.checksum.algorithm(), self.hash_provider.as_deref())
+            .map_err(|e| whereat::at!(crate::SetError::Io(hash_err(e))))?;
         let mut pos = 0;
         while pos < entry.length {
             crate::check_pulse(pulse)?;
@@ -1478,14 +1626,14 @@ impl<S: ReadAt> Reader<S> {
                 .read_exact_at(off, &mut buffer[..n])
                 .map_err(|e| whereat::at!(crate::SetError::Io(source_error(e))))?;
             hash.update(&buffer[..n])
-                .map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+                .map_err(|e| whereat::at!(crate::SetError::Io(hash_err(e))))?;
             out.write_all(&buffer[..n])
                 .map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
             pos += n as u64;
         }
         let got = hash
             .finish()
-            .map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+            .map_err(|e| whereat::at!(crate::SetError::Io(hash_err(e))))?;
         if got != entry.checksum {
             return Err(whereat::at!(crate::SetError::Io(bad(
                 "entry checksum mismatch"
@@ -1518,10 +1666,9 @@ impl<S: ReadAt> Reader<S> {
             let mut bytes = Vec::new();
             bytes.try_reserve_exact(len).map_err(io::Error::other)?;
             bytes.resize(len, 0);
-            let mut hash = entry
-                .checksum
-                .algorithm()
-                .start_hasher(self.hash_provider.as_deref())?;
+            let mut hash =
+                Hasher::try_new(entry.checksum.algorithm(), self.hash_provider.as_deref())
+                    .map_err(hash_err)?;
             // The caller has already accepted the complete entry in memory. One
             // positional read lets an HTTP ReadAt source use one range request.
             // Keep the digest check before exposing any of the returned bytes.
@@ -1530,8 +1677,8 @@ impl<S: ReadAt> Reader<S> {
                     .read_exact_at(entry.offset, &mut bytes)
                     .map_err(source_error)?;
             }
-            hash.update(&bytes)?;
-            if hash.finish()? != entry.checksum {
+            hash.update(&bytes).map_err(hash_err)?;
+            if hash.finish().map_err(hash_err)? != entry.checksum {
                 return Err(bad("entry checksum mismatch"));
             }
             Ok(bytes)
@@ -1593,7 +1740,7 @@ impl<S: ReadAt> Reader<S> {
             return Ok(Vec::new());
         }
         let mut total_bytes: usize = 0;
-        let mut unique: Vec<(u64, u64, ArchiveDigest)> = Vec::new();
+        let mut unique: Vec<(u64, u64, Digest)> = Vec::new();
         let mut slots =
             reserved(entries.len()).map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
         for entry in entries {
@@ -1615,7 +1762,7 @@ impl<S: ReadAt> Reader<S> {
                         "batch entries exceed caller byte limit"
                     )))
                 })?;
-            let key = (entry.offset, entry.length, entry.checksum.clone());
+            let key = (entry.offset, entry.length, entry.checksum);
             if let Some(pos) = unique.iter().position(|u| *u == key) {
                 slots.push(pos);
             } else {
@@ -1636,8 +1783,8 @@ impl<S: ReadAt> Reader<S> {
             if *len == 0 {
                 let empty = digest
                     .algorithm()
-                    .try_digest_io(&[], self.hash_provider.as_deref())
-                    .map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+                    .try_digest(&[], self.hash_provider.as_deref())
+                    .map_err(|e| whereat::at!(crate::SetError::Io(hash_err(e))))?;
                 if empty != *digest {
                     return Err(whereat::at!(crate::SetError::Io(bad(
                         "entry checksum mismatch"
@@ -1715,8 +1862,8 @@ impl<S: ReadAt> Reader<S> {
                 let digest = &unique[members[0]].2;
                 let got = digest
                     .algorithm()
-                    .try_digest_io(&buf, self.hash_provider.as_deref())
-                    .map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
+                    .try_digest(&buf, self.hash_provider.as_deref())
+                    .map_err(|e| whereat::at!(crate::SetError::Io(hash_err(e))))?;
                 if got != *digest {
                     return Err(whereat::at!(crate::SetError::Io(bad(
                         "entry checksum mismatch"
@@ -1727,14 +1874,14 @@ impl<S: ReadAt> Reader<S> {
             }
             for uid in members {
                 crate::check_stop(stop)?;
-                let (off, len, ref digest) = unique[uid];
+                let (off, len, digest) = unique[uid];
                 let rel = (off - start) as usize;
                 let slice = &buf[rel..rel + len as usize];
                 let got = digest
                     .algorithm()
-                    .try_digest_io(slice, self.hash_provider.as_deref())
-                    .map_err(|e| whereat::at!(crate::SetError::Io(e)))?;
-                if got != *digest {
+                    .try_digest(slice, self.hash_provider.as_deref())
+                    .map_err(|e| whereat::at!(crate::SetError::Io(hash_err(e))))?;
+                if got != digest {
                     return Err(whereat::at!(crate::SetError::Io(bad(
                         "entry checksum mismatch"
                     ))));
@@ -1836,7 +1983,7 @@ impl<S: ReadAt> Reader<S> {
             let access = ScopeAccess {
                 run,
                 entry_key: key,
-                entry_digest: entry.checksum().clone(),
+                entry_digest: entry.checksum(),
                 archive_generation: self.snapshot.generation(),
                 split_policy,
             };
@@ -1873,9 +2020,13 @@ impl<S: ReadAt> Reader<S> {
                 return Err(crate::policy::denied());
             }
             let provider = self.hash_provider.clone();
-            let mut nested =
-                Reader::open_inner(self.bounded_entry_source(&entry), MAX_PAGE as u64, provider)
-                    .map_err(crate::SetError::into_io)?;
+            let mut nested = Reader::open_inner(
+                self.bounded_entry_source(&entry),
+                MAX_PAGE as u64,
+                Limits::default(),
+                provider,
+            )
+            .map_err(crate::SetError::into_io)?;
             nested.audit_receipt = Some(receipt);
             Ok(nested)
         })
@@ -1899,7 +2050,7 @@ fn validate_page(
     node: &Node,
     level: u8,
     before: u64,
-    algo: &ArchiveAlgorithm,
+    algo: HashAlgorithm,
     unpacker: &mut imij::byte_pack::MinlzUnpacker,
     provider: Option<&dyn HashProvider>,
 ) -> io::Result<Page> {
@@ -1907,7 +2058,7 @@ fn validate_page(
         || node.len > MAX_PAGE as u64
         || add(node.offset, node.len)? > before
         || bytes.len() as u64 != node.len
-        || node.hash != algo.try_digest_io(bytes, provider)?
+        || node.hash != algo.try_digest(bytes, provider).map_err(hash_err)?
     {
         return Err(bad("index page bounds/checksum"));
     }
@@ -1974,7 +2125,7 @@ fn read_page<S: ReadAt>(
         node,
         level,
         snapshot.before(),
-        &snapshot.algo,
+        snapshot.algo,
         unpacker,
         provider,
     )?;
@@ -2159,7 +2310,7 @@ pub struct DimensionListing {
     cicp: Option<u32>,
     filename: Option<String>,
     end: u64,
-    root_hash: ArchiveDigest,
+    root_hash: Digest,
     failed: bool,
 }
 impl DimensionListing {
@@ -2222,7 +2373,7 @@ pub struct Listing {
     heap: BinaryHeap<Reverse<(u64, usize)>>,
     ready: Vec<Option<Entry>>,
     end: u64,
-    root_hash: ArchiveDigest,
+    root_hash: Digest,
     failed: bool,
 }
 impl Listing {
@@ -2328,7 +2479,7 @@ mod structural_tests {
 
     #[test]
     fn packed_page_requires_one_bounded_direct_page() {
-        let algorithm = ArchiveAlgorithm::default();
+        let algorithm = HashAlgorithm::DEFAULT;
         let mut packer = imij::byte_pack::MinlzPacker::default();
         let pack = |packer: &mut imij::byte_pack::MinlzPacker, page: &[u8]| {
             let mut bytes = vec![PACKED_PAGE];
@@ -2350,7 +2501,7 @@ mod structural_tests {
                 &node,
                 level,
                 MAX_PAGE as u64,
-                &algorithm,
+                algorithm,
                 &mut imij::byte_pack::MinlzUnpacker::new(),
                 None,
             )
@@ -2409,9 +2560,7 @@ mod structural_tests {
                 offset,
                 length: 1,
                 head: 0,
-                checksum: ArchiveDigest::from(imij::Digest::xxh3_128(
-                    &bytes[offset as usize..offset as usize + 1],
-                )),
+                checksum: imij::Digest::xxh3_128(&bytes[offset as usize..offset as usize + 1]),
                 fields: crate::BlobMetadata {
                     summary: Summary::default(),
                     metadata,
@@ -2422,7 +2571,7 @@ mod structural_tests {
                 max: Some(if wrong_max && i == 0 { 0 } else { i + 1 }),
                 offset: bytes.len() as u64,
                 len: data.len() as u64,
-                hash: imij::Digest::xxh3_128(&data).into(),
+                hash: imij::Digest::xxh3_128(&data),
                 bounds: None,
                 cicp_bounds: None,
                 filename_bounds: None,
@@ -2453,7 +2602,7 @@ mod structural_tests {
             max: None,
             offset: bytes.len() as u64,
             len: branch.len() as u64,
-            hash: imij::Digest::xxh3_128(&branch).into(),
+            hash: imij::Digest::xxh3_128(&branch),
             bounds: None,
             cicp_bounds: None,
             filename_bounds: None,
@@ -2466,7 +2615,7 @@ mod structural_tests {
             2,
             1,
             1,
-            ArchiveAlgorithm::default(),
+            HashAlgorithm::DEFAULT,
             None,
             None,
             None,
@@ -2519,7 +2668,7 @@ mod structural_tests {
             offset: 0,
             length: 1,
             head: 0,
-            checksum: ArchiveDigest::from(imij::Digest::xxh3_128(b"x")),
+            checksum: imij::Digest::xxh3_128(b"x"),
             fields: crate::BlobMetadata {
                 summary,
                 metadata: crate::EntryMetadata::default(),
@@ -2530,7 +2679,7 @@ mod structural_tests {
             max: Some(1),
             offset: 1,
             len: bytes.len() as u64,
-            hash: imij::Digest::xxh3_128(&bytes).into(),
+            hash: imij::Digest::xxh3_128(&bytes),
             bounds: None,
             cicp_bounds: Some(CicpBounds { min: 0, max: 0 }),
             filename_bounds: None,
@@ -2541,7 +2690,7 @@ mod structural_tests {
                 &node,
                 0,
                 node.offset + node.len,
-                &ArchiveAlgorithm::default(),
+                HashAlgorithm::DEFAULT,
                 &mut imij::byte_pack::MinlzUnpacker::new(),
                 None,
             )
@@ -2560,7 +2709,7 @@ mod structural_tests {
             offset: 0,
             length: 1,
             head: 0,
-            checksum: ArchiveDigest::from(imij::Digest::xxh3_128(b"x")),
+            checksum: imij::Digest::xxh3_128(b"x"),
             fields: crate::BlobMetadata {
                 summary: Summary::default(),
                 metadata,
@@ -2571,7 +2720,7 @@ mod structural_tests {
             max: Some(1),
             offset: 1,
             len: bytes.len() as u64,
-            hash: imij::Digest::xxh3_128(&bytes).into(),
+            hash: imij::Digest::xxh3_128(&bytes),
             bounds: None,
             cicp_bounds: None,
             filename_bounds: Some(FilenameBounds { min: 0, max: 0 }),
@@ -2582,7 +2731,7 @@ mod structural_tests {
                 &node,
                 0,
                 node.offset + node.len,
-                &ArchiveAlgorithm::default(),
+                HashAlgorithm::DEFAULT,
                 &mut imij::byte_pack::MinlzUnpacker::new(),
                 None,
             )

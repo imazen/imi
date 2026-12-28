@@ -106,16 +106,10 @@ impl SequenceIndexRef {
                 return Ok(None);
             };
             let binding = BlobRef::decode(value)?;
-            let checksum = binding.checksum.as_standard().ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "sequence index requires a registered digest algorithm (1..=5)",
-                )
-            })?;
             let result = Self {
                 key: binding.key,
                 length: binding.length,
-                checksum,
+                checksum: binding.checksum,
             };
             if result.length < HEADER + RECORD
                 || ![RECORD, RECORD + 16, RECORD + 32]
@@ -135,7 +129,7 @@ impl SequenceIndexRef {
             let binding = BlobRef {
                 key: self.key,
                 length: self.length,
-                checksum: crate::ArchiveDigest::from(self.checksum),
+                checksum: self.checksum,
             };
             let mut candidate = metadata.clone();
             candidate.insert(KEY.into(), binding.encode());
@@ -159,15 +153,10 @@ impl SequenceIndexRef {
                 .get(self.key)
                 .map_err(crate::SetError::into_io)?
                 .ok_or_else(|| bad("missing sequence index"))?;
-            if entry.len() != self.length || *entry.checksum() != self.checksum {
+            if entry.len() != self.length || entry.checksum() != self.checksum {
                 return Err(bad("sequence index replacement differs"));
             }
-            let image_digest = image.checksum().as_standard().ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "sequence index requires a registered digest algorithm (1..=5)",
-                )
-            })?;
+            let image_digest = image.checksum();
             let provider = archive.shared_hash_provider();
             SequenceIndex::open_with_provider(
                 archive
@@ -712,14 +701,7 @@ impl<W: Write> Writer<W> {
                 .checked_mul(record_len)
                 .and_then(|n| n.checked_add(HEADER))
                 .ok_or_else(|| bad("sequence index size"))?;
-            let algo = self.hash_algorithm().standard().ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "sequence index requires a registered digest algorithm (1..=5)",
-                )
-            })?;
-            let provider = self.hash_provider().map(|_| ()).is_some();
-            let _ = provider;
+            let algo = self.hash_algorithm();
             let image_digest = algo
                 .try_digest(image, self.hash_provider())
                 .map_err(hash_err)?;

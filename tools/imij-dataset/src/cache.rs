@@ -298,13 +298,7 @@ impl DiskCache {
         let mut file = File::open(self.path(slot)).map_err(traced)?;
         file.seek(SeekFrom::Start(start)).map_err(traced)?;
         let expected = entry.checksum();
-        let algo = expected.algorithm().standard().ok_or_else(|| {
-            traced(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "dataset cache requires a registered digest algorithm (1..=5)",
-            ))
-        })?;
-        let mut hash = imij::Hasher::try_new(algo, None).map_err(traced)?;
+        let mut hash = imij::Hasher::try_new(expected.algorithm(), None).map_err(traced)?;
         for chunk in data.chunks_mut(64 * 1024) {
             check_stop(pulse)?;
             file.read_exact(chunk).map_err(traced)?;

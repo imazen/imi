@@ -54,7 +54,7 @@ pub struct EvaluationRun<'a> {
 pub struct ScopeAccess<'a> {
     pub run: EvaluationRun<'a>,
     pub entry_key: u64,
-    pub entry_digest: crate::ArchiveDigest,
+    pub entry_digest: crate::Digest,
     pub archive_generation: u64,
     pub split_policy: &'a str,
 }

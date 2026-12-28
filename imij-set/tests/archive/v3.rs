@@ -1,20 +1,23 @@
 //! Comprehensive tests for `IMIJSET\x03`: hash-chained generations, retired v2
 //! fail-closed rejection and isolated `rewrite_v2_to_v3`, explicit tombstones,
-//! time-travel open, optional `commit_meta` + detached DI signatures (including
-//! 50 KiB PQ envelopes), custom named algorithms (`algo_id = 255`), and
-//! zero-decode 4-facet diffing.
+//! `OpenOptions` + time-travel open, optional `commit_meta` + hardened hybrid
+//! detached DI signatures (Ed25519 + 50 KiB PQ `SLH-DSA`, strip/dup rejection,
+//! `verify_commit_and_chain`), `Writer::append` / `compact` algorithm safety,
+//! and bounded zero-decode 4-facet diffing.
 
 use imij::planes::{ReadAt, SliceReader};
 use imij::v4::CheckDescriptor;
 use imij::{
-    Channels, Chunk, Cicp, HashAlgorithm, HashProvider, HashStream, ImageInfo, ImiEncoderConfig,
-    Limits as ImageLimits, Metadata, SampleType, add_pixel_checksum_with, image_digests,
+    Channels, Chunk, Cicp, Digest, HashAlgorithm, HashProvider, HashStream, ImageInfo,
+    ImiEncoderConfig, Limits as ImageLimits, Metadata, SampleType, add_pixel_checksum_with,
+    image_digests,
 };
 use imij_set::{
-    ArchiveAlgorithm, BlobMetadata, BlobRef, CommitMetadata, CommitSignature, CommitSigner,
-    CommitVerifier, EntryMetadata, IndexPlacement, KeyChange, Reader, SetError, Summary, Value,
-    Writer, compact, rewrite_v2_to_v3, rewrite_v2_to_v3_with_stop, upgrade_container,
+    BlobMetadata, CommitMetadata, CommitSignature, CommitSigner, CommitVerifier, EntryMetadata,
+    IndexPlacement, KeyChange, Limits, OpenOptions, Reader, SetError, Summary, Value, Writer,
+    compact, rewrite_v2_to_v3, rewrite_v2_to_v3_with_stop, upgrade_container,
 };
+use std::collections::BTreeSet;
 use std::io;
 use std::ops::Range;
 use std::sync::Arc;
@@ -80,20 +83,6 @@ impl HashProvider for TestProvider {
                 width: 64,
                 buf: Vec::new(),
             }))),
-            255 if desc.parameters == b"sha3-512-test" && desc.result_bytes == 64 => {
-                Ok(Some(Box::new(XofTestStream {
-                    tag: b"custom-sha3-512\0".to_vec(),
-                    width: 64,
-                    buf: Vec::new(),
-                })))
-            }
-            255 if desc.parameters == b"custom-20" && desc.result_bytes == 20 => {
-                Ok(Some(Box::new(XofTestStream {
-                    tag: b"custom-20\0".to_vec(),
-                    width: 20,
-                    buf: Vec::new(),
-                })))
-            }
             _ => Ok(None),
         }
     }
@@ -156,9 +145,10 @@ fn hash_chain_verifies_mixed_algorithms_and_rejects_history_rewrite() {
     assert_eq!(s4.prev_footer_digest().unwrap().as_bytes().len(), 64);
     assert_eq!(s4.footer_digest().as_bytes().len(), 64);
 
-    let mut reader =
-        Reader::open_with_provider(SliceReader::new(&archive), 64 * 1024, Arc::clone(&provider))
-            .unwrap();
+    let mut reader = OpenOptions::new()
+        .hash_provider(Arc::clone(&provider))
+        .open(SliceReader::new(&archive))
+        .unwrap();
     let chain = reader.verify_generation_chain().unwrap();
     assert_eq!(chain.len(), 4);
     assert_eq!(
@@ -182,12 +172,10 @@ fn hash_chain_verifies_mixed_algorithms_and_rejects_history_rewrite() {
     tampered[..forged_gen1.len()].copy_from_slice(&forged_gen1);
 
     // Gen 4 opens (latest footer itself is intact), but ANY traversal back through gen 1 MUST FAIL.
-    let mut bad = Reader::open_with_provider(
-        SliceReader::new(&tampered),
-        64 * 1024,
-        Arc::clone(&provider),
-    )
-    .unwrap();
+    let mut bad = OpenOptions::new()
+        .hash_provider(Arc::clone(&provider))
+        .open(SliceReader::new(&tampered))
+        .unwrap();
     let err = bad.verify_generation_chain().unwrap_err();
     assert!(
         err.to_string().contains("hash chain mismatch"),
@@ -196,13 +184,11 @@ fn hash_chain_verifies_mixed_algorithms_and_rejects_history_rewrite() {
     assert!(bad.get(1).is_err());
     assert!(bad.listing().is_err());
     assert!(
-        Reader::open_at_generation_with_provider(
-            SliceReader::new(&tampered),
-            1,
-            64 * 1024,
-            Some(Arc::clone(&provider))
-        )
-        .is_err()
+        OpenOptions::new()
+            .hash_provider(Arc::clone(&provider))
+            .at_generation(1)
+            .open(SliceReader::new(&tampered))
+            .is_err()
     );
 }
 
@@ -344,16 +330,17 @@ fn retired_v2_archives_fail_closed_on_reader_and_rewrite_cleanly_to_v3() {
     );
 
     // Multi-gen wide-digest v2 MUST fail closed on Reader::open & Reader::recover!
-    let err = Reader::open_with_provider(
-        SliceReader::new(&v2_bytes),
-        64 * 1024,
-        Arc::clone(&provider),
-    )
-    .err()
-    .unwrap();
+    let err = OpenOptions::new()
+        .hash_provider(Arc::clone(&provider))
+        .open(SliceReader::new(&v2_bytes))
+        .err()
+        .unwrap();
     assert_eq!(err.error().kind(), io::ErrorKind::Unsupported);
     assert!(
-        Reader::recover_with_provider(SliceReader::new(&v2_bytes), 4096, Arc::clone(&provider))
+        OpenOptions::new()
+            .hash_provider(Arc::clone(&provider))
+            .recover(4096)
+            .open(SliceReader::new(&v2_bytes))
             .is_err()
     );
 
@@ -367,24 +354,22 @@ fn retired_v2_archives_fail_closed_on_reader_and_rewrite_cleanly_to_v3() {
     .unwrap();
     assert_eq!(v3_snap.format_version(), 3);
     assert_eq!(v3_snap.generation(), 3);
-    assert_eq!(*v3_snap.algorithm(), HashAlgorithm::Sha512);
+    assert_eq!(v3_snap.algorithm(), HashAlgorithm::Sha512);
     // Upgraded SHA-512 footer now carries FULL 64-byte root & prev_footer digests!
     assert_eq!(v3_snap.root_digest().as_bytes().len(), 64);
     assert_eq!(v3_snap.prev_footer_digest().unwrap().as_bytes().len(), 64);
 
     // Rewritten v3 opens, verifies the full hash chain, preserves attachments & time-travel!
-    let mut r3 = Reader::open_with_provider(
-        SliceReader::new(&v3_bytes),
-        64 * 1024,
-        Arc::clone(&provider),
-    )
-    .unwrap();
+    let mut r3 = OpenOptions::new()
+        .hash_provider(Arc::clone(&provider))
+        .open(SliceReader::new(&v3_bytes))
+        .unwrap();
     let chain = r3.verify_generation_chain().unwrap();
     assert_eq!(chain.len(), 3);
     assert!(chain.iter().all(|s| s.format_version() == 3));
-    assert_eq!(*chain[0].algorithm(), HashAlgorithm::Xxh3_128);
-    assert_eq!(*chain[1].algorithm(), HashAlgorithm::Blake3_256);
-    assert_eq!(*chain[2].algorithm(), HashAlgorithm::Sha512);
+    assert_eq!(chain[0].algorithm(), HashAlgorithm::Xxh3_128);
+    assert_eq!(chain[1].algorithm(), HashAlgorithm::Blake3_256);
+    assert_eq!(chain[2].algorithm(), HashAlgorithm::Sha512);
 
     // Latest view checks
     let e10 = r3.get(10).unwrap().unwrap();
@@ -402,13 +387,11 @@ fn retired_v2_archives_fail_closed_on_reader_and_rewrite_cleanly_to_v3() {
     );
 
     // Time-travel to gen 1 recovers pre-replacement key 10!
-    let mut r1 = Reader::open_at_generation_with_provider(
-        SliceReader::new(&v3_bytes),
-        1,
-        64 * 1024,
-        Some(Arc::clone(&provider)),
-    )
-    .unwrap();
+    let mut r1 = OpenOptions::new()
+        .hash_provider(Arc::clone(&provider))
+        .at_generation(1)
+        .open(SliceReader::new(&v3_bytes))
+        .unwrap();
     let old10 = r1.get(10).unwrap().unwrap();
     assert_eq!(
         r1.read_entry_bounded(&old10, 64).unwrap(),
@@ -581,7 +564,10 @@ fn tombstones_hide_keys_preserve_time_travel_and_gc_on_compaction() {
         assert_eq!(cicps, vec![1]);
 
         // Time-travel to gen 1: all keys 1..=4 exist with original values!
-        let mut r1 = Reader::open_at_generation(SliceReader::new(&archive), 1).unwrap();
+        let mut r1 = OpenOptions::new()
+            .at_generation(1)
+            .open(SliceReader::new(&archive))
+            .unwrap();
         assert_eq!(r1.snapshot().generation(), 1);
         let e2 = r1.get(2).unwrap().unwrap();
         assert_eq!(r1.read_entry_bounded(&e2, 32).unwrap(), b"gen1-key2");
@@ -590,8 +576,10 @@ fn tombstones_hide_keys_preserve_time_travel_and_gc_on_compaction() {
         assert!(r1.get(5).unwrap().is_none());
 
         // Time-travel by commit digest to gen 2: key 2 deleted, key 4 still alive!
-        let mut r2 =
-            Reader::open_at_commit(SliceReader::new(&archive), s2.footer_digest()).unwrap();
+        let mut r2 = OpenOptions::new()
+            .at_commit(s2.footer_digest())
+            .open(SliceReader::new(&archive))
+            .unwrap();
         assert_eq!(r2.snapshot().generation(), 2);
         assert!(r2.get(2).unwrap().is_none());
         assert!(r2.get(4).unwrap().is_some());
@@ -604,10 +592,25 @@ fn tombstones_hide_keys_preserve_time_travel_and_gc_on_compaction() {
         assert!(pinned1.read_entry_bounded(&gen3_entry5, 32).is_err());
 
         // Invalid generation / unknown commit fail closed.
-        assert!(Reader::open_at_generation(SliceReader::new(&archive), 0).is_err());
-        assert!(Reader::open_at_generation(SliceReader::new(&archive), 4).is_err());
-        let bogus = imij_set::ArchiveDigest::from(imij::Digest::xxh3_128(b"nonexistent"));
-        assert!(Reader::open_at_commit(SliceReader::new(&archive), &bogus).is_err());
+        assert!(
+            OpenOptions::new()
+                .at_generation(0)
+                .open(SliceReader::new(&archive))
+                .is_err()
+        );
+        assert!(
+            OpenOptions::new()
+                .at_generation(4)
+                .open(SliceReader::new(&archive))
+                .is_err()
+        );
+        let bogus = Digest::xxh3_128(b"nonexistent");
+        assert!(
+            OpenOptions::new()
+                .at_commit(bogus)
+                .open(SliceReader::new(&archive))
+                .is_err()
+        );
 
         // Compaction garbage-collects tombstones completely.
         let mut r3_fresh = Reader::open(SliceReader::new(&archive)).unwrap();
@@ -622,7 +625,10 @@ fn tombstones_hide_keys_preserve_time_travel_and_gc_on_compaction() {
         // upgrade_container preserves all 3 generations including tombstones!
         let (upgraded, u_snap) = upgrade_container(&mut r3_fresh, Vec::new()).unwrap();
         assert_eq!(u_snap.generation(), 3);
-        let mut ru1 = Reader::open_at_generation(SliceReader::new(&upgraded), 1).unwrap();
+        let mut ru1 = OpenOptions::new()
+            .at_generation(1)
+            .open(SliceReader::new(&upgraded))
+            .unwrap();
         assert!(ru1.get(2).unwrap().is_some());
         let mut ru3 = Reader::open(SliceReader::new(&upgraded)).unwrap();
         assert!(ru3.get(2).unwrap().is_none());
@@ -687,27 +693,43 @@ impl CommitSigner for MockSigner {
     }
 }
 
+/// Hybrid-policy verifier: verifies every present signature AND requires
+/// every `(scheme, key_id)` in `required` to be present and valid, defeating
+/// hybrid PQ signature-stripping downgrade attacks!
 struct MockVerifier {
     signers: Vec<Arc<MockSigner>>,
+    required_schemes: Vec<String>,
 }
 
 impl CommitVerifier for MockVerifier {
-    fn verify(&self, payload: &[u8], signature: &CommitSignature) -> io::Result<()> {
-        let Some(signer) = self
-            .signers
-            .iter()
-            .find(|s| s.scheme == signature.scheme() && s.key_id == signature.key_id())
-        else {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "unknown commit signing key",
-            ));
-        };
-        if signer.compute_sig(payload) != signature.signature() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "detached commit signature mismatch",
-            ));
+    fn verify(&self, payload: &[u8], signatures: &[CommitSignature]) -> io::Result<()> {
+        let mut verified_schemes = BTreeSet::new();
+        for signature in signatures {
+            let Some(signer) = self
+                .signers
+                .iter()
+                .find(|s| s.scheme == signature.scheme() && s.key_id == signature.key_id())
+            else {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "unknown commit signing key",
+                ));
+            };
+            if signer.compute_sig(payload) != signature.signature() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "detached commit signature mismatch",
+                ));
+            }
+            verified_schemes.insert(signature.scheme().to_owned());
+        }
+        for req in &self.required_schemes {
+            if !verified_schemes.contains(req) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("missing required hybrid signature scheme {req}"),
+                ));
+            }
         }
         Ok(())
     }
@@ -728,9 +750,29 @@ fn commit_metadata_and_hybrid_pq_signatures_authenticate_and_detect_forgery() {
         sig_len: 49_856,
         secret: b"pq-secret-material".to_vec(),
     });
-    let verifier = MockVerifier {
+    let hybrid_verifier = MockVerifier {
         signers: vec![Arc::clone(&ed25519), Arc::clone(&slh_dsa)],
+        required_schemes: vec!["ed25519".into(), "slh-dsa-sha2-256f".into()],
     };
+    let ed_signer: Arc<dyn CommitSigner> = ed25519;
+    let pq_signer: Arc<dyn CommitSigner> = slh_dsa;
+
+    // Duplicate (scheme, key_id) signers MUST be rejected eagerly!
+    assert!(
+        Writer::new(Vec::new())
+            .with_commit_signer(Arc::clone(&ed_signer))
+            .unwrap()
+            .with_commit_signer(Arc::clone(&ed_signer))
+            .is_err()
+    );
+
+    // Completely empty CommitMetadata without signers emits no commit_meta blob.
+    let (_, empty_cm_snap) = Writer::new(Vec::new())
+        .with_commit_metadata(CommitMetadata::new())
+        .unwrap()
+        .finish()
+        .unwrap();
+    assert!(!empty_cm_snap.has_commit_metadata());
 
     let meta = CommitMetadata::new()
         .with_timestamp_unix_ms(1_735_300_000_123)
@@ -758,9 +800,9 @@ fn commit_metadata_and_hybrid_pq_signatures_authenticate_and_detect_forgery() {
         .unwrap()
         .with_commit_metadata(meta.clone())
         .unwrap()
-        .with_commit_signer(ed25519)
+        .with_commit_signer(Arc::clone(&ed_signer))
         .unwrap()
-        .with_commit_signer(slh_dsa)
+        .with_commit_signer(Arc::clone(&pq_signer))
         .unwrap();
     w.insert(1, 5, 0, Summary::default(), &mut b"frame".as_slice())
         .unwrap();
@@ -770,7 +812,10 @@ fn commit_metadata_and_hybrid_pq_signatures_authenticate_and_detect_forgery() {
     assert!(snap.commit_metadata_digest().is_some());
 
     let mut reader = Reader::open(SliceReader::new(&archive)).unwrap();
-    let verified = reader.verify_commit_signatures(&verifier).unwrap();
+    let (verified, chain) = reader
+        .verify_commit_and_chain(&hybrid_verifier, true)
+        .unwrap();
+    assert_eq!(chain.len(), 1);
     assert_eq!(verified.timestamp_unix_ms(), Some(1_735_300_000_123));
     assert_eq!(verified.author(), Some("Lilith River <lilith@imazen.io>"));
     assert_eq!(
@@ -784,23 +829,77 @@ fn commit_metadata_and_hybrid_pq_signatures_authenticate_and_detect_forgery() {
     assert_eq!(verified.signatures()[1].scheme(), "slh-dsa-sha2-256f");
     assert_eq!(verified.signatures()[1].signature().len(), 49_856);
 
-    // Tampering a single byte inside the commit_meta blob fails digest check!
+    // Hybrid PQ-strip downgrade check: archive signed ONLY with ed25519 is rejected by hybrid_verifier!
+    let mut ed_only_w = Writer::new(Vec::new())
+        .with_hash_algorithm(HashAlgorithm::Blake3_256)
+        .unwrap()
+        .with_commit_signer(Arc::clone(&ed_signer))
+        .unwrap();
+    ed_only_w
+        .insert(1, 5, 0, Summary::default(), &mut b"frame".as_slice())
+        .unwrap();
+    let (ed_only_archive, _) = ed_only_w.finish().unwrap();
+    let mut ed_r = Reader::open(SliceReader::new(&ed_only_archive)).unwrap();
+    let err = ed_r.verify_commit_signatures(&hybrid_verifier).unwrap_err();
+    assert_eq!(err.error().kind(), io::ErrorKind::PermissionDenied);
+
+    // Mixed XXH3-128 gen 1 -> signed BLAKE3-256 gen 2:
+    // verify_commit_and_chain(require_cryptographic_chain = true) MUST fail closed!
+    let mut w_weak = Writer::new(Vec::new())
+        .with_hash_algorithm(HashAlgorithm::Xxh3_128)
+        .unwrap();
+    w_weak
+        .insert(1, 3, 0, Summary::default(), &mut b"old".as_slice())
+        .unwrap();
+    let (mut mixed_chain, s_weak) = w_weak.finish().unwrap();
+    let start = mixed_chain.len() as u64;
+    let mut w_strong = Writer::append(&mut mixed_chain, &s_weak, start)
+        .unwrap()
+        .with_hash_algorithm(HashAlgorithm::Blake3_256)
+        .unwrap()
+        .with_commit_signer(Arc::clone(&ed_signer))
+        .unwrap()
+        .with_commit_signer(Arc::clone(&pq_signer))
+        .unwrap();
+    w_strong
+        .insert(2, 3, 0, Summary::default(), &mut b"new".as_slice())
+        .unwrap();
+    w_strong.finish().unwrap();
+    let mut r_mixed = Reader::open(SliceReader::new(&mixed_chain)).unwrap();
+    assert!(
+        r_mixed
+            .verify_commit_and_chain(&hybrid_verifier, false)
+            .is_ok()
+    );
+    let err = r_mixed
+        .verify_commit_and_chain(&hybrid_verifier, true)
+        .unwrap_err();
+    assert_eq!(err.error().kind(), io::ErrorKind::PermissionDenied);
+
+    // Tampering a single byte inside the commit_meta blob fails BOTH commit_metadata() AND verify_generation_chain()!
     let mut tampered_cm = archive.clone();
     let cm_byte = archive.len() - snap.footer_len() as usize - 10;
     tampered_cm[cm_byte] ^= 1;
     let mut bad_r = Reader::open(SliceReader::new(&tampered_cm)).unwrap();
     assert!(bad_r.commit_metadata().is_err());
-    assert!(bad_r.verify_commit_signatures(&verifier).is_err());
+    assert!(bad_r.verify_generation_chain().is_err());
+    assert!(bad_r.verify_commit_signatures(&hybrid_verifier).is_err());
 
     // Wrong verifier rejects valid signatures.
-    let wrong_verifier = MockVerifier { signers: vec![] };
+    let wrong_verifier = MockVerifier {
+        signers: vec![],
+        required_schemes: vec![],
+    };
     assert!(reader.verify_commit_signatures(&wrong_verifier).is_err());
 
     // Torn append after a signed commit recovers cleanly AND signatures still verify!
     let mut torn = archive.clone();
     torn.extend_from_slice(&[0xFF; 512]);
     let mut rec = Reader::recover(SliceReader::new(&torn), 4096).unwrap();
-    assert_eq!(rec.verify_commit_signatures(&verifier).unwrap(), verified);
+    assert_eq!(
+        rec.verify_commit_signatures(&hybrid_verifier).unwrap(),
+        verified
+    );
 
     // upgrade_container retains unsigned commit metadata and drops stale signatures.
     let (upgraded, _) = upgrade_container(&mut reader, Vec::new()).unwrap();
@@ -810,112 +909,145 @@ fn commit_metadata_and_hybrid_pq_signatures_authenticate_and_detect_forgery() {
     assert_eq!(up_meta.message(), verified.message());
     assert_eq!(up_meta.timestamp_unix_ms(), verified.timestamp_unix_ms());
     assert!(up_meta.signatures().is_empty());
-    assert!(up_r.verify_commit_signatures(&verifier).is_err());
+    assert!(up_r.verify_commit_signatures(&hybrid_verifier).is_err());
 }
 
 // ---------------------------------------------------------------------------
-// 5. Custom named algorithm (algo_id = 255 + ASCII name + 1..=64 width)
+// 5. Algorithm inheritance on append, non-downgrading compact, >64 segments
 // ---------------------------------------------------------------------------
 
 #[test]
-fn custom_named_algorithm_255_roundtrips_with_provider_and_fails_without() {
-    let provider: Arc<dyn HashProvider> = Arc::new(TestProvider);
-
-    // Invalid names / widths fail closed.
-    assert!(ArchiveAlgorithm::custom("", 32).is_err());
-    assert!(ArchiveAlgorithm::custom("UPPER", 32).is_err());
-    assert!(ArchiveAlgorithm::custom("sha3-512", 0).is_err());
-    assert!(ArchiveAlgorithm::custom("sha3-512", 65).is_err());
-
-    for (name, width) in [("sha3-512-test", 64usize), ("custom-20", 20usize)] {
-        let custom = ArchiveAlgorithm::custom(name, width).unwrap();
-        assert_eq!(custom.wire(), 255);
-        assert_eq!(custom.width(), width);
-        assert_eq!(custom.name(), name);
-        assert!(custom.standard().is_none());
-
-        let mut w = Writer::new(Vec::new())
-            .with_hash_algorithm(custom.clone())
-            .unwrap()
-            .with_hash_provider(Arc::clone(&provider))
-            .unwrap();
-        let target = w
-            .insert_blob(1, &BlobMetadata::default(), b"target-payload")
-            .unwrap();
-        let link_meta = BlobMetadata::default()
-            .with_attachment("ref", target.clone())
-            .unwrap();
-        w.insert_blob(2, &link_meta, b"referrer-payload").unwrap();
-        // Also test BlobRef::for_bytes_with_provider for custom algorithms!
-        let direct_ref = BlobRef::for_bytes_with_provider(
-            1,
-            custom.clone(),
-            b"target-payload",
-            Some(&*provider),
-        )
+fn append_inherits_algorithm_compact_keeps_newest_and_open_options_handles_70_generations() {
+    // Gen 1: BLAKE3-256
+    let mut w1 = Writer::new(Vec::new())
+        .with_hash_algorithm(HashAlgorithm::Blake3_256)
         .unwrap();
-        assert_eq!(direct_ref, target);
-        // Span >1 leaf (300 entries total).
-        for key in 3..=300u64 {
-            w.insert(
-                key,
-                8,
-                0,
-                Summary::default(),
-                &mut key.to_le_bytes().as_slice(),
-            )
-            .unwrap();
+    w1.insert(1, 3, 0, Summary::default(), &mut b"one".as_slice())
+        .unwrap();
+    let (mut archive, s1) = w1.finish().unwrap();
+
+    // Gen 2: Writer::append WITHOUT with_hash_algorithm MUST inherit BLAKE3-256 (not XXH3-128)!
+    let start = archive.len() as u64;
+    let mut w2 = Writer::append(&mut archive, &s1, start).unwrap();
+    assert_eq!(w2.hash_algorithm(), HashAlgorithm::Blake3_256);
+    w2.insert(2, 3, 0, Summary::default(), &mut b"two".as_slice())
+        .unwrap();
+    let (_, s2) = w2.finish().unwrap();
+    assert_eq!(s2.algorithm(), HashAlgorithm::Blake3_256);
+
+    // Mixed archive (gen 1 XXH3-128 -> gen 2 BLAKE3-256): compact() MUST preserve BLAKE3-256!
+    let mut wm1 = Writer::new(Vec::new())
+        .with_hash_algorithm(HashAlgorithm::Xxh3_128)
+        .unwrap();
+    wm1.insert(1, 4, 0, Summary::default(), &mut b"same".as_slice())
+        .unwrap();
+    let (mut mixed, sm1) = wm1.finish().unwrap();
+    let start = mixed.len() as u64;
+    let mut wm2 = Writer::append(&mut mixed, &sm1, start)
+        .unwrap()
+        .with_hash_algorithm(HashAlgorithm::Blake3_256)
+        .unwrap();
+    // Re-insert byte-identical payload under BLAKE3-256 to also test diff_generations cross-algo raw_changed!
+    wm2.insert(1, 4, 0, Summary::default(), &mut b"same".as_slice())
+        .unwrap();
+    wm2.insert(2, 3, 0, Summary::default(), &mut b"two".as_slice())
+        .unwrap();
+    wm2.finish().unwrap();
+    let mut rm = Reader::open(SliceReader::new(&mixed)).unwrap();
+    let diff = rm.diff_generations(1, 2).unwrap();
+    match &diff[0] {
+        KeyChange::Modified { facets, .. } => {
+            // Same length, different archive algorithm -> raw_changed MUST be None (not false positive true)!
+            assert_eq!(facets.raw_changed, None);
+            assert!(!facets.is_recompression_only());
         }
-        let (mut archive, s1) = w.finish().unwrap();
-        assert_eq!(*s1.algorithm(), custom);
-        assert_eq!(s1.footer_digest().as_bytes().len(), width);
-
-        // Without provider -> Unsupported!
-        let err = Reader::open(SliceReader::new(&archive)).err().unwrap();
-        assert_eq!(err.error().kind(), io::ErrorKind::Unsupported);
-
-        // Append gen 2 using the same custom algorithm.
-        let start = archive.len() as u64;
-        let mut w2 = Writer::append(&mut archive, &s1, start)
-            .unwrap()
-            .with_hash_algorithm(custom.clone())
-            .unwrap()
-            .with_hash_provider(Arc::clone(&provider))
-            .unwrap();
-        w2.insert(301, 4, 0, Summary::default(), &mut b"tail".as_slice())
-            .unwrap();
-        w2.finish().unwrap();
-
-        let mut reader = Reader::open_with_provider(
-            SliceReader::new(&archive),
-            64 * 1024,
-            Arc::clone(&provider),
-        )
-        .unwrap();
-        assert_eq!(reader.verify_generation_chain().unwrap().len(), 2);
-        let e2 = reader.get(2).unwrap().unwrap();
-        let linked = reader.attachment(&e2, "ref").unwrap().unwrap();
-        assert_eq!(linked.key(), 1);
-        assert_eq!(
-            reader.read_entry_bounded(&linked, 64).unwrap(),
-            b"target-payload"
-        );
-        let e301 = reader.get(301).unwrap().unwrap();
-        let batch = reader.read_entries_bounded(&[&linked, &e301], 128).unwrap();
-        assert_eq!(batch, vec![b"target-payload".to_vec(), b"tail".to_vec()]);
-
-        // Compact + recover both preserve custom algorithm!
-        let (compacted, c_snap) = compact(&mut reader, Vec::new()).unwrap();
-        assert_eq!(*c_snap.algorithm(), custom);
-        let mut rc = Reader::recover_with_provider(
-            SliceReader::new(&compacted),
-            4096,
-            Arc::clone(&provider),
-        )
-        .unwrap();
-        let e301_c = rc.get(301).unwrap().unwrap();
-        assert_eq!(rc.read_entry_bounded(&e301_c, 16).unwrap(), b"tail");
+        other => panic!("expected Modified for key 1, got {other:?}"),
     }
+    let (_, comp_snap) = compact(&mut rm, Vec::new()).unwrap();
+    assert_eq!(comp_snap.algorithm(), HashAlgorithm::Blake3_256);
+
+    // 70-generation archive (> default max_segments = 64):
+    // OpenOptions with raised Limits reaches gen 1 by generation AND by commit digest,
+    // and diff_generations(69, 70) works without hitting the default 64-segment wall!
+    let mut w = Writer::new(Vec::new());
+    w.insert(
+        0,
+        4,
+        0,
+        Summary::default(),
+        &mut 0u32.to_le_bytes().as_slice(),
+    )
+    .unwrap();
+    let (mut deep, mut snap) = w.finish().unwrap();
+    let gen1_digest = snap.footer_digest();
+    for g in 1..69u32 {
+        let start = deep.len() as u64;
+        let mut wa = Writer::append(&mut deep, &snap, start).unwrap();
+        wa.insert(
+            u64::from(g),
+            4,
+            0,
+            Summary::default(),
+            &mut g.to_le_bytes().as_slice(),
+        )
+        .unwrap();
+        snap = wa.finish().unwrap().1;
+    }
+    // Gen 70 modifies key 68 (present in gen 69).
+    let start = deep.len() as u64;
+    let mut wa = Writer::append(&mut deep, &snap, start).unwrap();
+    wa.insert(
+        68,
+        4,
+        0,
+        Summary::default(),
+        &mut 999u32.to_le_bytes().as_slice(),
+    )
+    .unwrap();
+    snap = wa.finish().unwrap().1;
+    // Gen 71 inserts brand-new key 70 (requires walking back to gen 1 to confirm absence).
+    let start = deep.len() as u64;
+    let mut wa = Writer::append(&mut deep, &snap, start).unwrap();
+    wa.insert(
+        70,
+        4,
+        0,
+        Summary::default(),
+        &mut 70u32.to_le_bytes().as_slice(),
+    )
+    .unwrap();
+    wa.finish().unwrap();
+
+    let mut big_limits = Limits::default();
+    big_limits.max_segments = 128;
+    let mut r_commit = OpenOptions::new()
+        .limits(big_limits)
+        .at_commit(gen1_digest)
+        .open(SliceReader::new(&deep))
+        .unwrap();
+    assert_eq!(r_commit.snapshot().generation(), 1);
+    assert!(r_commit.get(0).unwrap().is_some());
+    assert!(r_commit.get(1).unwrap().is_none());
+
+    // Even with DEFAULT limits (max_segments = 64), diff_generations(69, 70)
+    // walks only 71 -> 70 -> 69 and finds key 68 in gen 69 without touching gens 1..68!
+    let mut r_default = Reader::open(SliceReader::new(&deep)).unwrap();
+    let mod_diff = r_default.diff_generations(69, 70).unwrap();
+    assert_eq!(mod_diff.len(), 1);
+    assert_eq!(mod_diff[0].key(), 68);
+    assert!(matches!(mod_diff[0], KeyChange::Modified { .. }));
+
+    // Proving brand-new key 70 didn't exist in gens 1..=70 still honors max_segments = 64...
+    assert!(r_default.diff_generations(70, 71).is_err());
+    // ...and succeeds cleanly with explicit raised limits via OpenOptions.
+    let mut r_big = OpenOptions::new()
+        .limits(big_limits)
+        .open(SliceReader::new(&deep))
+        .unwrap();
+    let add_diff = r_big.diff_generations(70, 71).unwrap();
+    assert_eq!(add_diff.len(), 1);
+    assert_eq!(add_diff[0].key(), 70);
+    assert!(matches!(add_diff[0], KeyChange::Added { .. }));
 }
 
 // ---------------------------------------------------------------------------
@@ -1099,7 +1231,10 @@ fn four_facet_leaf_indexing_and_zero_decode_diff_generations() {
     let mut inspector = Reader::open(SliceReader::new(&archive)).unwrap();
     let mut forbidden = Vec::new();
     for g in [1u64, 2u64] {
-        let mut rg = Reader::open_at_generation(SliceReader::new(&archive), g).unwrap();
+        let mut rg = OpenOptions::new()
+            .at_generation(g)
+            .open(SliceReader::new(&archive))
+            .unwrap();
         let mut l = rg.listing().unwrap();
         while let Some(e) = l.next(&mut rg).unwrap() {
             if !e.is_empty() && e.offset() + e.len() <= s2.end() {
@@ -1107,7 +1242,7 @@ fn four_facet_leaf_indexing_and_zero_decode_diff_generations() {
             }
         }
     }
-    // Sanity check Entry::image_digests() accessor works cleanly.
+    // Sanity check Entry::image_digests() and IndexedImageDigests::content_digest() work cleanly!
     let e1_digs = inspector
         .get(1)
         .unwrap()
@@ -1116,6 +1251,7 @@ fn four_facet_leaf_indexing_and_zero_decode_diff_generations() {
         .unwrap()
         .unwrap();
     assert!(e1_digs.samples().is_some());
+    assert!(e1_digs.content_digest(None).unwrap().is_some());
 
     // Now open with NoBlobReadSource and run diff_generations(1, 2) and diff_generations(1, 3):
     // ANY read hitting a gen 1 or gen 2 blob byte PANICS!
@@ -1160,8 +1296,19 @@ fn four_facet_leaf_indexing_and_zero_decode_diff_generations() {
         other => panic!("expected Modified for key 5, got {other:?}"),
     }
     assert!(matches!(diff12[4], KeyChange::Deleted { .. }));
+    // Historical `before` entry returned by diff_generations is unbound and rejected by latest reader!
+    if let KeyChange::Deleted { before } = &diff12[4] {
+        assert!(guarded.read_entry_bounded(before, 4096).is_err());
+    }
     assert!(matches!(diff12[5], KeyChange::Added { .. }));
     assert!(matches!(diff12[6], KeyChange::Added { .. }));
+
+    // Bounded max_changes cap fails closed when exceeded.
+    assert!(
+        guarded
+            .diff_generations_with_stop(1, 2, 3, &how_far::Unstoppable)
+            .is_err()
+    );
 
     // In diff_generations(1, 3), transient key 8 (added in gen 2, deleted in gen 3) cancels out!
     let diff13 = guarded.diff_generations(1, 3).unwrap();

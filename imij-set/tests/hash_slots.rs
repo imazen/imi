@@ -1,7 +1,7 @@
 use imij::planes::SliceReader;
 use imij::v4::CheckDescriptor;
 use imij::{Digest, Error, HashStream};
-use imij_set::{HashAlgorithm, HashProvider, IndexPlacement, Reader, Summary, Writer};
+use imij_set::{HashAlgorithm, HashProvider, IndexPlacement, OpenOptions, Reader, Summary, Writer};
 use std::sync::Arc;
 
 /// Deterministic pure safe-Rust DI test provider for SHA-256/384/512 widths
@@ -142,9 +142,10 @@ fn check_wide(algorithm: HashAlgorithm, provider: Arc<dyn HashProvider>) {
         assert_eq!(err.error().kind(), std::io::ErrorKind::Unsupported);
     }
 
-    let mut reader =
-        Reader::open_with_provider(SliceReader::new(&file), 64 * 1024, Arc::clone(&provider))
-            .unwrap();
+    let mut reader = OpenOptions::new()
+        .hash_provider(Arc::clone(&provider))
+        .open(SliceReader::new(&file))
+        .unwrap();
     let entries = reader.get_many(&[0, 299, 4]).unwrap();
     for (key, entry) in [0u64, 299, 4].into_iter().zip(entries) {
         let entry = entry.unwrap();
@@ -163,9 +164,10 @@ fn check_wide(algorithm: HashAlgorithm, provider: Arc<dyn HashProvider>) {
     let (upgraded, _) = imij_set::upgrade_container(&mut reader, Vec::new()).unwrap();
     let (compacted, _) = imij_set::compact(&mut reader, Vec::new()).unwrap();
     for bytes in [&upgraded, &compacted] {
-        let mut rewritten =
-            Reader::open_with_provider(SliceReader::new(bytes), 64 * 1024, Arc::clone(&provider))
-                .unwrap();
+        let mut rewritten = OpenOptions::new()
+            .hash_provider(Arc::clone(&provider))
+            .open(SliceReader::new(bytes))
+            .unwrap();
         assert_eq!(rewritten.snapshot().algorithm(), algorithm);
         let entry = rewritten.get(299).unwrap().unwrap();
         assert_eq!(
@@ -176,14 +178,19 @@ fn check_wide(algorithm: HashAlgorithm, provider: Arc<dyn HashProvider>) {
         );
     }
 
-    let mut append = Writer::append(file.clone(), reader.snapshot(), file.len() as u64).unwrap();
+    // Writer::append inherits previous.algorithm() by default; explicit override switches algorithm.
+    let mut append = Writer::append(file.clone(), reader.snapshot(), file.len() as u64)
+        .unwrap()
+        .with_hash_algorithm(HashAlgorithm::DEFAULT)
+        .unwrap();
     append
         .insert(COUNT, 3, 0, Summary::default(), &mut b"new".as_slice())
         .unwrap();
     let (mixed, _) = append.finish().unwrap();
-    let mut mixed =
-        Reader::open_with_provider(SliceReader::new(&mixed), 64 * 1024, Arc::clone(&provider))
-            .unwrap();
+    let mut mixed = OpenOptions::new()
+        .hash_provider(Arc::clone(&provider))
+        .open(SliceReader::new(&mixed))
+        .unwrap();
     let entries = mixed.get_many(&[COUNT - 1, COUNT]).unwrap();
     assert_eq!(
         entries[0].as_ref().unwrap().checksum().algorithm(),
@@ -205,7 +212,9 @@ fn check_wide(algorithm: HashAlgorithm, provider: Arc<dyn HashProvider>) {
     // Flip the VERY LAST byte of the full-width footer digest (byte 47 for SHA-384, byte 63 for SHA-512).
     corrupt[footer + 50 + width + width - 1] ^= 1;
     assert!(
-        Reader::open_with_provider(SliceReader::new(&corrupt), 64 * 1024, Arc::clone(&provider))
+        OpenOptions::new()
+            .hash_provider(Arc::clone(&provider))
+            .open(SliceReader::new(&corrupt))
             .is_err()
     );
     // Flip the VERY LAST byte of the full-width root digest and recompute footer_digest -> open must fail!
@@ -220,20 +229,17 @@ fn check_wide(algorithm: HashAlgorithm, provider: Arc<dyn HashProvider>) {
     corrupt_root_tail[footer + 50 + width..footer + 50 + 2 * width]
         .copy_from_slice(new_fh.as_bytes());
     assert!(
-        Reader::open_with_provider(
-            SliceReader::new(&corrupt_root_tail),
-            64 * 1024,
-            Arc::clone(&provider)
-        )
-        .is_err(),
+        OpenOptions::new()
+            .hash_provider(Arc::clone(&provider))
+            .open(SliceReader::new(&corrupt_root_tail))
+            .is_err(),
         "v3 root digest must check full width including bytes past 32"
     );
-    let recovered = Reader::recover_with_provider(
-        SliceReader::new(&file),
-        file.len() as u64,
-        Arc::clone(&provider),
-    )
-    .unwrap();
+    let recovered = OpenOptions::new()
+        .hash_provider(Arc::clone(&provider))
+        .recover(file.len() as u64)
+        .open(SliceReader::new(&file))
+        .unwrap();
     assert_eq!(recovered.snapshot().algorithm(), algorithm);
 
     // For wide digests (>32 B), modify only the suffix of a child hash,
@@ -255,21 +261,20 @@ fn check_wide(algorithm: HashAlgorithm, provider: Arc<dyn HashProvider>) {
         let footer_hash = fh.finish().unwrap();
         corrupt[footer + 50 + width..footer + 50 + 2 * width]
             .copy_from_slice(footer_hash.as_bytes());
-        let mut reader = Reader::open_with_provider(
-            SliceReader::new(&corrupt),
-            64 * 1024,
-            Arc::clone(&provider),
-        )
-        .unwrap();
+        let mut reader = OpenOptions::new()
+            .hash_provider(Arc::clone(&provider))
+            .open(SliceReader::new(&corrupt))
+            .unwrap();
         assert!(reader.get(0).is_err());
         assert_eq!(reader.get(299).unwrap().unwrap().key(), 299);
     }
 
     let mut corrupt = file;
     corrupt[0] ^= 1;
-    let mut reader =
-        Reader::open_with_provider(SliceReader::new(&corrupt), 64 * 1024, Arc::clone(&provider))
-            .unwrap();
+    let mut reader = OpenOptions::new()
+        .hash_provider(Arc::clone(&provider))
+        .open(SliceReader::new(&corrupt))
+        .unwrap();
     let entry = reader.get(0).unwrap().unwrap();
     assert!(reader.read_entry_bounded(&entry, 8).is_err());
 }

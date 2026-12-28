@@ -21,7 +21,6 @@
 
 whereat::define_at_crate_info!(path = "imij-set/");
 
-mod algo;
 mod commit;
 mod fields;
 mod file_io;
@@ -33,7 +32,6 @@ mod sequence;
 mod v2_rewrite;
 mod wire;
 mod writer;
-pub use algo::{ArchiveAlgorithm, ArchiveDigest};
 pub use commit::{CommitMetadata, CommitSignature, CommitSigner, CommitVerifier};
 pub use fields::{BlobMetadata, BlobRef, IndexedImageDigests, Score};
 pub use file_io::FileSource;
@@ -48,7 +46,7 @@ pub use pyramid::{
 };
 pub use reader::{
     CicpListing, DimensionListing, EntrySource, FacetChange, FilenameListing, KeyChange, Limits,
-    Listing, Reader,
+    Listing, OpenOptions, Reader,
 };
 pub use sequence::{SequenceIndex, SequenceIndexRef, SequenceLocation};
 pub use v2_rewrite::{rewrite_v2_to_v3, rewrite_v2_to_v3_with_stop};
@@ -140,32 +138,30 @@ pub fn compact_with_pulse<S: imij::planes::ReadAt, W: std::io::Write>(
     pulse: &dyn Pulse,
 ) -> SetResult<(W, Snapshot)> {
     check_pulse(pulse)?;
-    let mut algorithm: Option<ArchiveAlgorithm> = None;
+    let mut algorithm: Option<HashAlgorithm> = None;
     let mut mixed = false;
     let mut listing = reader.listing()?;
     while let Some(entry) = listing.next(reader)? {
         check_pulse(pulse)?;
-        let next = entry.checksum().algorithm().clone();
-        mixed |= algorithm.as_ref().is_some_and(|prior| *prior != next);
+        let next = entry.checksum().algorithm();
+        mixed |= algorithm.is_some_and(|prior| prior != next);
         algorithm.get_or_insert(next);
     }
     if mixed {
-        let mut required: Option<ArchiveAlgorithm> = None;
+        let mut required: Option<HashAlgorithm> = None;
         let mut listing = reader.listing()?;
         while let Some(entry) = listing.next(reader)? {
             check_pulse(pulse)?;
             let sequence = SequenceIndexRef::from_metadata(entry.metadata())?;
             let algorithms = sequence.into_iter().flat_map(|reference| {
                 [
-                    Ok(entry.checksum().algorithm().clone()),
-                    Ok(ArchiveAlgorithm::from_standard(
-                        reference.checksum().algorithm(),
-                    )),
+                    Ok(entry.checksum().algorithm()),
+                    Ok(reference.checksum().algorithm()),
                 ]
             });
             for next in algorithms.chain(entry.fields().binding_algorithms()) {
                 let next = next?;
-                if required.as_ref().is_some_and(|prior| *prior != next) {
+                if required.is_some_and(|prior| prior != next) {
                     return Err(whereat::at!(SetError::Io(std::io::Error::new(
                         std::io::ErrorKind::Unsupported,
                         "bindings need different digest algorithms; use upgrade_container to retain generations",
@@ -174,7 +170,9 @@ pub fn compact_with_pulse<S: imij::planes::ReadAt, W: std::io::Write>(
                 required = Some(next);
             }
         }
-        algorithm = required;
+        // When no binding dictates the algorithm, preserve the newest generation's
+        // algorithm instead of silently downgrading cryptographic archives to XXH3-128.
+        algorithm = Some(required.unwrap_or_else(|| reader.snapshot().algorithm()));
     }
     let mut writer = Writer::new(sink).with_hash_algorithm(algorithm.unwrap_or_default())?;
     if let Some(provider) = reader.shared_hash_provider() {
@@ -234,12 +232,13 @@ pub fn compact_with_stop<S: imij::planes::ReadAt, W: std::io::Write>(
     compact_with_pulse(reader, sink, &pulse)
 }
 
-/// Merge committed segments into a new archive, removing superseded keys.
+/// Merge committed segments into a new archive, removing superseded keys and tombstones.
 /// Copies encoded bytes and checks every retained entry; never decodes or re-encodes an image.
 /// Preserves a common source digest algorithm. Mixed-algorithm sources select
-/// the algorithm required by retained sequence-index bindings, or the default
-/// when no binding requires one. Conflicting binding algorithms are refused
-/// before writing; [`upgrade_container`] preserves their separate generations.
+/// the algorithm required by retained sequence-index or attachment bindings, or
+/// the newest generation's algorithm when no binding requires one. Conflicting
+/// binding algorithms are refused before writing; [`upgrade_container`] preserves
+/// their separate generations.
 /// This preflights index metadata; blob bytes are read only once.
 pub fn compact<S: imij::planes::ReadAt, W: std::io::Write>(
     reader: &mut Reader<S>,

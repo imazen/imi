@@ -221,9 +221,10 @@ fn check_wide_sequence(algorithm: HashAlgorithm, provider: Arc<dyn HashProvider>
             let root = u64::from_le_bytes(footer[16..24].try_into().unwrap()) as usize;
             assert_eq!(&bytes[root..root + 2], &[8, 3]);
         }
-        let mut reader =
-            Reader::open_with_provider(SliceReader::new(&bytes), 64 * 1024, Arc::clone(&provider))
-                .unwrap();
+        let mut reader = imij_set::OpenOptions::new()
+            .hash_provider(Arc::clone(&provider))
+            .open(SliceReader::new(&bytes))
+            .unwrap();
         let idx_entry = reader.get(10).unwrap().unwrap();
         let mut index = Vec::new();
         reader.copy_to(&idx_entry, &mut index).unwrap();
@@ -240,12 +241,10 @@ fn check_wide_sequence(algorithm: HashAlgorithm, provider: Arc<dyn HashProvider>
 
         let (upgraded, _) = imij_set::upgrade_container(&mut reader, Vec::new()).unwrap();
         for file in [&bytes, &upgraded] {
-            let mut reader = Reader::open_with_provider(
-                SliceReader::new(file),
-                64 * 1024,
-                Arc::clone(&provider),
-            )
-            .unwrap();
+            let mut reader = imij_set::OpenOptions::new()
+                .hash_provider(Arc::clone(&provider))
+                .open(SliceReader::new(file))
+                .unwrap();
             let image_entry = reader.get(20).unwrap().unwrap();
             let index_entry = reader.get(10).unwrap().unwrap();
             let binding = SequenceIndexRef::from_metadata(image_entry.metadata())
@@ -350,7 +349,7 @@ fn identity_binding_rejects_wrong_image_and_latest_replacement() {
         SequenceIndex::open(
             SliceReader::new(&blob),
             image.len() as u64 + 1,
-            entry.checksum().as_standard().unwrap()
+            entry.checksum()
         )
         .is_err()
     );
@@ -358,7 +357,7 @@ fn identity_binding_rejects_wrong_image_and_latest_replacement() {
         SequenceIndex::open(
             SliceReader::new(&blob),
             image.len() as u64,
-            flipped(entry.checksum().as_standard().unwrap())
+            flipped(entry.checksum())
         )
         .is_err()
     );
@@ -988,7 +987,10 @@ fn compaction_preserves_sequence_digest_identities_or_refuses_before_writing() {
     for mixed in [false, true] {
         if mixed {
             let start = bytes.len() as u64;
-            let mut writer = Writer::append(&mut bytes, &snapshot, start).unwrap();
+            let mut writer = Writer::append(&mut bytes, &snapshot, start)
+                .unwrap()
+                .with_hash_algorithm(HashAlgorithm::Xxh3_128)
+                .unwrap();
             writer
                 .insert(25, 3, 0, Summary::default(), &mut &b"mix"[..])
                 .unwrap();
@@ -1004,7 +1006,10 @@ fn compaction_preserves_sequence_digest_identities_or_refuses_before_writing() {
         );
     }
     let start = bytes.len() as u64;
-    let mut writer = Writer::append(&mut bytes, &snapshot, start).unwrap();
+    let mut writer = Writer::append(&mut bytes, &snapshot, start)
+        .unwrap()
+        .with_hash_algorithm(HashAlgorithm::Xxh3_128)
+        .unwrap();
     let other = writer
         .insert_sequence_index(30, &image, &Limits::DEFAULT)
         .unwrap();

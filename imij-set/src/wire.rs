@@ -1,7 +1,6 @@
 use crate::EntryMetadata;
-use crate::algo::{ArchiveAlgorithm, ArchiveDigest};
 use crate::commit::MAX_COMMIT_META_BYTES;
-use imij::{Digest, HashProvider};
+use imij::{Digest, HashAlgorithm, HashProvider, Hasher};
 use std::io::{self, ErrorKind};
 use std::sync::Arc;
 
@@ -29,6 +28,23 @@ pub(crate) fn hash_err(error: imij::Error) -> io::Error {
         imij::Error::Unsupported(msg) => io::Error::new(ErrorKind::Unsupported, msg),
         other => io::Error::new(ErrorKind::InvalidData, other),
     }
+}
+
+pub(crate) fn hash_parts(
+    algo: HashAlgorithm,
+    parts: &[&[u8]],
+    provider: Option<&dyn HashProvider>,
+) -> io::Result<Digest> {
+    let mut h = Hasher::try_new(algo, provider).map_err(hash_err)?;
+    for part in parts {
+        h.update(part).map_err(hash_err)?;
+    }
+    h.finish().map_err(hash_err)
+}
+
+pub(crate) fn zero_digest(algo: HashAlgorithm) -> Digest {
+    let zeros = [0u8; Digest::MAX_RESULT_WIDTH];
+    Digest::from_bytes(algo, &zeros[..algo.width()]).expect("valid zero digest")
 }
 
 /// Compact `O(n log n)` unstable heapsort over an arbitrary slice without
@@ -95,9 +111,8 @@ impl<'a> Cursor<'a> {
         Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
     }
     /// An `algo` digest, `algo.width()` bytes.
-    pub fn digest(&mut self, algo: &ArchiveAlgorithm) -> io::Result<ArchiveDigest> {
-        ArchiveDigest::from_bytes(algo.clone(), self.take(algo.width())?)
-            .ok_or_else(|| bad("index digest"))
+    pub fn digest(&mut self, algo: HashAlgorithm) -> io::Result<Digest> {
+        Digest::from_bytes(algo, self.take(algo.width())?).ok_or_else(|| bad("index digest"))
     }
     pub fn var(&mut self) -> io::Result<u64> {
         let mut n = 0;
@@ -151,7 +166,7 @@ pub struct Entry {
     pub(crate) offset: u64,
     pub(crate) length: u64,
     pub(crate) head: u64,
-    pub(crate) checksum: ArchiveDigest,
+    pub(crate) checksum: Digest,
     pub(crate) fields: crate::BlobMetadata,
     pub(crate) tombstone: bool,
 }
@@ -166,14 +181,19 @@ impl Entry {
         self
     }
 
-    pub(crate) fn tombstone(key: u64, algo: ArchiveAlgorithm) -> Self {
+    pub(crate) fn unbind(mut self) -> Self {
+        self.owner = None;
+        self
+    }
+
+    pub(crate) fn tombstone(key: u64, algo: HashAlgorithm) -> Self {
         Self {
             owner: None,
             key,
             offset: 0,
             length: 0,
             head: 0,
-            checksum: ArchiveDigest::zero(algo),
+            checksum: zero_digest(algo),
             fields: crate::BlobMetadata::default(),
             tombstone: true,
         }
@@ -195,8 +215,8 @@ impl Entry {
         self.head
     }
     /// The blob's full-width digest under the segment's algorithm.
-    pub fn checksum(&self) -> &ArchiveDigest {
-        &self.checksum
+    pub fn checksum(&self) -> Digest {
+        self.checksum
     }
     pub fn metadata(&self) -> &EntryMetadata {
         &self.fields.metadata
@@ -211,7 +231,7 @@ pub(crate) struct Node {
     pub max: Option<u64>,
     pub offset: u64,
     pub len: u64,
-    pub hash: ArchiveDigest,
+    pub hash: Digest,
     pub bounds: Option<Bounds>,
     pub cicp_bounds: Option<CicpBounds>,
     pub filename_bounds: Option<FilenameBounds>,
@@ -235,12 +255,19 @@ impl FilenameBounds {
         u128::from_be_bytes(prefix)
     }
     pub fn from_entries(entries: &[Entry]) -> Option<Self> {
-        let first = Self::key(entries.first()?.fields.metadata.filename());
+        if entries.is_empty() {
+            return None;
+        }
+        let mut live = entries.iter().filter(|e| !e.tombstone);
+        let Some(first_entry) = live.next() else {
+            return Some(Self { min: 0, max: 0 });
+        };
+        let first = Self::key(first_entry.fields.metadata.filename());
         let mut out = Self {
             min: first,
             max: first,
         };
-        for entry in &entries[1..] {
+        for entry in live {
             let key = Self::key(entry.fields.metadata.filename());
             out.min = out.min.min(key);
             out.max = out.max.max(key);
@@ -291,12 +318,19 @@ impl CicpBounds {
         })
     }
     pub fn from_entries(entries: &[Entry]) -> Option<Self> {
-        let first = Self::key(entries.first()?.fields.summary.cicp);
+        if entries.is_empty() {
+            return None;
+        }
+        let mut live = entries.iter().filter(|e| !e.tombstone);
+        let Some(first_entry) = live.next() else {
+            return Some(Self { min: 0, max: 0 });
+        };
+        let first = Self::key(first_entry.fields.summary.cicp);
         let mut out = Self {
             min: first,
             max: first,
         };
-        for entry in &entries[1..] {
+        for entry in live {
             let key = Self::key(entry.fields.summary.cicp);
             out.min = out.min.min(key);
             out.max = out.max.max(key);
@@ -339,14 +373,25 @@ pub(crate) struct Bounds {
 }
 impl Bounds {
     pub fn from_entries(entries: &[Entry]) -> Option<Self> {
-        let first = entries.first()?;
+        if entries.is_empty() {
+            return None;
+        }
+        let mut live = entries.iter().filter(|e| !e.tombstone);
+        let Some(first) = live.next() else {
+            return Some(Self {
+                width_min: 0,
+                width_max: 0,
+                height_min: 0,
+                height_max: 0,
+            });
+        };
         let mut out = Self {
             width_min: first.fields.summary.width,
             width_max: first.fields.summary.width,
             height_min: first.fields.summary.height,
             height_max: first.fields.summary.height,
         };
-        for entry in &entries[1..] {
+        for entry in live {
             out.include(entry.fields.summary.width, entry.fields.summary.height);
         }
         Some(out)
@@ -406,7 +451,7 @@ impl Node {
         }
         out.extend_from_slice(self.hash.as_bytes());
     }
-    pub fn read(c: &mut Cursor<'_>, algo: &ArchiveAlgorithm) -> io::Result<Self> {
+    pub fn read(c: &mut Cursor<'_>, algo: HashAlgorithm) -> io::Result<Self> {
         Ok(Self {
             max: Some(c.fixed()?),
             offset: c.fixed()?,
@@ -420,11 +465,11 @@ impl Node {
 }
 
 /// Authenticated byte location of a v3 `commit_meta` CBOR blob.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CommitMetaRef {
     pub offset: u64,
     pub len: u64,
-    pub digest: ArchiveDigest,
+    pub digest: Digest,
 }
 
 /// A committed `IMIJSET\x03` archive generation. Obtained by reading or finishing a writer.
@@ -437,12 +482,12 @@ pub struct Snapshot {
     pub(crate) level: u8,
     pub(crate) generation: u64,
     /// The digest algorithm of this generation's pages, blobs, and footer.
-    pub(crate) algo: ArchiveAlgorithm,
+    pub(crate) algo: HashAlgorithm,
     pub(crate) footer_len: u64,
     /// Full-width digest of this generation's footer.
-    pub(crate) footer_digest: ArchiveDigest,
+    pub(crate) footer_digest: Digest,
     /// Hash-chain link to the preceding footer's raw bytes (present on generations > 1).
-    pub(crate) prev_footer_digest: Option<ArchiveDigest>,
+    pub(crate) prev_footer_digest: Option<Digest>,
     /// Optional authenticated `commit_meta` blob location.
     pub(crate) commit_meta: Option<CommitMetaRef>,
     /// Exact raw bytes of this footer so subsequent appends can hash-chain onto it under any algorithm.
@@ -462,21 +507,21 @@ impl Snapshot {
         (self.previous != NONE).then_some(self.previous)
     }
     /// The digest algorithm of this generation's pages, blobs, and footer.
-    pub fn algorithm(&self) -> &ArchiveAlgorithm {
-        &self.algo
+    pub fn algorithm(&self) -> HashAlgorithm {
+        self.algo
     }
     /// This footer's self-describing length in bytes (`68..=1024`).
     pub fn footer_len(&self) -> u64 {
         self.footer_len
     }
     /// Full-width digest of this generation's footer (uniquely identifies this commit).
-    pub fn footer_digest(&self) -> &ArchiveDigest {
-        &self.footer_digest
+    pub fn footer_digest(&self) -> Digest {
+        self.footer_digest
     }
     /// Full-width hash-chain digest of the preceding generation's raw footer bytes
     /// (always `Some` on generations `> 1`, `None` on generation 1).
-    pub fn prev_footer_digest(&self) -> Option<&ArchiveDigest> {
-        self.prev_footer_digest.as_ref()
+    pub fn prev_footer_digest(&self) -> Option<Digest> {
+        self.prev_footer_digest
     }
     /// Whether this generation carries an authenticated `commit_meta` CBOR blob.
     pub fn has_commit_metadata(&self) -> bool {
@@ -484,15 +529,15 @@ impl Snapshot {
     }
     /// Byte length of this generation's `commit_meta` blob, if present.
     pub fn commit_metadata_len(&self) -> Option<u64> {
-        self.commit_meta.as_ref().map(|m| m.len)
+        self.commit_meta.map(|m| m.len)
     }
     /// Full-width digest of this generation's `commit_meta` blob, if present.
-    pub fn commit_metadata_digest(&self) -> Option<&ArchiveDigest> {
-        self.commit_meta.as_ref().map(|m| &m.digest)
+    pub fn commit_metadata_digest(&self) -> Option<Digest> {
+        self.commit_meta.map(|m| m.digest)
     }
     /// Full-width digest of this generation's root index page.
-    pub fn root_digest(&self) -> &ArchiveDigest {
-        &self.root.hash
+    pub fn root_digest(&self) -> Digest {
+        self.root.hash
     }
     /// The committed bytes before this footer.
     pub(crate) fn before(&self) -> u64 {
@@ -516,8 +561,8 @@ impl Snapshot {
         entries: u64,
         level: u8,
         generation: u64,
-        algo: ArchiveAlgorithm,
-        prev_footer_digest: Option<ArchiveDigest>,
+        algo: HashAlgorithm,
+        prev_footer_digest: Option<Digest>,
         commit_meta: Option<CommitMetaRef>,
         provider: Option<&dyn HashProvider>,
     ) -> io::Result<(Self, Vec<u8>)> {
@@ -531,10 +576,8 @@ impl Snapshot {
             flags |= FLAG_COMMIT_META;
         }
         let width = algo.width();
-        let algo_spec_len = algo.encoded_spec_len();
         let body_len = 6 * 8
-            + 1
-            + algo_spec_len
+            + 2
             + width
             + if prev_footer_digest.is_some() {
                 width
@@ -552,16 +595,16 @@ impl Snapshot {
             body.extend_from_slice(&n.to_le_bytes());
         }
         body.push(level);
-        algo.encode_spec(&mut body);
+        body.push(algo.wire());
         body.extend_from_slice(root.hash.as_bytes());
-        if let Some(prev_digest) = &prev_footer_digest {
-            if prev_digest.algorithm() != &algo {
+        if let Some(prev_digest) = prev_footer_digest {
+            if prev_digest.algorithm() != algo {
                 return Err(bad("v3 prev_footer_digest algorithm mismatch"));
             }
             body.extend_from_slice(prev_digest.as_bytes());
         }
-        if let Some(cm) = &commit_meta {
-            if cm.digest.algorithm() != &algo {
+        if let Some(cm) = commit_meta {
+            if cm.digest.algorithm() != algo {
                 return Err(bad("v3 commit_meta digest algorithm mismatch"));
             }
             body.extend_from_slice(&cm.offset.to_le_bytes());
@@ -575,7 +618,7 @@ impl Snapshot {
         trailer[8..12].copy_from_slice(&(footer_len as u32).to_le_bytes());
         trailer[12..16].copy_from_slice(&flags.to_le_bytes());
 
-        let footer_digest = algo.try_digest_parts(&[&body, &trailer], provider)?;
+        let footer_digest = hash_parts(algo, &[&body, &trailer], provider)?;
         let mut out = Vec::with_capacity(footer_len);
         out.extend_from_slice(&body);
         out.extend_from_slice(footer_digest.as_bytes());
@@ -666,18 +709,24 @@ impl Snapshot {
         let entries = c.fixed()?;
         let generation = c.fixed()?;
         let level = c.byte()?;
-        let algo = ArchiveAlgorithm::decode_spec(&mut c)?;
+        let wire_algo = c.byte()?;
+        let Some(algo) = HashAlgorithm::from_wire(wire_algo) else {
+            return Err(io::Error::new(
+                ErrorKind::Unsupported,
+                format!("archive digest algorithm ID {wire_algo} is not supported by this build"),
+            ));
+        };
         let width = algo.width();
-        let root_digest = c.digest(&algo)?;
+        let root_digest = c.digest(algo)?;
         let prev_footer_digest = if previous != NONE {
-            Some(c.digest(&algo)?)
+            Some(c.digest(algo)?)
         } else {
             None
         };
         let commit_meta = if has_commit_meta {
             let offset = c.fixed()?;
             let len = c.fixed()?;
-            let digest = c.digest(&algo)?;
+            let digest = c.digest(algo)?;
             Some(CommitMetaRef {
                 offset,
                 len,
@@ -691,13 +740,13 @@ impl Snapshot {
             return Err(bad("archive v3 footer body length mismatch"));
         }
         let body_len = payload.len() - width;
-        let stored_footer_digest = c.digest(&algo)?;
+        let stored_footer_digest = c.digest(algo)?;
         c.end()?;
 
-        let computed = algo.try_digest_parts(&[&payload[..body_len], trailer], provider)?;
+        let computed = hash_parts(algo, &[&payload[..body_len], trailer], provider)?;
         let checked = computed == stored_footer_digest;
 
-        let commit_meta_ok = match &commit_meta {
+        let commit_meta_ok = match commit_meta {
             None => true,
             Some(cm) => {
                 cm.len >= 1
@@ -862,7 +911,7 @@ pub(crate) fn page_header(bytes: &[u8], level: u8) -> io::Result<(usize, Cursor<
     Ok((count, c))
 }
 
-pub(crate) fn entries(bytes: &[u8], at: u64, algo: &ArchiveAlgorithm) -> io::Result<Vec<Entry>> {
+pub(crate) fn entries(bytes: &[u8], at: u64, algo: HashAlgorithm) -> io::Result<Vec<Entry>> {
     let (count, mut c) = page_header(bytes, 0)?;
     let kind = bytes[0];
     let has_tombstone_col = kind == TOMBSTONE_LEAF_KIND;
@@ -1005,7 +1054,7 @@ pub(crate) fn children(
     bytes: &[u8],
     level: u8,
     at: u64,
-    algo: &ArchiveAlgorithm,
+    algo: HashAlgorithm,
 ) -> io::Result<Vec<Node>> {
     let (count, mut c) = page_header(bytes, level)?;
     let mut out = Vec::with_capacity(count);
@@ -1040,9 +1089,7 @@ mod leaf_tests {
             offset: key,
             length: 1,
             head: 0,
-            checksum: ArchiveDigest::from(
-                Digest::from_bytes(HashAlgorithm::Xxh3_128, &[0; 16]).unwrap(),
-            ),
+            checksum: Digest::from_bytes(HashAlgorithm::Xxh3_128, &[0; 16]).unwrap(),
             fields: crate::BlobMetadata {
                 summary: Summary::default(),
                 metadata,
@@ -1053,7 +1100,7 @@ mod leaf_tests {
 
     #[test]
     fn basic_and_metadata_leaves_roundtrip_and_retired_kind_3_fails_closed() {
-        let algo = ArchiveAlgorithm::from_standard(HashAlgorithm::Xxh3_128);
+        let algo = HashAlgorithm::Xxh3_128;
         let basic = leaf(&[entry(0, EntryMetadata::default())]);
         let mut expected = vec![0, 0, 1, 0, 1, 1, 1, 1, 16, 6, 0, 0, 1, 0];
         expected.extend_from_slice(&[0; 22]);
@@ -1065,18 +1112,18 @@ mod leaf_tests {
         let bytes = leaf(&original);
         assert_eq!(bytes[0], 2);
         assert!(bytes.len() <= MAX_PAGE);
-        assert_eq!(entries(&bytes, 256, &algo).unwrap(), original);
+        assert_eq!(entries(&bytes, 256, algo).unwrap(), original);
         // Retired dictionary leaf kind 3 fails closed.
         let mut retired = bytes.clone();
         retired[0] = 3;
-        assert!(entries(&retired, 256, &algo).is_err());
+        assert!(entries(&retired, 256, algo).is_err());
     }
 
     #[test]
     fn governed_leaf_requires_its_tag_and_complete_declaration() {
         use crate::policy::{LEAF_KIND, POLICY, PROFILE};
 
-        let algo = ArchiveAlgorithm::from_standard(HashAlgorithm::Xxh3_128);
+        let algo = HashAlgorithm::Xxh3_128;
         let mut metadata = EntryMetadata::default();
         metadata.insert(PROFILE.into(), Value::Unsigned(1));
         metadata.insert(POLICY.into(), Value::Text("test revision 1".into()));
@@ -1085,44 +1132,44 @@ mod leaf_tests {
             entry(1, EntryMetadata::default()),
         ]);
         assert_eq!(page[0], LEAF_KIND);
-        let parsed = entries(&page, 2, &algo).unwrap();
+        let parsed = entries(&page, 2, algo).unwrap();
         assert_eq!(parsed[0].access_policy(), Some((1, "test revision 1")));
         assert!(parsed[1].access_policy().is_none());
         page[0] = 2;
-        assert!(entries(&page, 2, &algo).is_err());
+        assert!(entries(&page, 2, algo).is_err());
 
         metadata.remove(POLICY);
-        assert!(entries(&leaf(&[entry(0, metadata)]), 1, &algo).is_err());
+        assert!(entries(&leaf(&[entry(0, metadata)]), 1, algo).is_err());
 
         let mut metadata = EntryMetadata::default();
         metadata.set_filename(Some("ordinary".into()));
         let mut page = leaf(&[entry(0, metadata)]);
         assert_eq!(page[0], 2);
         page[0] = LEAF_KIND;
-        assert!(entries(&page, 1, &algo).is_err());
+        assert!(entries(&page, 1, algo).is_err());
     }
 
     #[test]
     fn tombstone_leaf_kind_9_roundtrips_and_enforces_canonical_tombstones() {
-        let algo = ArchiveAlgorithm::from_standard(HashAlgorithm::Xxh3_128);
+        let algo = HashAlgorithm::Xxh3_128;
         let rows = vec![
             entry(1, EntryMetadata::default()),
-            Entry::tombstone(5, algo.clone()),
+            Entry::tombstone(5, algo),
             entry(9, EntryMetadata::default()),
         ];
         let mut page = leaf(&rows);
         assert_eq!(page[0], TOMBSTONE_LEAF_KIND);
-        let parsed = entries(&page, 100, &algo).unwrap();
+        let parsed = entries(&page, 100, algo).unwrap();
         assert_eq!(parsed, rows);
 
         // Corrupting tombstone flag byte fails closed.
         let last = page.len() - 1;
         page[last] = 2;
-        assert!(entries(&page, 100, &algo).is_err());
+        assert!(entries(&page, 100, algo).is_err());
 
         // Kind 9 without any tombstones fails closed.
         let mut no_tomb = leaf(&[entry(1, EntryMetadata::default())]);
         no_tomb[0] = TOMBSTONE_LEAF_KIND;
-        assert!(entries(&no_tomb, 100, &algo).is_err());
+        assert!(entries(&no_tomb, 100, algo).is_err());
     }
 }

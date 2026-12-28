@@ -45,7 +45,7 @@ fn content(e: &imij_set::Entry) -> Content {
     (
         e.key(),
         e.len(),
-        e.checksum().as_standard().unwrap(),
+        e.checksum(),
         e.summary(),
         e.metadata().clone(),
     )

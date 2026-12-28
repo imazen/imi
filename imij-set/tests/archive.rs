@@ -863,7 +863,10 @@ fn mixed_digest_generations_use_their_own_algorithm_and_v1_footer_fails_closed()
     let reader = Reader::open(SliceReader::new(&bytes)).unwrap();
     let snapshot = reader.snapshot().clone();
     let start = bytes.len() as u64;
-    let mut writer = Writer::append(&mut bytes, &snapshot, start).unwrap();
+    let mut writer = Writer::append(&mut bytes, &snapshot, start)
+        .unwrap()
+        .with_hash_algorithm(imij::HashAlgorithm::DEFAULT)
+        .unwrap();
     writer
         .insert(299, 70000, 0, Summary::default(), &mut &[9; 70000][..])
         .unwrap();

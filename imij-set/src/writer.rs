@@ -1,11 +1,10 @@
 use crate::EntryMetadata;
-use crate::algo::{ArchiveAlgorithm, SegmentHasher};
 use crate::commit::{
     CommitMetadata, CommitSignature, CommitSigner, MAX_SIGNATURES, build_signing_payload,
     encode_commit_cbor,
 };
 use crate::wire::*;
-use imij::HashProvider;
+use imij::{HashAlgorithm, HashProvider, Hasher};
 use std::io::{self, Read, Write};
 use std::sync::Arc;
 
@@ -49,7 +48,7 @@ pub struct Writer<W> {
     held: Vec<HeldLeaf>,
     packer: Option<imij::byte_pack::MinlzPacker>,
     /// The digest algorithm of this segment's blobs, pages, and footer.
-    algo: ArchiveAlgorithm,
+    algo: HashAlgorithm,
     /// Optional external digest provider for DI-only or custom named algorithms.
     hash_provider: Option<Arc<dyn HashProvider>>,
     /// Optional per-generation commit metadata stored in `commit_meta` CBOR.
@@ -70,13 +69,17 @@ struct HeldLeaf {
 impl<W: Write> Writer<W> {
     /// The sink must be empty and positioned at byte zero.
     pub fn new(sink: W) -> Self {
-        Self::at(sink, 0, NONE, None, 1)
+        Self::at(sink, 0, NONE, None, 1, HashAlgorithm::DEFAULT)
     }
 
     /// The sink must be positioned at `start`, at or beyond the committed end.
     /// No old byte is rewritten. Trailing incomplete writes can be left in place.
-    /// The new `IMIJSET\x03` footer cryptographically hash-chains `previous`'s
-    /// raw footer bytes under this segment's algorithm.
+    ///
+    /// Inherits `previous.algorithm()` by default so appending onto a cryptographic
+    /// archive never silently downgrades to `XXH3-128` (override with
+    /// [`Self::with_hash_algorithm`] before the first entry if desired). The new
+    /// `IMIJSET\x03` footer cryptographically hash-chains `previous`'s raw footer
+    /// bytes under this segment's algorithm.
     pub fn append(sink: W, previous: &Snapshot, start: u64) -> crate::SetResult<Self> {
         crate::trace_io(|| {
             if start < previous.end {
@@ -88,6 +91,7 @@ impl<W: Write> Writer<W> {
                 previous.end,
                 Some(Arc::clone(&previous.raw_footer)),
                 add(previous.generation, 1)?,
+                previous.algorithm(),
             ))
         })
     }
@@ -98,6 +102,7 @@ impl<W: Write> Writer<W> {
         previous: u64,
         prev_raw_footer: Option<Arc<[u8]>>,
         generation: u64,
+        algo: HashAlgorithm,
     ) -> Self {
         Self {
             sink,
@@ -114,7 +119,7 @@ impl<W: Write> Writer<W> {
             placement: IndexPlacement::Interleaved,
             held: Vec::new(),
             packer: None,
-            algo: ArchiveAlgorithm::default(),
+            algo,
             hash_provider: None,
             commit_meta: None,
             commit_signers: Vec::new(),
@@ -122,28 +127,25 @@ impl<W: Write> Writer<W> {
     }
 
     /// The digest algorithm of this segment's blobs, pages, and footer
-    /// (`XXH3-128` unless set); before the first entry. Accepts any
-    /// [`imij::HashAlgorithm`] (`1..=5`) or [`ArchiveAlgorithm::custom`] (`255`).
-    pub fn with_hash_algorithm(
-        mut self,
-        algorithm: impl Into<ArchiveAlgorithm>,
-    ) -> crate::SetResult<Self> {
+    /// (`XXH3-128` for [`Self::new`], or `previous.algorithm()` for
+    /// [`Self::append`]); call before the first entry.
+    pub fn with_hash_algorithm(mut self, algorithm: HashAlgorithm) -> crate::SetResult<Self> {
         crate::trace_io(|| {
             if self.count != 0 {
                 return Err(bad("hash algorithm after the first entry"));
             }
-            self.algo = algorithm.into();
+            self.algo = algorithm;
             Ok(self)
         })
     }
 
-    pub fn hash_algorithm(&self) -> &ArchiveAlgorithm {
-        &self.algo
+    pub fn hash_algorithm(&self) -> HashAlgorithm {
+        self.algo
     }
 
     /// Attach an external [`HashProvider`] for DI-only algorithms (`SHA-256`,
-    /// `SHA-384`, `SHA-512`), custom named algorithms (`algo_id = 255`), or
-    /// hardware-accelerated overrides; before the first entry.
+    /// `SHA-384`, `SHA-512`) or hardware-accelerated overrides; before the first
+    /// entry.
     pub fn with_hash_provider(mut self, provider: Arc<dyn HashProvider>) -> crate::SetResult<Self> {
         crate::trace_io(|| {
             if self.count != 0 {
@@ -183,12 +185,19 @@ impl<W: Write> Writer<W> {
     }
 
     /// Attach a detached commit signer invoked during [`Self::finish`].
-    /// May be called multiple times (up to 16) for hybrid classical + post-quantum
-    /// or multi-party commit signatures.
+    /// May be called multiple times (up to 16 distinct `(scheme, key_id)` pairs)
+    /// for hybrid classical + post-quantum or multi-party commit signatures.
     pub fn with_commit_signer(mut self, signer: Arc<dyn CommitSigner>) -> crate::SetResult<Self> {
         crate::trace_io(|| {
             if self.commit_signers.len() >= MAX_SIGNATURES {
                 return Err(bad("too many commit signers"));
+            }
+            if self
+                .commit_signers
+                .iter()
+                .any(|s| s.scheme() == signer.scheme() && s.key_id() == signer.key_id())
+            {
+                return Err(bad("duplicate commit signer (scheme, key_id)"));
             }
             // Validate scheme and key_id eagerly using a 1-byte probe.
             CommitSignature::new_io(
@@ -238,8 +247,8 @@ impl<W: Write> Writer<W> {
     /// still increase strictly within a segment.
     ///
     /// Readers hide any earlier generation's entry for `key` while preserving
-    /// it for historical time-travel opens (`Reader::open_at_generation` /
-    /// `Reader::open_at_commit`). Compaction removes tombstoned keys.
+    /// it for historical time-travel opens (`OpenOptions::at_generation` /
+    /// `OpenOptions::at_commit`). Compaction removes tombstoned keys.
     pub fn delete(&mut self, key: u64) -> crate::SetResult<()> {
         crate::trace_io(|| {
             if self.poisoned {
@@ -254,7 +263,7 @@ impl<W: Write> Writer<W> {
             if self.leaf_budget + cost > MAX_PAGE {
                 self.flush_leaf()?;
             }
-            self.leaf.push(Entry::tombstone(key, self.algo.clone()));
+            self.leaf.push(Entry::tombstone(key, self.algo));
             self.leaf_budget += cost;
             self.last = Some(key);
             self.count = add(self.count, 1)?;
@@ -472,11 +481,12 @@ impl<W: Write> Writer<W> {
             let mut counted = BlobWriter {
                 sink: &mut self.sink,
                 length: 0,
-                hash: self.algo.start_hasher(self.hash_provider.as_deref())?,
+                hash: Hasher::try_new(self.algo, self.hash_provider.as_deref())
+                    .map_err(hash_err)?,
             };
             write_blob(&mut counted)?;
             let length = counted.length;
-            let checksum = counted.hash.finish()?;
+            let checksum = counted.hash.finish().map_err(hash_err)?;
             if head_size > length {
                 return Err(bad("head size exceeds blob"));
             }
@@ -487,7 +497,7 @@ impl<W: Write> Writer<W> {
                 offset,
                 length,
                 head: head_size,
-                checksum: checksum.clone(),
+                checksum,
                 fields: crate::BlobMetadata {
                     summary,
                     metadata: metadata.clone(),
@@ -538,7 +548,8 @@ impl<W: Write> Writer<W> {
             len: bytes.len() as u64,
             hash: self
                 .algo
-                .try_digest_io(&bytes, self.hash_provider.as_deref())?,
+                .try_digest(&bytes, self.hash_provider.as_deref())
+                .map_err(hash_err)?,
             bounds,
             cicp_bounds,
             filename_bounds,
@@ -623,20 +634,24 @@ impl<W: Write> Writer<W> {
     fn finalize_commit(&mut self, root: Node, level: u8) -> io::Result<Snapshot> {
         let provider = self.hash_provider.as_deref();
         let prev_footer_digest = match &self.prev_raw_footer {
-            Some(raw) => Some(self.algo.try_digest_io(raw, provider)?),
+            Some(raw) => Some(self.algo.try_digest(raw, provider).map_err(hash_err)?),
             None => None,
         };
 
-        let commit_meta_ref = if self.commit_meta.is_some() || !self.commit_signers.is_empty() {
+        let has_fields = self
+            .commit_meta
+            .as_ref()
+            .is_some_and(|m| !m.is_empty_unsigned());
+        let commit_meta_ref = if has_fields || !self.commit_signers.is_empty() {
             let mut meta = self.commit_meta.take().unwrap_or_default();
             if !self.commit_signers.is_empty() {
                 let unsigned_cbor = encode_commit_cbor(&meta, false)?;
                 let payload = build_signing_payload(
                     self.generation,
                     self.count,
-                    &self.algo,
-                    &root.hash,
-                    prev_footer_digest.as_ref(),
+                    self.algo,
+                    root.hash,
+                    prev_footer_digest,
                     &unsigned_cbor,
                 )?;
                 let signers = std::mem::take(&mut self.commit_signers);
@@ -653,7 +668,8 @@ impl<W: Write> Writer<W> {
             let full_cbor = encode_commit_cbor(&meta, true)?;
             let cm_digest = self
                 .algo
-                .try_digest_io(&full_cbor, self.hash_provider.as_deref())?;
+                .try_digest(&full_cbor, self.hash_provider.as_deref())
+                .map_err(hash_err)?;
             let cm_offset = self.pos;
             self.write(&full_cbor)?;
             Some(CommitMetaRef {
@@ -662,6 +678,7 @@ impl<W: Write> Writer<W> {
                 digest: cm_digest,
             })
         } else {
+            self.commit_meta = None;
             None
         };
 
@@ -672,7 +689,7 @@ impl<W: Write> Writer<W> {
             self.count,
             level,
             self.generation,
-            self.algo.clone(),
+            self.algo,
             prev_footer_digest,
             commit_meta_ref,
             self.hash_provider.as_deref(),
@@ -745,7 +762,7 @@ impl<W: Write> Writer<W> {
 struct BlobWriter<'a, W> {
     sink: &'a mut W,
     length: u64,
-    hash: SegmentHasher,
+    hash: Hasher,
 }
 
 impl<W: Write> Write for BlobWriter<'_, W> {
@@ -756,7 +773,7 @@ impl<W: Write> Write for BlobWriter<'_, W> {
             return Err(bad("invalid sink byte count"));
         }
         self.length = limit - (buf.len() - n) as u64;
-        self.hash.update(&buf[..n])?;
+        self.hash.update(&buf[..n]).map_err(hash_err)?;
         Ok(n)
     }
     fn flush(&mut self) -> io::Result<()> {
