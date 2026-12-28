@@ -119,7 +119,10 @@ pub(crate) const LUT_MASK: [u8; 128] = {
 
 /// 128-byte LUT: `LUT_SH[tri]` packs four 2-bit ranks (`bits[2*j..2*j+2]` is
 /// the compact index `0..3` of lane `j` among the `gt1` lanes).
-#[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+#[cfg(any(
+    all(target_arch = "x86_64", feature = "avx512"),
+    target_arch = "aarch64"
+))]
 pub(crate) const LUT_SH: [u8; 128] = {
     let mut t = [0u8; 128];
     let mut s = 0usize;
@@ -160,6 +163,35 @@ pub(crate) const LUT_CNT: [u8; 128] = {
         }
         t[s] = c;
         s += 1;
+    }
+    t
+};
+
+/// Popcount of 4-bit masks `0..16`.
+const LUT_POP4: [u8; 16] = [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4];
+
+/// 1 KiB branchless LUT for pure-ternary `{0, ±1}` groups (`gt1 == 0`):
+/// indexed by `(one4 << 4) | s4`, returning the 4 signed coefficients in
+/// zigzag order (`0`, `+1`, or `-1`).
+const ONE_ONLY_VALS: [[i8; 4]; 256] = {
+    let mut t = [[0i8; 4]; 256];
+    let mut one4 = 0usize;
+    while one4 < 16 {
+        let mut s4 = 0usize;
+        while s4 < 16 {
+            let mut sb = 0usize;
+            let mut j = 0usize;
+            while j < 4 {
+                if (one4 >> j) & 1 != 0 {
+                    let neg = (s4 >> sb) & 1 != 0;
+                    t[(one4 << 4) | s4][j] = if neg { -1 } else { 1 };
+                    sb += 1;
+                }
+                j += 1;
+            }
+            s4 += 1;
+        }
+        one4 += 1;
     }
     t
 };
@@ -1107,29 +1139,88 @@ pub(crate) fn decode_side(
 
     // 4. Residual widths w2 (9-bit Huf4) for groups with gt1 != 0.
     // Sanitize group-15 lane 3 in place so all downstream unpack tiers agree.
-    sc.tids.clear();
-    let mut ti = 0usize;
-    for b in 0..nblocks {
-        for c in 0..NCH {
-            let n = (counts[b * NCH + c] as usize).min(PK_GROUPS);
-            for gi in 0..n {
-                let tri_s = sanitize_tri(sc.tris[ti], gi);
-                sc.tris[ti] = tri_s as u8;
-                if (LUT_MASK[tri_s] >> 4) != 0 {
-                    sc.tids.push(rows.wid[c][gi]);
-                }
-                ti += 1;
-            }
-        }
+    if sc.tids.len() < total + PK_GROUPS {
+        super::decode::recon::resize_fallible(&mut sc.tids, total + PK_GROUPS, 0)?;
     }
-    let n_w2 = sc.tids.len();
+    let n_w2 = {
+        #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+        let v4x = if !crate::v1::force_scalar() && !crate::v1::force_avx2() {
+            <archmage::X64V4xToken as archmage::SimdToken>::summon().map(|tok| {
+                super::ternary_avx512::build_wid_tids(
+                    tok,
+                    counts,
+                    nblocks,
+                    &mut sc.tris,
+                    &rows.wid,
+                    &mut sc.tids,
+                )
+            })
+        } else {
+            None
+        };
+        #[cfg(not(all(target_arch = "x86_64", feature = "avx512")))]
+        let v4x: Option<usize> = None;
+
+        #[cfg(target_arch = "aarch64")]
+        let neon = if v4x.is_none() && !crate::v1::force_scalar() {
+            <archmage::NeonToken as archmage::SimdToken>::summon().map(|tok| {
+                super::ternary_neon::build_wid_tids(
+                    tok,
+                    counts,
+                    nblocks,
+                    &mut sc.tris,
+                    &rows.wid,
+                    &mut sc.tids,
+                )
+            })
+        } else {
+            None
+        };
+        #[cfg(not(target_arch = "aarch64"))]
+        let neon: Option<usize> = None;
+
+        if let Some(n) = v4x.or(neon) {
+            n
+        } else {
+            let mut ti = 0usize;
+            let mut wi = 0usize;
+            let tids = &mut sc.tids[..total + PK_GROUPS];
+            let mut c = 0usize;
+            for &cnt in &counts[..nbc] {
+                let n = (cnt as usize).min(PK_GROUPS);
+                if n != 0 {
+                    if n == PK_GROUPS {
+                        let idx = ti + PK_GROUPS - 1;
+                        let v = sc.tris[idx];
+                        if v >= 27 {
+                            sc.tris[idx] = sanitize_tri(v, PK_GROUPS - 1) as u8;
+                        }
+                    }
+                    let wrow = &rows.wid[c];
+                    for gi in 0..n {
+                        let tri = (sc.tris[ti + gi] as usize).min(TRI_ALPHA - 1);
+                        if LUT_MASK[tri] >= 16 {
+                            tids[wi] = wrow[gi];
+                            wi += 1;
+                        }
+                    }
+                    ti += n;
+                }
+                c += 1;
+                if c == NCH {
+                    c = 0;
+                }
+            }
+            wi
+        }
+    };
     let s = section_streams(sections[3])?;
     let wlen = n_w2 + PK_GROUPS;
     if w2.len() < wlen {
         super::decode::recon::resize_fallible(w2, wlen, 0)?;
     }
     w2[n_w2..wlen].fill(0);
-    let st = decode_static9(&dec.cw, &sc.tids, s, &mut w2[..n_w2]);
+    let st = decode_static9(&dec.cw, &sc.tids[..n_w2], s, &mut w2[..n_w2]);
     check(&s, &st)?;
     Ok(())
 }
@@ -1192,10 +1283,12 @@ pub(crate) fn unpack_bc(
 
 /// Fast hoisted-window portable unpack of one block-channel when `mag` has at
 /// least 128 bytes of headroom (`om < mag_safe`) and `sgn` has at least 16
-/// bytes of headroom (`os < sgn_safe`). Bit-identical to [`unpack_bc`].
+/// bytes of headroom (`os < sgn_safe`). Uses branchless `ONE_ONLY_VALS` LUT
+/// for pure-ternary `{0, ±1}` groups (`gt1 == 0`) and a single 128-bit sign
+/// window (max 63 signs/block < 121 available bits). Bit-identical to [`unpack_bc`].
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn unpack_bc_fast(
+pub(crate) fn unpack_bc_fast<const FULL: bool>(
     mag: &[u8],
     sgn: &[u8],
     n: usize,
@@ -1209,35 +1302,41 @@ pub(crate) fn unpack_bc_fast(
     let mut mwin =
         u64::from_le_bytes(mag[(om >> 3) as usize..][..8].try_into().unwrap()) >> (om & 7);
     let mut mrem = 64 - (om & 7) as u32;
-    let mut swin =
-        u128::from_le_bytes(sgn[(os >> 3) as usize..][..16].try_into().unwrap()) >> (os & 7);
+    let swin = u128::from_le_bytes(sgn[(os >> 3) as usize..][..16].try_into().unwrap()) >> (os & 7);
     let mut sbit = 0u32;
 
     for gi in 0..n {
-        let tri_s = sanitize_tri(tris[gi], gi);
+        let tri_s = if FULL && gi == PK_GROUPS - 1 {
+            sanitize_tri(tris[gi], gi)
+        } else {
+            (tris[gi] as usize).min(TRI_ALPHA - 1)
+        };
         let mk = LUT_MASK[tri_s];
-        let one4 = (mk & 15) as u32;
-        let gt1 = (mk >> 4) as u32;
-        let nz4 = one4 | gt1;
-        if nz4 == 0 {
+        if mk == 0 {
             continue;
         }
-        let w = if gt1 != 0 {
-            let v = w2[wi] as u32;
-            wi += 1;
-            v
-        } else {
-            0
-        };
+        let one4 = (mk & 15) as usize;
+        let gt1 = (mk >> 4) as u32;
+        if gt1 == 0 {
+            let s4 = ((swin >> sbit) as usize) & 15;
+            sbit += LUT_POP4[one4] as u32;
+            let vals = ONE_ONLY_VALS[(one4 << 4) | s4];
+            let base = 1 + 4 * gi;
+            qb[ZIGZAG[base] as usize] = vals[0] as i32;
+            qb[ZIGZAG[base + 1] as usize] = vals[1] as i32;
+            qb[ZIGZAG[base + 2] as usize] = vals[2] as i32;
+            if !FULL || gi != PK_GROUPS - 1 {
+                qb[ZIGZAG[base + 3] as usize] = vals[3] as i32;
+            }
+            continue;
+        }
+        let w = w2[wi] as u32;
+        wi += 1;
         let need = (LUT_CNT[tri_s] as u32) * w;
         if need > 57 {
-            // Extreme residual width (e.g. w >= 15 with 4 gt1 lanes): commit
-            // cursors and finish this block-channel on the exact path.
             om += (64 - (om & 7) as u32 - mrem) as u64;
             os += sbit as u64;
-            if gt1 != 0 {
-                wi -= 1;
-            }
+            wi -= 1;
             return unpack_bc_from(mag, sgn, gi, n, tris, w2, wi, qb, om, os);
         }
         if need > mrem {
@@ -1247,7 +1346,9 @@ pub(crate) fn unpack_bc_fast(
             mrem = 64 - (om & 7) as u32;
         }
         let mask = if w == 0 { 0 } else { (1u64 << w) - 1 };
-        let len = if gi == PK_GROUPS - 1 { 3 } else { 4 };
+        let nz4 = (one4 as u32) | gt1;
+        let len = if FULL && gi == PK_GROUPS - 1 { 3 } else { 4 };
+        let base = 1 + 4 * gi;
         for j in 0..len {
             if (nz4 >> j) & 1 != 0 {
                 let m = if (gt1 >> j) & 1 != 0 {
@@ -1258,15 +1359,9 @@ pub(crate) fn unpack_bc_fast(
                 } else {
                     1
                 };
-                if sbit >= 64 {
-                    os += sbit as u64;
-                    swin = u128::from_le_bytes(sgn[(os >> 3) as usize..][..16].try_into().unwrap())
-                        >> (os & 7);
-                    sbit = 0;
-                }
-                let neg = ((swin >> sbit) & 1) as i32;
+                let neg = -(((swin >> sbit) & 1) as i32);
                 sbit += 1;
-                qb[ZIGZAG[1 + 4 * gi + j] as usize & 63] = if neg != 0 { -m } else { m };
+                qb[ZIGZAG[base + j] as usize] = (m ^ neg) - neg;
             }
         }
     }
@@ -1354,6 +1449,27 @@ pub(crate) fn unpack_range(
     {
         return super::ternary_avx512::unpack_range(t, mag, sgn, nbc, counts, tris, w2, q, om, os);
     }
+    #[cfg(target_arch = "x86_64")]
+    if simd
+        && !crate::v1::force_scalar()
+        && let Some(t) = <archmage::X64V3Token as archmage::SimdToken>::summon()
+    {
+        return super::ternary_avx2::unpack_range(t, mag, sgn, nbc, counts, tris, w2, q, om, os);
+    }
+    #[cfg(target_arch = "aarch64")]
+    if simd
+        && !crate::v1::force_scalar()
+        && let Some(t) = <archmage::NeonToken as archmage::SimdToken>::summon()
+    {
+        return super::ternary_neon::unpack_range(t, mag, sgn, nbc, counts, tris, w2, q, om, os);
+    }
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    if simd
+        && !crate::v1::force_scalar()
+        && let Some(t) = <archmage::Wasm128Token as archmage::SimdToken>::summon()
+    {
+        return super::ternary_wasm::unpack_range(t, mag, sgn, nbc, counts, tris, w2, q, om, os);
+    }
 
     let mut ti = 0usize;
     let mut wi = 0usize;
@@ -1367,7 +1483,13 @@ pub(crate) fn unpack_range(
         }
         let wi_used;
         if fast && om < mag_safe && os < sgn_safe {
-            (om, os, wi_used) = unpack_bc_fast(mag, sgn, n, &tris[ti..], &w2[wi..], qb, om, os);
+            if n < PK_GROUPS {
+                (om, os, wi_used) =
+                    unpack_bc_fast::<false>(mag, sgn, n, &tris[ti..], &w2[wi..], qb, om, os);
+            } else {
+                (om, os, wi_used) =
+                    unpack_bc_fast::<true>(mag, sgn, n, &tris[ti..], &w2[wi..], qb, om, os);
+            }
         } else {
             (om, os, wi_used) = unpack_bc(mag, sgn, n, &tris[ti..], &w2[wi..], qb, om, os);
         }

@@ -94,8 +94,14 @@ mod small;
 #[cfg(feature = "lab")]
 pub(crate) mod small_lab;
 pub(crate) mod ternary;
+#[cfg(target_arch = "x86_64")]
+mod ternary_avx2;
 #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
 mod ternary_avx512;
+#[cfg(target_arch = "aarch64")]
+mod ternary_neon;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod ternary_wasm;
 #[cfg(feature = "encode")]
 pub(crate) mod trellis;
 #[cfg(all(test, feature = "encode"))]
