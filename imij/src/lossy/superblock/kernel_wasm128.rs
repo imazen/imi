@@ -1386,7 +1386,7 @@ pub(super) fn recon_run_wasm128(
     let clear_dc = clear_q && dc.is_none();
     let eob_4x4_max = match mode {
         LossyEntropy::RunLevel => 9,
-        LossyEntropy::SplitHuf => 2,
+        LossyEntropy::SplitHuf | LossyEntropy::TernaryHuf => 2,
     };
     let track_flat = bx1 - px0 <= 32;
     let mut flat_top = 0u32;
