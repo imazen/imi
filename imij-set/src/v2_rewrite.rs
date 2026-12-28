@@ -402,6 +402,10 @@ fn rewrite_v2_segment<S: ReadAt, W: Write>(
 ///
 /// For archives using DI-only digest algorithms (`SHA-256`, `SHA-384`, `SHA-512`)
 /// or cooperative cancellation, use [`rewrite_v2_to_v3_with_stop`].
+///
+/// **Crash/error safety:** an error or cancellation after generation 1 may leave
+/// partial or earlier-generation output in `sink`. Stage into a temporary file
+/// and atomically rename into place only after `Ok` is returned.
 pub fn rewrite_v2_to_v3<S: ReadAt, W: Write>(source: S, sink: W) -> SetResult<(W, Snapshot)> {
     rewrite_v2_to_v3_with_stop(source, sink, None, &Unstoppable)
 }

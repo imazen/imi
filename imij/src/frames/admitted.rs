@@ -47,7 +47,12 @@ impl FrameDecoder<'_> {
         admission: &impl Admission,
         check: &(impl Fn() -> Result<(), Error> + Sync),
     ) -> Result<(), Error> {
-        self.pixel_status = self.pixelsum.view(&self.data).status();
+        let provider = self
+            .hash_provider
+            .as_deref()
+            .or_else(|| admission.hash_provider());
+        let table = self.pixelsum.view(&self.data);
+        self.pixel_status = table.status_with_provider(provider);
         let (header, _) = self
             .cur
             .as_ref()
@@ -59,7 +64,6 @@ impl FrameDecoder<'_> {
             self.frame_info()
                 .ok_or(Error::InvalidInput("no current frame"))?
         };
-        let table = self.pixelsum.view(&self.data);
         if matches!(table, crate::pixelsum::Table::Known(..)) {
             admission.hint(core::mem::size_of::<crate::pixelsum::Raster>())?;
             admission.pixel_checksum(&info)?;
@@ -67,12 +71,13 @@ impl FrameDecoder<'_> {
         if let Some((index, hash)) = self.reference {
             admission.hint(core::mem::size_of::<crate::pixelsum::Raster>())?;
             admission.pixel_checksum(&info)?;
-            if crate::pixelsum::digest_checked(
+            if crate::pixelsum::digest_packed_checked_with_provider(
                 hash.algorithm(),
                 &info,
                 index as u64,
                 out,
                 stride,
+                provider,
                 &mut || check(),
             )? != hash
             {
@@ -84,9 +89,10 @@ impl FrameDecoder<'_> {
                 file, out, stride, inter, inherited, admission, check,
             )
         })?;
-        table.verify_checked(ordinal, &info, out, stride, check)?;
+        let verified =
+            table.verify_checked_with_provider(ordinal, &info, out, stride, provider, check)?;
         check()?;
-        if matches!(table, crate::pixelsum::Table::Known(..)) {
+        if verified {
             self.pixel_status = crate::pixelsum::PixelChecksumStatus::Verified;
         }
         Ok(())

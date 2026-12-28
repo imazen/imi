@@ -183,6 +183,7 @@ impl Table<'_> {
         self.verify_checked_with_provider(ordinal, info, pixels, stride, None, || Ok(()))
             .map(|_| ())
     }
+    #[cfg(test)]
     pub(crate) fn verify_checked(
         self,
         ordinal: usize,
@@ -880,12 +881,13 @@ pub(crate) fn digest_packed_with_provider_threads(
     ))
 }
 
-pub(crate) fn digest_checked(
+pub(crate) fn digest_packed_checked_with_provider(
     algo: HashAlgorithm,
     info: &ImageInfo,
     ordinal: u64,
     pixels: &[u8],
     stride: usize,
+    provider: Option<&dyn HashProvider>,
     check: &mut impl FnMut() -> Result<(), Error>,
 ) -> Result<Digest, Error> {
     digest_version_checked_optional(
@@ -896,7 +898,7 @@ pub(crate) fn digest_checked(
         pixels,
         stride,
         1,
-        None,
+        provider,
         check,
     )?
     .ok_or(Error::Unsupported(
@@ -1238,6 +1240,33 @@ pub fn add_planar_pixel_checksum_with(
     add_planar_pixel_checksum_with_provider(file, algo, None)
 }
 
+fn reject_plane_chunks_in_file(
+    file: &[u8],
+    header: &crate::Header,
+    declared: crate::Features,
+    session: &crate::decode_resources::DecodeSession,
+) -> Result<(), Error> {
+    let mut r = ByteReader::new(file);
+    crate::parse::header::read_header_sized(&mut r)?;
+    while r.remaining() != 0 {
+        let (tag, len) = crate::parse::chunks::read_head(&mut r)?;
+        if crate::parse::chunks::is_plane_chunk(&tag) {
+            return Err(Error::Unsupported(
+                "pSUM insertion requires rebuilding plane indexes",
+            ));
+        }
+        let n = match len {
+            Some(n) => usize::try_from(n).map_err(|_| Error::TooLarge)?,
+            None => {
+                crate::parse::chunks::open_chunk(&tag)?;
+                crate::v4::file::open_data_len(header, declared, &file[r.pos..], session)?
+            }
+        };
+        r.bytes(n)?;
+    }
+    Ok(())
+}
+
 /// Like [`add_planar_pixel_checksum_with`], using an optional external [`HashProvider`].
 pub fn add_planar_pixel_checksum_with_provider(
     mut file: Vec<u8>,
@@ -1257,11 +1286,17 @@ pub fn add_planar_pixel_checksum_with_provider(
         return Err(Error::InvalidInput("file already has pSUM"));
     }
     let csum = crate::container::ChecksumChunk::rewritable(f.checksum)?;
-    if let Some(pieces) = f.checksum.and_then(|c| c.pieces)
-        && provider.is_some()
-    {
-        pieces.verify_all_with_provider(1, provider)?;
+    if let Some(pieces) = f.checksum.and_then(|c| c.pieces) {
+        if !pieces.table.algo.is_supported(provider)? {
+            return Err(Error::Unsupported(
+                "file checksum algorithm requires a HashProvider",
+            ));
+        }
+        if !pieces.table.algo.is_builtin() {
+            pieces.verify_all_with_provider(1, provider)?;
+        }
     }
+    reject_plane_chunks_in_file(&file, &f.header, f.declared, &session)?;
     let count = image_count(f.anim)?;
     let mut payload = Vec::new();
     let capacity =
@@ -1272,15 +1307,28 @@ pub fn add_planar_pixel_checksum_with_provider(
     payload.extend_from_slice(&[Version::V2 as u8, algo.wire(), algo.width() as u8, 0]);
     crate::put_varint(&mut payload, count);
 
-    let mut decoder = crate::PlanarFrameDecoder::with_limits(&file, crate::Limits::NONE)?;
+    let no_csum = crate::Limits::NONE.with_checksum_verification(false);
+    let mut scan = crate::PlanarFrameDecoder::with_limits(&file, no_csum)?;
+    let mut last_use: alloc::collections::BTreeMap<usize, usize> =
+        alloc::collections::BTreeMap::new();
+    while let Some(frame) = scan.next_frame()? {
+        if let Some(reference) = frame.reference_index {
+            last_use.insert(reference, frame.index);
+        }
+    }
+
+    let mut decoder = crate::PlanarFrameDecoder::with_limits(&file, no_csum)?;
     let mut canvas = crate::PlanarImage::zeroed(decoder.canvas_info().clone())?;
     let mut retained: alloc::collections::BTreeMap<usize, crate::PlanarImage> =
         alloc::collections::BTreeMap::new();
     while let Some(frame) = decoder.next_frame()? {
-        let ref_img = frame
-            .reference_index
-            .and_then(|idx| retained.get(&idx).cloned());
-        decoder.decode_into_with_reference(&mut canvas, ref_img.as_ref())?;
+        let ref_img = frame.reference_index.and_then(|idx| retained.get(&idx));
+        decoder.decode_into_with_reference_and_provider(&mut canvas, ref_img, provider)?;
+        if let Some(reference) = frame.reference_index
+            && last_use.get(&reference) == Some(&frame.index)
+        {
+            retained.remove(&reference);
+        }
         let slices = canvas.plane_slices();
         let digest = digest_planar_with_provider(
             algo,
@@ -1290,7 +1338,9 @@ pub fn add_planar_pixel_checksum_with_provider(
             provider,
         )?;
         payload.extend_from_slice(digest.as_bytes());
-        retained.insert(frame.index, canvas.clone());
+        if last_use.contains_key(&frame.index) {
+            retained.insert(frame.index, canvas.try_clone()?);
+        }
     }
 
     let checksum_range = f.checksum.map(|c| c.at..c.at + c.len);
@@ -1341,27 +1391,19 @@ pub fn add_pixel_checksum_with_provider(
         return Err(Error::InvalidInput("file already has pSUM"));
     }
     let csum = crate::container::ChecksumChunk::rewritable(f.checksum)?;
-    if let Some(pieces) = f.checksum.and_then(|c| c.pieces)
-        && provider.is_some()
-    {
-        pieces.verify_all_with_provider(1, provider)?;
+    if let Some(pieces) = f.checksum.and_then(|c| c.pieces) {
+        if !pieces.table.algo.is_supported(provider)? {
+            return Err(Error::Unsupported(
+                "file checksum algorithm requires a HashProvider",
+            ));
+        }
+        if !pieces.table.algo.is_builtin() {
+            pieces.verify_all_with_provider(1, provider)?;
+        }
     }
     let count = image_count(f.anim)?;
     // Plane offsets cannot survive insertion into the primary.
-    let mut r = ByteReader::new(&file);
-    crate::parse::header::read_header_sized(&mut r)?;
-    while r.remaining() != 0 {
-        let (tag, len) = crate::parse::chunks::read_head(&mut r)?;
-        if crate::parse::chunks::is_plane_chunk(&tag) {
-            return Err(Error::Unsupported(
-                "pSUM insertion requires rebuilding plane indexes",
-            ));
-        }
-        if tag == *b"DATA" && len.is_none() {
-            break;
-        }
-        r.bytes(usize::try_from(len.unwrap_or(0)).map_err(|_| Error::TooLarge)?)?;
-    }
+    reject_plane_chunks_in_file(&file, &f.header, f.declared, &session)?;
     let mut payload = Vec::new();
     let capacity =
         usize::try_from(count * algo.width() as u64 + 14).map_err(|_| Error::TooLarge)?;
@@ -1430,18 +1472,19 @@ pub fn add_pixel_checksum_with_provider(
                 let reference_pixels = references
                     .get(&reference)
                     .ok_or(Error::Corrupt("missing checksum reference"))?;
-                decoder.decode_into_with_reference(
+                decoder.decode_into_with_reference_and_provider(
                     reference_pixels,
                     info.row_bytes(),
                     &mut pixels,
                     info.row_bytes(),
                     1,
+                    provider,
                 )?;
                 if last_use.get(&reference) == Some(&frame.index) {
                     references.remove(&reference);
                 }
             } else {
-                decoder.decode_into(&mut pixels, info.row_bytes(), 1)?;
+                decoder.decode_into_with_provider(&mut pixels, info.row_bytes(), 1, provider)?;
             }
             if last_use.contains_key(&frame.index) {
                 let mut retained = Vec::new();

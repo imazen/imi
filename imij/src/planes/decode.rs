@@ -1168,6 +1168,7 @@ impl PlaneCheck {
                 announced.algorithm_id(),
                 file_len,
                 to,
+                provider.as_deref(),
                 || {
                     let mut chunk = buffer(usize::try_from(len).map_err(|_| Error::TooLarge)?)?;
                     source.borrow_mut().read_exact_at(at, &mut chunk)?;

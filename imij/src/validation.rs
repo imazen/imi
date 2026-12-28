@@ -325,7 +325,21 @@ impl<S: Read + Write + Seek> Validator<'_, S> {
         let pixel_table = if pixel_bytes.is_empty() {
             crate::pixelsum::Table::Absent
         } else {
-            crate::pixelsum::parse(&pixel_bytes)?
+            let parsed = crate::pixelsum::parse(&pixel_bytes)?;
+            match parsed {
+                crate::pixelsum::Table::Absent | crate::pixelsum::Table::Skipped => {}
+                crate::pixelsum::Table::Unknown => {
+                    return Err(Error::Unsupported("unsupported pixel checksum"));
+                }
+                crate::pixelsum::Table::Known(_, algo, _) => {
+                    if !algo.is_supported(None)? {
+                        return Err(Error::Unsupported(
+                            "pixel checksum algorithm requires a HashProvider",
+                        ));
+                    }
+                }
+            }
+            parsed
         };
         let anim = if let Some(c) = scan.chunk(&chunks::ANIM) {
             Some(scan.bytes(source, c, self.limits.max_header_bytes)?)

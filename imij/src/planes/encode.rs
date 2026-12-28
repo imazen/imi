@@ -221,12 +221,18 @@ impl PlaneSetBuilder {
             )?
             .checksum;
             match record {
-                Some(c) => Some((
-                    c.at,
-                    c.announced
+                Some(c) => {
+                    let algo = c
+                        .announced
                         .algorithm()
-                        .ok_or(Error::Unsupported("unknown file checksum algorithm"))?,
-                )),
+                        .ok_or(Error::Unsupported("unknown file checksum algorithm"))?;
+                    if !algo.is_supported(hash_provider.as_deref())? {
+                        return Err(Error::Unsupported(
+                            "file checksum algorithm requires a HashProvider",
+                        ));
+                    }
+                    Some((c.at, algo))
+                }
                 None => None,
             }
         } else {

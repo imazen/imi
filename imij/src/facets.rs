@@ -30,6 +30,7 @@
 //! (`aNIM`/`fRAM`) fail closed with [`Error::Unsupported`] rather than silently
 //! hashing only frame 0.
 
+use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use core::ops::Range;
 
@@ -276,11 +277,18 @@ fn max_meta_unpack(limits: &Limits) -> usize {
         .min(MAX_CANONICAL_META_BYTES)
 }
 
-fn canonical_catg_payload(raw: &[u8], max_bytes: usize) -> Result<Vec<u8>, Error> {
+fn canonical_catg_payload(raw: &[u8], remaining: &mut usize) -> Result<Vec<u8>, Error> {
     if raw.len() >= 2 && raw[0] == 1 {
-        let unpacked = crate::metadata_pack::unpack(&raw[2..], max_bytes)?;
+        let cap = *remaining as u64;
+        let meta_limits = crate::MetadataLimits::default()
+            .with_max_metadata_bytes(cap)
+            .with_max_single_chunk_bytes(cap);
+        let unpacked = crate::metadata_pack::unpack_with_limits(&raw[2..], meta_limits)?;
+        *remaining = remaining
+            .checked_sub(unpacked.len())
+            .ok_or(Error::TooLarge)?;
         let mut out = Vec::new();
-        out.try_reserve_exact(3 + unpacked.len())
+        out.try_reserve_exact(3usize.checked_add(unpacked.len()).ok_or(Error::TooLarge)?)
             .map_err(|_| Error::TooLarge)?;
         out.push(1);
         out.push(raw[0]);
@@ -288,8 +296,9 @@ fn canonical_catg_payload(raw: &[u8], max_bytes: usize) -> Result<Vec<u8>, Error
         out.extend_from_slice(&unpacked);
         Ok(out)
     } else {
+        *remaining = remaining.checked_sub(raw.len()).ok_or(Error::TooLarge)?;
         let mut out = Vec::new();
-        out.try_reserve_exact(1 + raw.len())
+        out.try_reserve_exact(1usize.checked_add(raw.len()).ok_or(Error::TooLarge)?)
             .map_err(|_| Error::TooLarge)?;
         out.push(0);
         out.extend_from_slice(raw);
@@ -297,20 +306,30 @@ fn canonical_catg_payload(raw: &[u8], max_bytes: usize) -> Result<Vec<u8>, Error
     }
 }
 
-fn canonical_smdt_payload(raw: &[u8], max_bytes: usize) -> Result<Vec<u8>, Error> {
+fn canonical_smdt_payload(raw: &[u8], remaining: &mut usize) -> Result<Vec<u8>, Error> {
     if let Ok(Some((_, body))) = crate::science::wire::structured_head(raw) {
         let prefix = &raw[..raw.len() - body.len()];
-        let unpacked = crate::metadata_pack::unpack(body, max_bytes)?;
+        let cap = *remaining as u64;
+        let meta_limits = crate::MetadataLimits::default()
+            .with_max_metadata_bytes(cap)
+            .with_max_single_chunk_bytes(cap);
+        let unpacked = crate::metadata_pack::unpack_with_limits(body, meta_limits)?;
+        let total = prefix
+            .len()
+            .checked_add(unpacked.len())
+            .ok_or(Error::TooLarge)?;
+        *remaining = remaining.checked_sub(total).ok_or(Error::TooLarge)?;
         let mut out = Vec::new();
-        out.try_reserve_exact(1 + prefix.len() + unpacked.len())
+        out.try_reserve_exact(1usize.checked_add(total).ok_or(Error::TooLarge)?)
             .map_err(|_| Error::TooLarge)?;
         out.push(1);
         out.extend_from_slice(prefix);
         out.extend_from_slice(&unpacked);
         Ok(out)
     } else {
+        *remaining = remaining.checked_sub(raw.len()).ok_or(Error::TooLarge)?;
         let mut out = Vec::new();
-        out.try_reserve_exact(1 + raw.len())
+        out.try_reserve_exact(1usize.checked_add(raw.len()).ok_or(Error::TooLarge)?)
             .map_err(|_| Error::TooLarge)?;
         out.push(0);
         out.extend_from_slice(raw);
@@ -546,14 +565,20 @@ fn write_interpretation_preimage(
 
     // 6. Scientific / numeric sample-interpretation chunks in canonical order
     //    (aXES, cALB, cATG, cORD), unpacking cATG internal metadata_pack bodies
-    //    before sorting so chunk order and internal compression never alter the digest.
+    //    under a cumulative budget before sorting so chunk order and internal
+    //    compression never alter the digest.
+    let mut remaining = max_meta;
     for tag in INTERP_CHUNKS {
-        let mut payloads: Vec<Vec<u8>> = Vec::new();
+        let mut payloads: Vec<Cow<'_, [u8]>> = Vec::new();
         for chunk in meta.chunks.iter().filter(|c| c.tag == tag) {
+            payloads.try_reserve(1).map_err(|_| Error::TooLarge)?;
             if tag == *b"cATG" {
-                payloads.push(canonical_catg_payload(&chunk.data, max_meta)?);
+                payloads.push(Cow::Owned(canonical_catg_payload(
+                    &chunk.data,
+                    &mut remaining,
+                )?));
             } else {
-                payloads.push(chunk.data.clone());
+                payloads.push(Cow::Borrowed(chunk.data.as_slice()));
             }
         }
         payloads.sort_unstable();
@@ -688,20 +713,26 @@ fn metadata_digest_inner(
     limits: &Limits,
     provider: Option<&dyn HashProvider>,
 ) -> Result<Digest, Error> {
-    let max_meta = max_meta_unpack(limits);
-    let mut entries: Vec<([u8; 4], Vec<u8>)> = Vec::new();
+    let mut remaining = max_meta_unpack(limits);
+    let mut entries: Vec<([u8; 4], Cow<'_, [u8]>)> = Vec::new();
     if let Some(exif) = meta.exif() {
-        entries.push((*b"eXIf", exif.to_vec()));
+        entries.try_reserve(1).map_err(|_| Error::TooLarge)?;
+        entries.push((*b"eXIf", Cow::Borrowed(exif)));
     }
     if let Some(xmp) = meta.xmp() {
-        entries.push((*b"xMPp", xmp.to_vec()));
+        entries.try_reserve(1).map_err(|_| Error::TooLarge)?;
+        entries.push((*b"xMPp", Cow::Borrowed(xmp)));
     }
     for chunk in &meta.chunks {
         if !is_interp_chunk(chunk.tag) {
+            entries.try_reserve(1).map_err(|_| Error::TooLarge)?;
             if chunk.tag == *b"sMDT" {
-                entries.push((chunk.tag, canonical_smdt_payload(&chunk.data, max_meta)?));
+                entries.push((
+                    chunk.tag,
+                    Cow::Owned(canonical_smdt_payload(&chunk.data, &mut remaining)?),
+                ));
             } else {
-                entries.push((chunk.tag, chunk.data.clone()));
+                entries.push((chunk.tag, Cow::Borrowed(chunk.data.as_slice())));
             }
         }
     }
@@ -840,6 +871,7 @@ fn splice_smdt(
     let announced = parsed_header.checksum.map(|c| c.announced);
 
     let mut rules = crate::parse::chunks::Rules::new(true);
+    let v4_session = DecodeSession::new(DecodePolicy::default().with_output_limits(Limits::NONE));
     let mut csum_chunk: Option<(usize, usize, &[u8])> = None;
     let mut spans: Vec<([u8; 4], Range<usize>, bool)> = Vec::new();
     let mut saw_data = false;
@@ -856,11 +888,17 @@ fn splice_smdt(
         if kind == crate::parse::chunks::Kind::Data {
             saw_data = true;
             if let Some(n) = len {
-                let body = crate::parse::chunks::payload(&mut r, n)?;
-                let _ = body;
+                let _ = crate::parse::chunks::payload(&mut r, n)?;
             } else {
-                r.pos = file.len();
+                let size = crate::v4::file::open_data_len(
+                    &parsed_header.header,
+                    parsed_header.declared,
+                    &file[r.pos..],
+                    &v4_session,
+                )?;
+                r.bytes(size)?;
             }
+            spans.try_reserve(1).map_err(|_| Error::TooLarge)?;
             spans.push((tag, start..r.pos, false));
             continue;
         }
@@ -887,6 +925,7 @@ fn splice_smdt(
             }
             is_match = true;
         }
+        spans.try_reserve(1).map_err(|_| Error::TooLarge)?;
         spans.push((tag, start..r.pos, is_match));
     }
     rules.finish()?;
@@ -1601,5 +1640,86 @@ mod tests {
             assert_eq!(d.metadata().as_bytes().len(), algo.width());
             assert_eq!(d.content().unwrap().as_bytes().len(), algo.width());
         }
+    }
+
+    #[test]
+    fn attach_and_replace_smdt_handle_open_data_with_trailing_csum_and_uidx() {
+        use crate::stream_encode::{ChecksummedGroupConfig, ChecksummedGroupEncoder};
+        use std::io::Cursor;
+
+        let info = ImageInfo::new(32, 32, Channels::Rgb, SampleType::U8).with_cicp(Cicp::SRGB);
+        let pixels: Vec<u8> = (0..32 * 32 * 3)
+            .map(|i| ((i * 19 + 7) & 0xff) as u8)
+            .collect();
+        let encoder = ImiEncoderConfig::lossless()
+            .with_row_groups(Some(crate::RowGroups::new(16, 16, 32 << 20)))
+            .with_checksum(true)
+            .with_hash_algorithm(HashAlgorithm::Blake3_256);
+        let cfg = ChecksummedGroupConfig::new(encoder, 1 << 20, 16, 1 << 20);
+        let mut enc = ChecksummedGroupEncoder::new(
+            Vec::new(),
+            Cursor::new(Vec::new()),
+            Cursor::new(Vec::new()),
+            info.clone(),
+            &Metadata::default(),
+            cfg,
+        )
+        .unwrap();
+        while let Some(g) = enc.next_group() {
+            let start = g.y as usize * info.row_bytes() + g.x as usize * info.bytes_per_pixel();
+            enc.write_group(&pixels[start..], info.row_bytes()).unwrap();
+        }
+        let (out, _, _) = enc.finish().unwrap();
+
+        let d_base =
+            image_digests(&out, HashAlgorithm::Blake3_256, &Limits::DEFAULT, None).unwrap();
+        let sig = StructuredMetadata::new(
+            "cose.sign1",
+            StructuredFormat::Cbor,
+            d_base.content_binding().unwrap().unwrap(),
+        )
+        .with_instance_key("stream-issuer");
+        let attached = attach_smdt(out, &sig, None).unwrap();
+        let d_att =
+            image_digests(&attached, HashAlgorithm::Blake3_256, &Limits::DEFAULT, None).unwrap();
+        assert_eq!(d_att.content(), d_base.content());
+        assert_eq!(d_att.samples(), d_base.samples());
+        assert_eq!(d_att.interpretation(), d_base.interpretation());
+
+        let sig2 = StructuredMetadata::new(
+            "cose.sign1",
+            StructuredFormat::Cbor,
+            b"updated-open-data-sig".to_vec(),
+        )
+        .with_instance_key("stream-issuer");
+        let replaced = replace_smdt(attached, &sig2, None).unwrap();
+        let d_rep =
+            image_digests(&replaced, HashAlgorithm::Blake3_256, &Limits::DEFAULT, None).unwrap();
+        assert_eq!(d_rep.content(), d_base.content());
+    }
+
+    #[test]
+    fn facets_enforce_cumulative_metadata_unpack_budget() {
+        let info = ImageInfo::new(4, 4, Channels::Gray, SampleType::U8);
+        let mut meta = Metadata::default();
+        let mut sci = ScienceRecords::default();
+        for i in 0..8 {
+            sci.structured.push(
+                StructuredMetadata::new(
+                    "budget.test/v1",
+                    StructuredFormat::Text,
+                    alloc::vec![b'X'; 4096],
+                )
+                .with_instance_key(alloc::format!("k{i}")),
+            );
+        }
+        sci.write_metadata(&info, &mut meta).unwrap();
+        // 8 * 4096 = 32 KiB unpacked exceeds an 8 KiB cumulative limit!
+        let mut tight = Limits::DEFAULT;
+        tight.max_bytes = 8192;
+        assert!(matches!(
+            metadata_digest_inner(&meta, HashAlgorithm::Blake3_256, &tight, None),
+            Err(Error::TooLarge)
+        ));
     }
 }

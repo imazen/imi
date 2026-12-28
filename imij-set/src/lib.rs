@@ -174,7 +174,8 @@ pub fn compact_with_pulse<S: imij::planes::ReadAt, W: std::io::Write>(
         // algorithm instead of silently downgrading cryptographic archives to XXH3-128.
         algorithm = Some(required.unwrap_or_else(|| reader.snapshot().algorithm()));
     }
-    let mut writer = Writer::new(sink).with_hash_algorithm(algorithm.unwrap_or_default())?;
+    let mut writer = Writer::new(sink)
+        .with_hash_algorithm(algorithm.unwrap_or_else(|| reader.snapshot().algorithm()))?;
     if let Some(provider) = reader.shared_hash_provider() {
         writer = writer.with_hash_provider(provider)?;
     }

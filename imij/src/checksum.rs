@@ -276,10 +276,6 @@ impl Fetched {
     /// Reads the table from the chunk's bytes: `false` for an algorithm
     /// this reader does not know or has no [`HashProvider`] for (the chunk is
     /// then not checked).
-    pub(crate) fn set_table(&mut self, chunk: &[u8]) -> Result<bool, Error> {
-        self.set_table_with_provider(chunk, None)
-    }
-
     pub(crate) fn set_table_with_provider(
         &mut self,
         chunk: &[u8],
@@ -668,6 +664,7 @@ pub(crate) fn explain_fetched(
     algo: Result<u8, Error>,
     file_len: u64,
     to: u64,
+    provider: Option<&dyn HashProvider>,
     chunk: impl FnOnce() -> Result<Vec<u8>, Error>,
     digests: impl FnOnce(&Fetched, &[u64]) -> Result<Vec<Digest>, Error>,
 ) -> Error {
@@ -676,7 +673,7 @@ pub(crate) fn explain_fetched(
     }
     let checked = (|| -> Result<(), Error> {
         let mut pieces = Fetched::new(at, len, log2?, algo?, file_len)?;
-        if !pieces.set_table(&chunk()?)? {
+        if !pieces.set_table_with_provider(&chunk()?, provider)? {
             // An algorithm this reader does not know: nothing to check.
             return Ok(());
         }
@@ -815,7 +812,8 @@ fn chunk_bytes_threads(
     let workers =
         crate::par::worker_count(threads, n.min(by_bytes).min(usize::MAX as u64) as usize);
 
-    let mut chunk = Vec::with_capacity(clen);
+    let mut chunk = Vec::new();
+    chunk.try_reserve_exact(clen).map_err(|_| Error::TooLarge)?;
     chunk.extend_from_slice(&CSUM);
     crate::put_varint(&mut chunk, payload_len(len, k, width) as u64 + 1);
     chunk.extend_from_slice(&[algo.wire(), width, k]);

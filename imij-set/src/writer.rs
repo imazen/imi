@@ -49,7 +49,7 @@ pub struct Writer<W> {
     packer: Option<imij::byte_pack::MinlzPacker>,
     /// The digest algorithm of this segment's blobs, pages, and footer.
     algo: HashAlgorithm,
-    /// Optional external digest provider for DI-only or custom named algorithms.
+    /// Optional external digest provider for DI-only algorithms or hardware overrides.
     hash_provider: Option<Arc<dyn HashProvider>>,
     /// Cached blob streaming hasher reused across entries via `Hasher::reset`.
     blob_hasher: Option<Hasher>,
@@ -467,13 +467,10 @@ impl<W: Write> Writer<W> {
             }
             crate::policy::declaration(metadata)?;
             let encoded_metadata = crate::metadata::encode(metadata)?;
-            // Budget all scalar columns plus optional tombstone column byte.
+            // Budget all scalar columns plus optional tombstone column byte
+            // (10*4 varints + 23 summary + 15 cicp/count + 3 meta len + 1 tombstone = 82 + width).
             let digest_width = self.algo.width();
-            let overhead = if digest_width > SLOT {
-                82 + digest_width
-            } else {
-                97
-            };
+            let overhead = 82 + digest_width;
             let cost = overhead + encoded_metadata.len();
             if self.last.is_some_and(|k| key <= k) {
                 return Err(bad("keys must increase within a segment"));

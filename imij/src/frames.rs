@@ -1189,7 +1189,7 @@ impl<'a> FrameDecoder<'a> {
         Ok(FrameDecoder {
             data: Cow::Borrowed(data),
             pixelsum: PixelTable::new(data, f.pixelsum)?,
-            pixel_status: f.pixelsum.status(),
+            pixel_status: f.pixelsum.status_with_provider(admission.hash_provider()),
             declared: f.declared,
             version: head.header.version,
             nested,
@@ -1516,10 +1516,30 @@ impl<'a> FrameDecoder<'a> {
         stride: usize,
         threads: usize,
     ) -> Result<(), Error> {
+        let provider = self.hash_provider.clone();
+        self.decode_into_with_reference_and_provider(
+            reference,
+            reference_stride,
+            out,
+            stride,
+            threads,
+            provider.as_deref(),
+        )
+    }
+
+    pub(crate) fn decode_into_with_reference_and_provider(
+        &mut self,
+        reference: &[u8],
+        reference_stride: usize,
+        out: &mut [u8],
+        stride: usize,
+        threads: usize,
+        provider: Option<&dyn crate::HashProvider>,
+    ) -> Result<(), Error> {
         self.pixel_status = self
             .pixelsum
             .view(&self.data)
-            .status_with_provider(self.hash_provider.as_deref());
+            .status_with_provider(provider);
         let (index, hash) = self
             .reference
             .ok_or(Error::InvalidInput("current item is independent"))?;
@@ -1538,7 +1558,7 @@ impl<'a> FrameDecoder<'a> {
             index as u64,
             reference,
             reference_stride,
-            self.hash_provider.as_deref(),
+            provider,
         )? != hash
         {
             return Err(Error::Corrupt("reference raster checksum mismatch"));
@@ -1548,7 +1568,7 @@ impl<'a> FrameDecoder<'a> {
             out[y * stride..y * stride + row]
                 .copy_from_slice(&reference[y * reference_stride..y * reference_stride + row]);
         }
-        self.render_current(out, stride, threads)
+        self.render_current_with_provider(out, stride, threads, provider)
     }
 
     /// Decoded bitmap coverage of the current full frame or page.
@@ -1570,10 +1590,21 @@ impl<'a> FrameDecoder<'a> {
         stride: usize,
         threads: usize,
     ) -> Result<(), Error> {
+        let provider = self.hash_provider.clone();
+        self.decode_into_with_provider(out, stride, threads, provider.as_deref())
+    }
+
+    pub(crate) fn decode_into_with_provider(
+        &mut self,
+        out: &mut [u8],
+        stride: usize,
+        threads: usize,
+        provider: Option<&dyn crate::HashProvider>,
+    ) -> Result<(), Error> {
         self.pixel_status = self
             .pixelsum
             .view(&self.data)
-            .status_with_provider(self.hash_provider.as_deref());
+            .status_with_provider(provider);
         if let Some((index, hash)) = self.reference {
             let info = self
                 .frame_info()
@@ -1584,20 +1615,21 @@ impl<'a> FrameDecoder<'a> {
                 index as u64,
                 out,
                 stride,
-                self.hash_provider.as_deref(),
+                provider,
             )? != hash
             {
                 return Err(Error::Corrupt("reference raster checksum mismatch"));
             }
         }
-        self.render_current(out, stride, threads)
+        self.render_current_with_provider(out, stride, threads, provider)
     }
 
-    fn render_current(
+    fn render_current_with_provider(
         &mut self,
         out: &mut [u8],
         stride: usize,
         threads: usize,
+        provider: Option<&dyn crate::HashProvider>,
     ) -> Result<(), Error> {
         if !matches!(self.pixelsum, PixelTable::Known(..)) {
             return self.decode_current_into(out, stride, threads);
@@ -1621,7 +1653,7 @@ impl<'a> FrameDecoder<'a> {
                 out,
                 stride,
                 threads,
-                self.hash_provider.as_deref(),
+                provider,
                 || Ok(()),
             )?;
         if verified {

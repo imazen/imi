@@ -316,9 +316,16 @@ impl Command {
                 })
             }
             (Some("upgrade-v2"), rest) => {
-                let rest = match rest.split_first() {
-                    Some((flag, tail)) if flag == "--" => tail,
-                    _ => rest,
+                let rest = if let Some((arg, tail)) = rest.split_first() {
+                    if arg == "--" {
+                        tail
+                    } else if arg.to_str().is_some_and(|s| s.starts_with('-')) {
+                        return Err(format!("unknown option {:?}", arg));
+                    } else {
+                        rest
+                    }
+                } else {
+                    rest
                 };
                 match rest {
                     [input, output] => Ok(Self::UpgradeV2 {
@@ -448,6 +455,7 @@ fn inspect(
             .map_err(|error| path_error("verify", path, imij_set::SetError::into_io(error)))?;
         let mut total_entries = 0u64;
         let mut total_bytes = 0u64;
+        let mut prev_reader: Option<imij_set::Reader<FileSource>> = None;
         for snap in &chain {
             let mut gen_reader = reader
                 .clone_shared()
@@ -458,9 +466,26 @@ fn inspect(
                 .next(&mut gen_reader)
                 .map_err(imij_set::SetError::into_io)?
             {
-                // Verify every entry introduced in this generation (checked once per blob).
                 let start = snap.previous_end().unwrap_or(0);
-                if entry.offset() >= start || snap.generation() == 1 {
+                // Only skip re-reading an entry pointing before this generation's
+                // start if the immediately preceding generation already verified
+                // the exact same key -> (offset, len, checksum) binding.
+                let already_verified = if entry.offset() < start && snap.generation() > 1 {
+                    if let Some(prev) = prev_reader.as_mut() {
+                        prev.get(entry.key())
+                            .map_err(imij_set::SetError::into_io)?
+                            .is_some_and(|p| {
+                                p.offset() == entry.offset()
+                                    && p.len() == entry.len()
+                                    && p.checksum() == entry.checksum()
+                            })
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if !already_verified {
                     gen_reader
                         .copy_to(&entry, &mut io::sink())
                         .map_err(|error| {
@@ -473,6 +498,7 @@ fn inspect(
                     total_bytes += entry.len();
                 }
             }
+            prev_reader = Some(gen_reader);
         }
         writeln!(
             out,

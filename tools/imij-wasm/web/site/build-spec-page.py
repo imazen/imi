@@ -453,7 +453,7 @@ DIAGRAM_IMIJSET = r"""
   </div>
 </div>
 <div class="detail-box" style="margin:0 0 16px;padding:10px 16px">
-  <strong style="color:#4ade80">Tamper-evident v3</strong> integrity: each variable-length footer (<code>IMIJSET\x03</code>, 68–1024 B + 16 B EOF trailer) stores full-width digests (<code>XXH3-128</code>, <code>BLAKE3-256</code>, or DI <code>SHA-256/384/512</code>), names the root page digest, and hash-chains the previous generation's footer. Pages and blobs are checked as they are read; opening does not verify every descendant. Historical <code>IMIJSET\x01</code> (80 B) and retired <code>IMIJSET\x02</code> (136 B) footers fail closed; rewrite v2 archives to v3 with <code>imij-set upgrade-v2</code>.
+  <strong style="color:#4ade80">Tamper-evident v3</strong> integrity: each variable-length footer (<code>IMIJSET\x03</code>, 68–1024 B including its 16 B EOF trailer) stores full-width digests (<code>XXH3-128</code>, <code>BLAKE3-256</code>, or DI <code>SHA-256/384/512</code>), names the root page digest, and hash-chains the previous generation's footer. Pages and blobs are checked as they are read; opening does not verify every descendant. Historical <code>IMIJSET\x01</code> (80 B) and retired <code>IMIJSET\x02</code> (136 B) footers fail closed; rewrite v2 archives to v3 with <code>imij-set upgrade-v2</code>.
 </div>
 <div class="wire-box b-morton" style="margin:0 0 24px">
   <div class="wire-label">Key 0: Pyramid Catalog (IMIJPAT\x01)</div>
@@ -647,7 +647,7 @@ SET_HEADING_DIAGRAMS = {
     "set-imij-set-version-3-tamper-evident-versioned-archive": DIAGRAM_IMIJSET,
     "set-commit-footer": wire("Archive footer · IMIJSET 03 (variable full-width, 68..=1024 B)",
         (("len", "End + previous end", "16 B"), ("len", "Root offset + stored length", "16 B"),
-         ("geom", "Entries + generation + level", "17 B"), ("feat", "Algo spec (1..=5 or 255+name)", "1..67 B")),
+         ("geom", "Entries + generation + level", "17 B"), ("feat", "Algo ID (1..=5)", "1 B")),
         (("meta", "Full root_page_digest", "width B"), ("meta", "Full prev_footer_digest (gen > 1)", "0 or width B"),
          ("data", "Optional commit_meta (off+len+digest)", "0 or 16+width B")),
         (("meta", "Full footer_digest = H(body || trailer)", "width B"),

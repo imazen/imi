@@ -1211,6 +1211,14 @@ impl PlanarImage {
     pub fn plane_slices(&self) -> Vec<PlaneSlice<'_>> {
         self.planes.iter().map(PlaneBuffer::as_slice).collect()
     }
+
+    pub(crate) fn try_clone(&self) -> Result<Self, Error> {
+        let mut dst = Self::zeroed(self.info.clone())?;
+        for (d, s) in dst.planes.iter_mut().zip(&self.planes) {
+            d.data.copy_from_slice(&s.data);
+        }
+        Ok(dst)
+    }
 }
 
 /// Parsed Option A planar `DATA` framing.

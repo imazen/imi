@@ -1000,7 +1000,7 @@
   </div>
 </div>
 <div class="detail-box" style="margin:0 0 16px;padding:10px 16px">
-  <strong style="color:#4ade80">Tamper-evident v3</strong> integrity: each variable-length footer (<code><a class="term" href="#set-commit-footer" title="Commit footer">IMIJSET</a>\x03</code>, 68–1024 B + 16 B EOF trailer) stores full-width digests (<code>XXH3-128</code>, <code>BLAKE3-256</code>, or DI <code>SHA-256/384/512</code>), names the root page digest, and hash-chains the previous generation's footer. Pages and <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a> are checked as they are read; opening does not verify every descendant. Historical <code>IMIJSET\x01</code> (80 B) and retired <code>IMIJSET\x02</code> (136 B) footers fail closed; rewrite v2 archives to v3 with <code>imij-set upgrade-v2</code>.
+  <strong style="color:#4ade80">Tamper-evident v3</strong> integrity: each variable-length footer (<code><a class="term" href="#set-commit-footer" title="Commit footer">IMIJSET</a>\x03</code>, 68–1024 B including its 16 B EOF trailer) stores full-width digests (<code>XXH3-128</code>, <code>BLAKE3-256</code>, or DI <code>SHA-256/384/512</code>), names the root page digest, and hash-chains the previous generation's footer. Pages and <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a> are checked as they are read; opening does not verify every descendant. Historical <code>IMIJSET\x01</code> (80 B) and retired <code>IMIJSET\x02</code> (136 B) footers fail closed; rewrite v2 archives to v3 with <code>imij-set upgrade-v2</code>.
 </div>
 <div class="wire-box b-morton" style="margin:0 0 24px">
   <div class="wire-label">Key 0: Pyramid Catalog (IMIJPAT\x01)</div>
@@ -1142,7 +1142,7 @@
 <div class="wire-field b-len"><span class="f-label">End + previous end</span><span class="f-size">16 B</span></div>
 <div class="wire-field b-len"><span class="f-label">Root offset + stored length</span><span class="f-size">16 B</span></div>
 <div class="wire-field b-geom"><span class="f-label">Entries + generation + level</span><span class="f-size">17 B</span></div>
-<div class="wire-field b-feat"><span class="f-label">Algo spec (1..=5 or 255+name)</span><span class="f-size">1..67 B</span></div>
+<div class="wire-field b-feat"><span class="f-label">Algo ID (1..=5)</span><span class="f-size">1 B</span></div>
 </div>
 <div class="wire-row">
 <div class="wire-field b-meta"><span class="f-label">Full root_page_digest</span><span class="f-size">width B</span></div>

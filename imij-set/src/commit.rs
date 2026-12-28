@@ -539,8 +539,8 @@ pub(crate) fn decode_commit_cbor(bytes: &[u8]) -> io::Result<CommitMetadata> {
                 let CborEvent::Map(n) = next_event(&mut r)? else {
                     return Err(bad("commit attrs must be a CBOR map"));
                 };
-                if n > MAX_ATTRS {
-                    return Err(bad("too many commit metadata attributes"));
+                if n == 0 || n > MAX_ATTRS {
+                    return Err(bad("commit metadata attrs count out of bounds"));
                 }
                 for _ in 0..n {
                     let ak = expect_key(&mut r)?.to_owned();
@@ -608,4 +608,24 @@ pub(crate) fn decode_commit_cbor(bytes: &[u8]) -> io::Result<CommitMetadata> {
         return Err(bad("missing version in commit metadata"));
     }
     Ok(meta)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_commit_cbor_rejects_empty_attrs_map() {
+        // Canonical key order: "v" (1 byte) then "attrs" (5 bytes) -> empty map {}.
+        let mut cbor = Vec::new();
+        cbor.push(0xa2); // map(2)
+        cbor.extend_from_slice(&[0x61, b'v', 0x01]); // "v": 1
+        cbor.extend_from_slice(&[0x65, b'a', b't', b't', b'r', b's', 0xa0]); // "attrs": {}
+        assert!(decode_commit_cbor(&cbor).is_err());
+
+        // Valid minimal commit metadata roundtrips cleanly.
+        let minimal = CommitMetadata::new();
+        let encoded = encode_commit_cbor(&minimal, true).unwrap();
+        assert_eq!(decode_commit_cbor(&encoded).unwrap(), minimal);
+    }
 }

@@ -568,7 +568,6 @@ impl<S: ReadAt> Reader<S> {
                             abs_start,
                             hash_provider.as_deref(),
                         )
-                        .ok()
                     } else {
                         let mut exact = vec![0; flen];
                         source
@@ -579,35 +578,37 @@ impl<S: ReadAt> Reader<S> {
                             abs_start,
                             hash_provider.as_deref(),
                         )
-                        .ok()
                     };
-                    if let Some(snapshot) = candidate {
-                        let root = match read_page(
-                            &mut source,
-                            &mut unpacker,
-                            &snapshot,
-                            &snapshot.root,
-                            snapshot.level,
-                            hash_provider.as_deref(),
-                        ) {
-                            Ok((bytes, _)) => bytes,
-                            Err(error) if error.kind() == io::ErrorKind::InvalidData => continue,
-                            Err(error) => return Err(error),
-                        };
-                        // Keep the checked top page; arbitrary damaged bytes are not retained.
-                        return Ok(Self {
-                            source,
-                            owner: Arc::new(()),
-                            audit_receipt: None,
-                            tail_start: snapshot.root.offset,
-                            tail: Arc::from(root),
-                            snapshot,
-                            limits,
-                            index_cache: Arc::new(Mutex::new(IndexCache::default())),
-                            unpacker,
-                            hash_provider,
-                        });
-                    }
+                    let snapshot = match candidate {
+                        Ok(s) => s,
+                        Err(error) if error.kind() == io::ErrorKind::InvalidData => continue,
+                        Err(error) => return Err(error),
+                    };
+                    let root = match read_page(
+                        &mut source,
+                        &mut unpacker,
+                        &snapshot,
+                        &snapshot.root,
+                        snapshot.level,
+                        hash_provider.as_deref(),
+                    ) {
+                        Ok((bytes, _)) => bytes,
+                        Err(error) if error.kind() == io::ErrorKind::InvalidData => continue,
+                        Err(error) => return Err(error),
+                    };
+                    // Keep the checked top page; arbitrary damaged bytes are not retained.
+                    return Ok(Self {
+                        source,
+                        owner: Arc::new(()),
+                        audit_receipt: None,
+                        tail_start: snapshot.root.offset,
+                        tail: Arc::from(root),
+                        snapshot,
+                        limits,
+                        index_cache: Arc::new(Mutex::new(IndexCache::default())),
+                        unpacker,
+                        hash_provider,
+                    });
                 }
                 if start == lower {
                     break;
@@ -791,7 +792,9 @@ impl<S: ReadAt> Reader<S> {
             chain.reverse();
             for snap in &chain {
                 self.page(snap, &snap.root, snap.level)?;
-                let _ = self.read_commit_meta_bytes(snap)?;
+                if let Some(bytes) = self.read_commit_meta_bytes(snap)? {
+                    let _ = crate::commit::decode_commit_cbor(&bytes)?;
+                }
             }
             Ok(chain)
         })
@@ -802,6 +805,9 @@ impl<S: ReadAt> Reader<S> {
         };
         let len = usize::try_from(cm.len).map_err(|_| bad("commit metadata exceeds usize"))?;
         let end = add(cm.offset, cm.len)?;
+        if end > self.snapshot.before() {
+            return Err(bad("commit metadata outside pinned snapshot"));
+        }
         let tail_end = add(self.tail_start, self.tail.len() as u64)?;
         let bytes = if cm.offset >= self.tail_start && end <= tail_end {
             let o = (cm.offset - self.tail_start) as usize;
@@ -2343,7 +2349,7 @@ impl DimensionListing {
             if self.current == 0
                 || reader
                     .get_at(&reader.snapshot.clone(), candidate.key)?
-                    .is_some_and(|latest| latest.offset == candidate.offset)
+                    .is_some_and(|latest| latest == candidate)
             {
                 return Ok(Some(candidate));
             }

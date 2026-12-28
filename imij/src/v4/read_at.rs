@@ -436,20 +436,20 @@ impl<R: ReadAt> IndexedFile<R> {
                     crate::pixelsum::prefix(&bytes[..prefix], len)?
                 {
                     pixel_count = Some(count);
-                    pixel_version = Some(version);
-                    pixel_table = Some(crate::pixelsum::LocatedTable {
-                        first: input.at - prefix as u64 + offset as u64,
-                        count,
-                        algo,
-                        version,
-                    });
-                    pixel_expected = crate::Digest::from_bytes(
-                        algo,
-                        bytes
-                            .get(offset..offset + algo.width())
-                            .ok_or(Error::Corrupt("short pSUM"))?,
-                    );
                     if algo.is_supported(session.hash_provider())? {
+                        pixel_version = Some(version);
+                        pixel_table = Some(crate::pixelsum::LocatedTable {
+                            first: input.at - prefix as u64 + offset as u64,
+                            count,
+                            algo,
+                            version,
+                        });
+                        pixel_expected = crate::Digest::from_bytes(
+                            algo,
+                            bytes
+                                .get(offset..offset + algo.width())
+                                .ok_or(Error::Corrupt("short pSUM"))?,
+                        );
                         pixel_status = crate::PixelChecksumStatus::Pending;
                     }
                 }
@@ -675,14 +675,14 @@ impl<R: ReadAt> IndexedFile<R> {
                     crate::pixelsum::prefix(&bytes[..prefix], len)?
                 {
                     pixel_count = Some(count);
-                    pixel_version = Some(version);
-                    pixel_expected = crate::Digest::from_bytes(
-                        algo,
-                        bytes
-                            .get(offset..offset + algo.width())
-                            .ok_or(Error::Corrupt("short pSUM"))?,
-                    );
                     if algo.is_supported(session.hash_provider())? {
+                        pixel_version = Some(version);
+                        pixel_expected = crate::Digest::from_bytes(
+                            algo,
+                            bytes
+                                .get(offset..offset + algo.width())
+                                .ok_or(Error::Corrupt("short pSUM"))?,
+                        );
                         pixel_status = crate::PixelChecksumStatus::Pending;
                     }
                 }

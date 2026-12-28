@@ -409,6 +409,7 @@ pub fn imij::PlanarFrameDecoder<'a>::loop_count(&self) -> u32
 pub fn imij::PlanarFrameDecoder<'a>::new(&'a [u8]) -> core::result::Result<Self, imij::Error>
 pub fn imij::PlanarFrameDecoder<'a>::next_frame(&mut self) -> core::result::Result<core::option::Option<imij::PlanarFrameHeader>, imij::Error>
 pub fn imij::PlanarFrameDecoder<'a>::pixel_checksum_status(&self) -> imij::PixelChecksumStatus
+pub fn imij::PlanarFrameDecoder<'a>::with_hash_provider(self, alloc::rcs::arc::Arc<dyn imij::hash::HashProvider>) -> Self
 pub fn imij::PlanarFrameDecoder<'a>::with_limits(&'a [u8], imij::Limits) -> core::result::Result<Self, imij::Error>
 pub struct imij::planar::PlanarFrameEncoder
 impl imij::PlanarFrameEncoder
@@ -2427,6 +2428,7 @@ pub fn imij::PlanarFrameDecoder<'a>::loop_count(&self) -> u32
 pub fn imij::PlanarFrameDecoder<'a>::new(&'a [u8]) -> core::result::Result<Self, imij::Error>
 pub fn imij::PlanarFrameDecoder<'a>::next_frame(&mut self) -> core::result::Result<core::option::Option<imij::PlanarFrameHeader>, imij::Error>
 pub fn imij::PlanarFrameDecoder<'a>::pixel_checksum_status(&self) -> imij::PixelChecksumStatus
+pub fn imij::PlanarFrameDecoder<'a>::with_hash_provider(self, alloc::rcs::arc::Arc<dyn imij::hash::HashProvider>) -> Self
 pub fn imij::PlanarFrameDecoder<'a>::with_limits(&'a [u8], imij::Limits) -> core::result::Result<Self, imij::Error>
 pub struct imij::PlanarFrameEncoder
 impl imij::PlanarFrameEncoder

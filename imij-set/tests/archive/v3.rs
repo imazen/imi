@@ -23,7 +23,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
-// Deterministic test HashProvider supporting SHA-256/384/512 and custom 255.
+// Deterministic test HashProvider supporting SHA-256/384/512.
 // ---------------------------------------------------------------------------
 
 struct XofTestStream {
@@ -1322,4 +1322,96 @@ fn four_facet_leaf_indexing_and_zero_decode_diff_generations() {
     assert!(guarded.diff_generations(0, 1).is_err());
     assert!(guarded.diff_generations(3, 2).is_err());
     assert!(guarded.diff_generations(1, 4).is_err());
+}
+
+#[test]
+fn review_regressions_leaf_budget_recover_empty_attrs_and_compact_preserve() {
+    // 1. BLAKE3-256 leaf budget must handle max-width varints + metadata + tombstone without
+    //    exceeding MAX_PAGE (65,536 B).
+    let mut w = Writer::new(Vec::new())
+        .with_hash_algorithm(HashAlgorithm::Blake3_256)
+        .unwrap();
+    let mut meta = EntryMetadata::default();
+    meta.set_filename(Some("a".repeat(150)));
+    let mut summary = Summary::default();
+    summary.width = u32::MAX;
+    summary.height = u32::MAX;
+    summary.channels = 4;
+    summary.sample = 1;
+    summary.cicp = Some(Cicp::SRGB);
+    summary.image_count = Some(u64::MAX);
+    for i in 0..300u64 {
+        let key = (u64::MAX - 500) + i;
+        let payload = [i as u8; 4];
+        w.insert_with_metadata(key, 4, 0, summary, &meta, &mut &payload[..])
+            .unwrap();
+    }
+    w.delete(u64::MAX - 10).unwrap();
+    let (archive_bytes, snap) = w.finish().unwrap();
+    assert_eq!(snap.segment_entries(), 301);
+    let mut r = Reader::open(SliceReader::new(&archive_bytes)).unwrap();
+    assert!(r.get(u64::MAX - 500).unwrap().is_some());
+    assert!(r.get(u64::MAX - 10).unwrap().is_none());
+
+    // 2. Compacting an all-tombstoned BLAKE3-256 archive must preserve BLAKE3-256 (never
+    //    silently downgrade to XXH3-128).
+    let mut w2 = Writer::new(Vec::new())
+        .with_hash_algorithm(HashAlgorithm::Blake3_256)
+        .unwrap();
+    w2.insert(1, 3, 0, Summary::default(), &mut &b"abc"[..])
+        .unwrap();
+    let (bytes, s1) = w2.finish().unwrap();
+    let mut w2 = Writer::append(bytes, &s1, s1.end()).unwrap();
+    w2.delete(1).unwrap();
+    let (bytes_gen2, _) = w2.finish().unwrap();
+    let mut r2 = Reader::open(SliceReader::new(&bytes_gen2)).unwrap();
+    let (_, compacted) = compact(&mut r2, Vec::new()).unwrap();
+    assert_eq!(compacted.algorithm(), HashAlgorithm::Blake3_256);
+
+    // 3. Reader::recover on mixed XXH3-128 -> SHA-256 without HashProvider must return
+    //    Unsupported instead of silently rolling back to gen 1!
+    let provider = Arc::new(TestProvider);
+    let mut w3 = Writer::new(Vec::new())
+        .with_hash_algorithm(HashAlgorithm::Xxh3_128)
+        .unwrap();
+    w3.insert(1, 2, 0, Summary::default(), &mut &b"g1"[..])
+        .unwrap();
+    let (bytes, s1) = w3.finish().unwrap();
+    let mut w3 = Writer::append(bytes, &s1, s1.end())
+        .unwrap()
+        .with_hash_algorithm(HashAlgorithm::Sha256)
+        .unwrap()
+        .with_hash_provider(provider.clone())
+        .unwrap();
+    w3.insert(2, 2, 0, Summary::default(), &mut &b"g2"[..])
+        .unwrap();
+    let (mut bytes, _) = w3.finish().unwrap();
+    bytes.extend_from_slice(b"torn-tail-garbage");
+    let err = OpenOptions::new()
+        .recover(1024)
+        .open(SliceReader::new(&bytes))
+        .err()
+        .unwrap();
+    assert_eq!(err.error().kind(), io::ErrorKind::Unsupported);
+    // With provider, recovery succeeds at generation 2!
+    let r3 = OpenOptions::new()
+        .recover(1024)
+        .hash_provider(provider)
+        .open(SliceReader::new(&bytes))
+        .unwrap();
+    assert_eq!(r3.snapshot().generation(), 2);
+
+    // 4. Entry PartialEq ignores private reader ownership so historical entries from
+    //    diff_generations compare equal to the entry read from that generation's reader.
+    let mut r2_gen1 = OpenOptions::new()
+        .at_generation(1)
+        .open(SliceReader::new(&bytes_gen2))
+        .unwrap();
+    let e_gen1 = r2_gen1.get(1).unwrap().unwrap();
+    let mut r2_latest = Reader::open(SliceReader::new(&bytes_gen2)).unwrap();
+    let diff = r2_latest.diff_generations(1, 2).unwrap();
+    match &diff[0] {
+        KeyChange::Deleted { before } => assert_eq!(before.as_ref(), &e_gen1),
+        other => panic!("expected Deleted, got {other:?}"),
+    }
 }

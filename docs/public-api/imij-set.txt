@@ -143,6 +143,8 @@ impl imij_set::Entry
 pub fn imij_set::Entry::binding(&self) -> imij_set::BlobRef
 pub fn imij_set::Entry::fields(&self) -> &imij_set::BlobMetadata
 pub fn imij_set::Entry::image_digests(&self) -> imij_set::SetResult<core::option::Option<imij_set::IndexedImageDigests>>
+impl core::cmp::PartialEq for imij_set::Entry
+pub fn imij_set::Entry::eq(&self, &Self) -> bool
 pub struct imij_set::EntrySource<'a, S>
 impl<S: imij::planes::io::ReadAt> imij::planes::io::ReadAt for imij_set::EntrySource<'_, S>
 pub fn imij_set::EntrySource<'_, S>::len(&mut self) -> core::result::Result<u64, imij::Error>

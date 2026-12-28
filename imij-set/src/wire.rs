@@ -159,7 +159,7 @@ pub struct Summary {
 }
 
 /// An immutable indexed byte range. Keys are unsigned 64-bit application IDs.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Entry {
     pub(crate) owner: Option<Arc<()>>,
     pub(crate) key: u64,
@@ -169,6 +169,17 @@ pub struct Entry {
     pub(crate) checksum: Digest,
     pub(crate) fields: crate::BlobMetadata,
     pub(crate) tombstone: bool,
+}
+impl PartialEq for Entry {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+            && self.offset == other.offset
+            && self.length == other.length
+            && self.head == other.head
+            && self.checksum == other.checksum
+            && self.fields == other.fields
+            && self.tombstone == other.tombstone
+    }
 }
 impl Entry {
     /// The published access profile and split policy, if this entry is governed.
@@ -710,6 +721,23 @@ impl Snapshot {
         let generation = c.fixed()?;
         let level = c.byte()?;
         let wire_algo = c.byte()?;
+
+        // Check cheap fixed-offset structural bounds before algorithm dispatch
+        // or hashing so random `IMIJSET\x03` magic bytes inside blob payloads
+        // fail immediately as InvalidData during `Reader::recover` without
+        // triggering false Unsupported errors or wasted hash work.
+        if end != add(at, bytes.len() as u64)?
+            || level > 15
+            || generation == 0
+            || (generation == 1) != (previous == NONE)
+            || (previous != NONE && (previous >= at || previous < MIN_FOOTER_V3 as u64))
+            || root_len < 4
+            || root_len > MAX_PAGE as u64
+            || add(root_offset, root_len)? > at
+        {
+            return Err(bad("archive footer bounds/checksum"));
+        }
+
         let Some(algo) = HashAlgorithm::from_wire(wire_algo) else {
             return Err(io::Error::new(
                 ErrorKind::Unsupported,
@@ -727,6 +755,9 @@ impl Snapshot {
             let offset = c.fixed()?;
             let len = c.fixed()?;
             let digest = c.digest(algo)?;
+            if len == 0 || len > MAX_COMMIT_META_BYTES as u64 || add(offset, len)? > at {
+                return Err(bad("archive footer bounds/checksum"));
+            }
             Some(CommitMetaRef {
                 offset,
                 len,
@@ -744,28 +775,7 @@ impl Snapshot {
         c.end()?;
 
         let computed = hash_parts(algo, &[&payload[..body_len], trailer], provider)?;
-        let checked = computed == stored_footer_digest;
-
-        let commit_meta_ok = match commit_meta {
-            None => true,
-            Some(cm) => {
-                cm.len >= 1
-                    && cm.len <= MAX_COMMIT_META_BYTES as u64
-                    && add(cm.offset, cm.len)? <= at
-            }
-        };
-
-        if end != add(at, bytes.len() as u64)?
-            || level > 15
-            || generation == 0
-            || (generation == 1) != (previous == NONE)
-            || (previous != NONE && (previous >= at || previous < MIN_FOOTER_V3 as u64))
-            || root_len < 4
-            || root_len > MAX_PAGE as u64
-            || add(root_offset, root_len)? > at
-            || !commit_meta_ok
-            || !checked
-        {
+        if computed != stored_footer_digest {
             return Err(bad("archive footer bounds/checksum"));
         }
 

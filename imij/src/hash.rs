@@ -336,6 +336,13 @@ pub trait HashProvider: Send + Sync {
         if inputs.len() != outputs.len() {
             return Err(Error::InvalidInput("digest batch length mismatch"));
         }
+        if inputs.is_empty() {
+            return if self.supports(descriptor)? {
+                Ok(Some(()))
+            } else {
+                Ok(None)
+            };
+        }
         for (input, out) in inputs.iter().zip(outputs.iter_mut()) {
             let Some(written) = self.digest_into(descriptor, input, out)? else {
                 return Ok(None);

@@ -808,11 +808,12 @@ impl PlanarSequenceEncoder {
                 .ok_or(Error::InvalidInput("reference is not an earlier item"))?;
             validate_planar_subrect(ref_info, &resolved_info, 0, 0)?;
             let ref_slices = ref_img.plane_slices();
-            let got = crate::pixelsum::digest_planar(
+            let got = crate::pixelsum::digest_planar_with_provider(
                 ref_hash.algorithm(),
                 ref_info,
                 ref_idx as u64,
                 &ref_slices,
+                self.config.coding.hash_provider(),
             )?;
             if got != *ref_hash {
                 return Err(Error::InvalidInput(
@@ -958,8 +959,13 @@ impl PlanarSequenceEncoder {
         let ordinal = self.identities.len();
         let algo = self.config.coding.hash_algorithm();
         let recon_slices = best_recon.plane_slices();
-        let digest =
-            crate::pixelsum::digest_planar(algo, &resolved_info, ordinal as u64, &recon_slices)?;
+        let digest = crate::pixelsum::digest_planar_with_provider(
+            algo,
+            &resolved_info,
+            ordinal as u64,
+            &recon_slices,
+            self.config.coding.hash_provider(),
+        )?;
         if ordinal == 0 {
             self.first = Some((best_file, duration));
         } else {
@@ -1037,6 +1043,7 @@ pub struct PlanarFrameDecoder<'a> {
     pixelsum: crate::pixelsum::Table<'a>,
     pixel_status: crate::PixelChecksumStatus,
     limits: Limits,
+    hash_provider: Option<alloc::sync::Arc<dyn crate::HashProvider>>,
     pos: usize,
     cur: Option<PlanarFrameHeader>,
     cur_nested: Option<&'a [u8]>,
@@ -1121,6 +1128,7 @@ impl<'a> PlanarFrameDecoder<'a> {
             pixelsum: file.pixelsum,
             pixel_status,
             limits,
+            hash_provider: None,
             pos: 0,
             cur: None,
             cur_nested: None,
@@ -1155,6 +1163,18 @@ impl<'a> PlanarFrameDecoder<'a> {
     #[must_use]
     pub fn pixel_checksum_status(&self) -> crate::PixelChecksumStatus {
         self.pixel_status
+    }
+
+    /// Attach an external [`crate::HashProvider`] for DI-only planar `pSUM`
+    /// and `FRAME_REFERENCE` digests (`SHA-256`, `SHA-384`, `SHA-512`).
+    #[must_use]
+    pub fn with_hash_provider(
+        mut self,
+        provider: alloc::sync::Arc<dyn crate::HashProvider>,
+    ) -> Self {
+        self.pixel_status = self.pixelsum.status_with_provider(Some(&*provider));
+        self.hash_provider = Some(provider);
+        self
     }
 
     /// Advance to the next frame/item, returning its header or `None` at end.
@@ -1244,6 +1264,16 @@ impl<'a> PlanarFrameDecoder<'a> {
         canvas: &mut PlanarImage,
         reference: Option<&PlanarImage>,
     ) -> Result<(), Error> {
+        let provider = self.hash_provider.clone();
+        self.decode_into_with_reference_and_provider(canvas, reference, provider.as_deref())
+    }
+
+    pub(crate) fn decode_into_with_reference_and_provider(
+        &mut self,
+        canvas: &mut PlanarImage,
+        reference: Option<&PlanarImage>,
+        provider: Option<&dyn crate::HashProvider>,
+    ) -> Result<(), Error> {
         let hdr = self
             .cur
             .ok_or(Error::InvalidInput("no current planar frame"))?;
@@ -1290,15 +1320,28 @@ impl<'a> PlanarFrameDecoder<'a> {
                 .ok_or(Error::Corrupt("planar sequence contains non-planar frame"))?;
             let inter = hdr.uses_previous || hdr.reference_index.is_some();
 
-            // If FRAME_REFERENCE is declared, verify reference raster digest and seed canvas.
+            // If FRAME_REFERENCE is declared, validate layout, verify reference
+            // raster digest, and seed canvas.
             if let (Some(ref_idx), Some(ref_hash)) = (hdr.reference_index, hdr.reference_hash) {
+                if let Some(explicit_ref) = reference
+                    && (!explicit_ref.info().same_buffer_layout(&self.canvas)
+                        || explicit_ref.planes.len() != canvas.planes.len()
+                        || explicit_ref
+                            .planes
+                            .iter()
+                            .zip(&canvas.planes)
+                            .any(|(a, b)| a.data.len() != b.data.len()))
+                {
+                    return Err(Error::InvalidInput("planar reference layout mismatch"));
+                }
                 let ref_img = reference.unwrap_or(canvas);
                 let ref_slices = ref_img.plane_slices();
-                let got = crate::pixelsum::digest_planar(
+                let got = crate::pixelsum::digest_planar_with_provider(
                     ref_hash.algorithm(),
                     ref_img.info(),
                     ref_idx as u64,
                     &ref_slices,
+                    provider,
                 )?;
                 if got != ref_hash {
                     return Err(Error::Corrupt("planar FRAME_REFERENCE digest mismatch"));
@@ -1350,7 +1393,7 @@ impl<'a> PlanarFrameDecoder<'a> {
                 &self.canvas,
                 &slices,
                 1,
-                None,
+                provider,
                 || Ok(()),
             )? {
                 self.pixel_status = crate::PixelChecksumStatus::Verified;

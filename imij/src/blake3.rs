@@ -81,7 +81,11 @@ macro_rules! scalar_rounds {
 /// message-word indexing (avoids 16-register permutation moves every round).
 #[cfg(any(
     all(target_arch = "x86_64", target_feature = "sse2"),
-    all(target_arch = "aarch64", target_feature = "neon"),
+    all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ),
     all(target_arch = "wasm32", target_feature = "simd128"),
 ))]
 macro_rules! blake3_7rounds {
@@ -612,7 +616,11 @@ mod simd_x86 {
     }
 }
 
-#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 mod simd_neon {
     use super::*;
     use archmage::prelude::*;
@@ -1043,7 +1051,11 @@ impl Blake3 {
                 }
             }
         }
-        #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ))]
         {
             use archmage::prelude::*;
             if let Some(token) = NeonToken::summon() {
@@ -1174,7 +1186,11 @@ impl Blake3 {
         }
         #[cfg(any(
             all(target_arch = "x86_64", target_feature = "sse2"),
-            all(target_arch = "aarch64", target_feature = "neon"),
+            all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_endian = "little"
+            ),
             all(target_arch = "wasm32", target_feature = "simd128"),
         ))]
         {
@@ -1206,7 +1222,11 @@ impl Blake3 {
                 batch!(X64V3Token, simd_x86::chunks8, 8);
                 batch!(X64V3Token, simd_x86::chunks4, 4);
             }
-            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+            #[cfg(all(
+                target_arch = "aarch64",
+                target_feature = "neon",
+                target_endian = "little"
+            ))]
             batch!(NeonToken, simd_neon::neon4, 4);
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
             batch!(Wasm128Token, simd_wasm::wasm4, 4);
