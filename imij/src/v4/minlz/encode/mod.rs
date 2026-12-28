@@ -106,6 +106,7 @@ pub(crate) fn encoded_reserve_len(n: usize) -> Option<usize> {
 pub(crate) struct Encoder {
     tables: Option<Box<Tables>>,
     simd_scratch: Option<Box<simd::Scratch>>,
+    simd_knobs: simd::Knobs,
 }
 
 impl Default for Encoder {
@@ -119,7 +120,14 @@ impl Encoder {
         Self {
             tables: None,
             simd_scratch: None,
+            simd_knobs: simd::Knobs::default(),
         }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn with_simd_knobs(mut self, knobs: simd::Knobs) -> Self {
+        self.simd_knobs = knobs;
+        self
     }
 
     /// Appends one MinLZ v1.1 block for `src` to `dst`, byte-identically to
@@ -269,10 +277,11 @@ impl Encoder {
                     Level::FastestSimd => simd::LEVEL_FASTEST,
                     _ => unreachable!(),
                 };
-                simd::encode_block_simd::<F, CANCEL, TIGHT>(
+                simd::encode_block_simd_knobs::<F, CANCEL, TIGHT>(
                     &mut dst[..room],
                     src,
                     level,
+                    self.simd_knobs,
                     scratch,
                     tables,
                     check,
@@ -525,6 +534,52 @@ mod tests {
                     "expected tightened chunk_limit < 5 for {len}B ({level:?}), got {k_tight}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn shape_tables_and_small_chunks_roundtrip_exact() {
+        // Synthetic skewed image-like residual stream large enough to span multiple 16384-op chunks.
+        let mut src = Vec::with_capacity(256 * 1024);
+        let mut x = 0x1234_5678_9abc_def0u64;
+        for i in 0..256 * 1024 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            // Laplacian-like byte distribution with periodic row structure.
+            let b = if (x & 7) == 0 {
+                ((i / 64) ^ (x as usize & 31)) as u8
+            } else {
+                (x & 15) as u8
+            };
+            src.push(b);
+        }
+
+        let knobs = super::simd::Knobs {
+            shape_tables: true,
+            small_chunks: true,
+            ..Default::default()
+        };
+        for level in [Level::SuperFastSimd, Level::FastestSimd] {
+            let mut enc = Vec::new();
+            Encoder::new()
+                .with_simd_knobs(knobs)
+                .encode_block_tight(&mut enc, &src, level, || Ok(()))
+                .unwrap();
+            let mut dec = Vec::new();
+            Decoder::new().decode(&mut dec, &enc).unwrap();
+            assert_eq!(dec, src, "shaped+small_chunks roundtrip ({level:?})");
+
+            // Tight chunk limit with small_chunks (16384 ops) must be <= 4 (1024 << 4 = 16384).
+            let mut p = 1usize;
+            while enc[p] & 0x80 != 0 {
+                p += 1;
+            }
+            let k = enc[p + 1] & 7;
+            assert!(
+                k <= 4,
+                "expected chunk_limit <= 4 with small_chunks, got {k}"
+            );
         }
     }
 }

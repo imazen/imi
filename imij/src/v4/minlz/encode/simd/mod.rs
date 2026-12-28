@@ -18,4 +18,4 @@ mod encode;
 mod parse_block;
 mod parse_fast;
 
-pub(crate) use encode::{LEVEL_FASTEST, LEVEL_SUPER_FAST, Scratch, encode_block_simd};
+pub(crate) use encode::{Knobs, LEVEL_FASTEST, LEVEL_SUPER_FAST, Scratch, encode_block_simd_knobs};

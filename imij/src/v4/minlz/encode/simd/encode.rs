@@ -43,6 +43,8 @@ pub(crate) const LEVEL_DELTA: i32 = 256;
 /// The chunk limit value of the header flags.
 const CHUNK_LIMIT: u8 = 5;
 pub(super) const CHUNK_OPS: usize = 1024 << CHUNK_LIMIT;
+/// Smaller chunk size (`16,384` ops, matching `minio/minlz#154`) for tighter L1/L2 locality.
+const SMALL_CHUNK_OPS: usize = 1024 << (CHUNK_LIMIT - 1);
 /// A power of 2 that holds the raw offset bits of a chunk, at most 20 per operation.
 const RAW_SIZE: usize = 1 << 17;
 /// The longest literal run or match of an operation, with an escape.
@@ -101,6 +103,11 @@ pub(crate) struct Knobs {
     /// `simdLongRuns` makes the parsers continue matches longer than 64 bytes at offsets below 32
     /// at a multiple of the offset, as LevelSmallestSIMD does, instead of in operations of 32 bytes.
     pub(crate) long_runs: bool,
+    /// Reshapes PivCo code lengths with [`pivco::Shaper`] (`PIVCO_EFFORT_FASTER_DECOMPRESS`) to
+    /// trade <=1.5% coded bits for >=10% modeled PivCo decode-time reduction. Wire-exact.
+    pub(crate) shape_tables: bool,
+    /// Emits SIMD chunks of at most `16,384` ops instead of `32,768` (`minio/minlz#154`).
+    pub(crate) small_chunks: bool,
 }
 
 /// A table with its code lengths and its serialized form.
@@ -129,6 +136,7 @@ impl Default for Table {
 /// What put codes with.
 pub(super) struct Coder {
     pv: pivco::Encoder,
+    shaper: Option<Box<pivco::Shaper>>,
     cur: Box<[Table; LITS + 1]>,
     have: [bool; LITS + 1],
     tmp: Box<[Table; 2]>,
@@ -185,6 +193,7 @@ impl Scratch {
                     pv.setup().map_err(|_| ImijError::TooLarge)?;
                     pv
                 },
+                shaper: None,
                 cur: alloc_array()?,
                 have: [false; LITS + 1],
                 tmp: alloc_array()?,
@@ -320,11 +329,35 @@ pub(crate) fn encode_block_simd<F, const CANCEL: bool, const TIGHT: bool>(
 where
     F: FnMut() -> Result<(), crate::Error>,
 {
+    encode_block_simd_knobs::<F, CANCEL, TIGHT>(
+        dst,
+        src,
+        level,
+        Knobs::default(),
+        scratch,
+        tables,
+        check,
+    )
+}
+
+pub(crate) fn encode_block_simd_knobs<F, const CANCEL: bool, const TIGHT: bool>(
+    dst: &mut [u8],
+    src: &[u8],
+    level: i32,
+    knobs: Knobs,
+    scratch: &mut Scratch,
+    tables: &mut Tables,
+    check: &mut F,
+) -> Result<usize, crate::Error>
+where
+    F: FnMut() -> Result<(), crate::Error>,
+{
     // No block this small saves MIN_SAVING bytes, and the parsers load 8 bytes at 1.
     if src.len() <= MIN_SAVING {
         return Ok(0);
     }
     let mut e = Encoder::with_scratch(dst, scratch);
+    e.knobs = knobs;
     e.parse::<F, CANCEL>(src, level, tables, check)?;
     Ok(e.finish::<TIGHT>())
 }
@@ -452,11 +485,21 @@ impl<'a> Encoder<'a> {
         Ok(())
     }
 
+    #[inline(always)]
+    fn chunk_ops(&self) -> usize {
+        if self.knobs.small_chunks {
+            SMALL_CHUNK_OPS
+        } else {
+            CHUNK_OPS
+        }
+    }
+
     /// reset starts a block for src, which must save at least save bytes. delta_div is as
     /// self.delta_div.
     pub(super) fn reset(&mut self, src: &'a [u8], delta_div: isize, save: usize) {
         let n = src.len();
         let size = if delta_div > 0 { 2 * n } else { n };
+        let chunk_ops = self.chunk_ops();
         let s = &mut *self.s;
         if s.buf.len() < size {
             s.buf.resize(size, 0);
@@ -470,7 +513,7 @@ impl<'a> Encoder<'a> {
         self.max_chunk_tok = 0;
         // Operations are fewer than n/2, so this bounds the chunks and literal blocks.
         // Each chunk can switch between plain and delta literals, which starts a literal block.
-        let chunks = n / 2 / CHUNK_OPS + 2;
+        let chunks = n / 2 / chunk_ops + 2;
         let parts = n / pivco::MAX_BLOCK_SIZE + chunks + 2;
         s.chunk_recs.clear();
         s.chunk_recs.reserve(chunks * RECORD_MAX);
@@ -591,7 +634,7 @@ impl<'a> Encoder<'a> {
         self.s.tok[self.n_tok & (CHUNK_OPS - 1)] = t;
         self.n_tok += 1;
         self.pos += length;
-        self.n_tok == CHUNK_OPS
+        self.n_tok == self.chunk_ops()
     }
 
     /// Adds plain literals, or with delta literals, both kinds for an operation with repeat
@@ -632,7 +675,7 @@ impl<'a> Encoder<'a> {
         self.s.tok[self.n_tok] = t | (length as u8) << 2;
         self.n_tok += 1;
         self.pos += length;
-        if self.n_tok == CHUNK_OPS {
+        if self.n_tok == self.chunk_ops() {
             self.end_chunk();
         }
     }
@@ -659,7 +702,7 @@ impl<'a> Encoder<'a> {
         self.s.tok[self.n_tok] = t | (length as u8) << 2;
         self.n_tok += 1;
         self.pos += length;
-        if self.n_tok == CHUNK_OPS {
+        if self.n_tok == self.chunk_ops() {
             self.end_chunk();
         }
     }
@@ -716,7 +759,7 @@ impl<'a> Encoder<'a> {
             self.pos += n;
             length -= n;
             cost += 1;
-            if self.n_tok == CHUNK_OPS {
+            if self.n_tok == self.chunk_ops() {
                 self.end_chunk();
             }
             if length == 0 {
@@ -732,7 +775,7 @@ impl<'a> Encoder<'a> {
                         self.s.tok[self.n_tok] = 0;
                         self.n_tok += 1;
                         cost += 2;
-                        if self.n_tok == CHUNK_OPS {
+                        if self.n_tok == self.chunk_ops() {
                             self.end_chunk();
                         }
                     }
@@ -836,12 +879,17 @@ impl<'a> Encoder<'a> {
             }
             let s = &mut *self.s;
             let (rec, size) = (s.chunk_recs.len(), self.out.n + s.chunk_recs.len());
-            let (out, recs, fc) = (&mut self.out, &mut s.chunk_recs, self.fast_code);
+            let (out, recs, fc, shape) = (
+                &mut self.out,
+                &mut s.chunk_recs,
+                self.fast_code,
+                self.knobs.shape_tables,
+            );
             recs.push(flags);
-            s.c.put(out, recs, TOK, &s.tok[..self.n_tok], fc, 0, tb);
-            s.c.put(out, recs, LL, &s.ll[..self.n_ll], fc, 0, tb);
-            s.c.put(out, recs, OFFC, &s.offc[..self.n_offc], fc, 0, tb);
-            s.c.put(out, recs, ESC, &s.esc[..self.n_esc], fc, 0, tb);
+            s.c.put(out, recs, TOK, &s.tok[..self.n_tok], fc, 0, tb, shape);
+            s.c.put(out, recs, LL, &s.ll[..self.n_ll], fc, 0, tb, shape);
+            s.c.put(out, recs, OFFC, &s.offc[..self.n_offc], fc, 0, tb, shape);
+            s.c.put(out, recs, ESC, &s.esc[..self.n_esc], fc, 0, tb, shape);
             if out.room() < self.n_raw {
                 out.limit = -1;
             } else {
@@ -912,6 +960,7 @@ impl<'a> Encoder<'a> {
                 self.fast_code,
                 self.lit_save,
                 tb,
+                self.knobs.shape_tables,
             );
             if !self.out.fits(s.lit_recs.len()) {
                 return 0;
@@ -1147,6 +1196,26 @@ impl Coder {
     /// and otherwise only tries one new table.
     /// If v doesn't fit, the block fails.
     #[allow(clippy::too_many_arguments)]
+    fn shape(&mut self, k: usize, syms: usize) {
+        let (lo, hi) = match k {
+            TOK => (0, 2 * CODE_BYTES[TOK]),
+            LL | OFFC => (1, syms),
+            _ => (0, syms),
+        };
+        let mut h = *self.hist;
+        h[syms..].fill(0);
+        let t = &mut self.tmp[0];
+        if self
+            .shaper
+            .get_or_insert_default()
+            .shape(&h, &mut t.lens, lo, hi)
+        {
+            let lens = t.lens;
+            t.set_nibbles(&lens[..syms]);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn put(
         &mut self,
         out: &mut Out,
@@ -1156,6 +1225,7 @@ impl Coder {
         fast_code: usize,
         lit_save: u32,
         table_bits: usize,
+        shape: bool,
     ) {
         let layout = k;
         let k = k.min(LITS);
@@ -1211,6 +1281,9 @@ impl Coder {
         }
         let room = out.room();
         if let Some(pick) = best {
+            if shape && matches!(pick, Pick::Tmp(0)) {
+                self.shape(k, syms);
+            }
             let t = match pick {
                 Pick::Cur => &mut self.cur[k],
                 Pick::Tmp(i) => &mut self.tmp[i],
