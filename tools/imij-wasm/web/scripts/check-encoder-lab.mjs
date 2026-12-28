@@ -3,7 +3,7 @@
 //
 //  - Loading the page or choosing an image does not encode anything.
 //  - Sample thumbnails render pixels.
-//  - Manual encode with chosen settings produces a downloadable IMIJ file,
+//  - Manual encode with chosen settings produces a downloadable IMI file,
 //    a decoded preview and measured size/error/time; the command line shown
 //    matches the controls.
 //  - Unsupported combinations are visibly unavailable (lossy rejects i16
@@ -33,14 +33,17 @@ for (const engine of engineList.split(',')) {
   const browser = await pw[engine].launch();
   const result = report[engine] = {};
   try {
-    const ctx = await browser.newContext({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
+    const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
     const page = await ctx.newPage();
-    const errors = [];
+    const errors = [], downloads=[];
+    page.on('request',r=>{if(r.url().includes('pkg-compare') && r.url().endsWith('.wasm')) downloads.push(r.url());});
+    page.on('console',m=>{if(m.type()==='error') errors.push(m.text());});
     page.on('pageerror', e => errors.push(`pageerror: ${e}`));
-    page.on('response', r => { if (r.status() >= 400 && !r.url().includes('favicon')) errors.push(`HTTP ${r.status()} ${r.url()}`); });
+    page.on('response', r => { if (r.status() >= 400) errors.push(`HTTP ${r.status()} ${r.url()}`); });
     await page.goto(url, { waitUntil: 'load' });
     await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('Ready'), null, { timeout: 60000 });
 
+    result.isolated=await page.evaluate(()=>crossOriginIsolated);
     // No implicit encode or optimization on load.
     assert.equal(await page.locator('#metrics div').count(), 0, 'page encoded before the user asked');
     assert(await page.locator('#opt-panel').isHidden(), 'auto-optimize started on load');
@@ -62,6 +65,7 @@ for (const engine of engineList.split(',')) {
     // Manual lossy encode with visible settings.
     await page.fill('#quality', '60');
     await page.dispatchEvent('#quality', 'input');
+    await page.click('#tools summary');
     await page.selectOption('#color', 'qybr');
     await page.selectOption('#entropy', 'splithuf');
     const cmd = await page.textContent('#cmd');
@@ -82,7 +86,7 @@ for (const engine of engineList.split(',')) {
     const file = await (await dl).path();
     const { readFileSync } = await import('node:fs');
     const bytes = readFileSync(file);
-    assert.equal(bytes.subarray(0, 4).toString('latin1'), 'IMIJ', 'download is not an IMI file');
+    assert.equal(bytes.subarray(0, 8).toString('hex'), '89494d490d0a1a0a', 'download is not an IMI file');
     assert.equal(`${bytes.length.toLocaleString('en-US')} B`, size, 'download size differs from the reported size');
     result.lossy = { size, psnr, ssim: await metric(page, 'SSIM'), decode: await metric(page, 'Decode') };
     const outPixels = await page.evaluate(() => { const c = document.getElementById('cv-out'); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] || d[i + 1] || d[i + 2]) n++; return n; });
@@ -147,8 +151,117 @@ for (const engine of engineList.split(',')) {
     assert(metRows.every(c => Number(c.metric) >= 36 || c.metric === '∞'));
     assert.equal(await metric(page, 'File size'), `${smallest.toLocaleString('en-US')} B`, 'best candidate not shown');
     result.optimize = { candidates: cands.length, met: metRows.length, best: best[0], status: await page.textContent('#opt-status') };
+    const cards = page.locator('#points button[data-codec=imi]');
+    const count = await cards.count();
+    result.optimize.points = count;
+    assert(count > 0 && count < cands.length);
+    const oldURL = await page.getAttribute('#download', 'href');
+    await cards.last().click();
+    assert.notEqual(await page.getAttribute('#download', 'href'), oldURL);
+    assert((await page.textContent('#cmd')).includes('--quality ' + (await page.inputValue('#quality'))));
+    await page
+      .locator('#plot circle[data-index]')
+      .first()
+      .evaluate((el) => el.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    assert.equal(await metric(page, 'File size'), smallest.toLocaleString('en-US') + ' B');
+    result.layout = {};
+    await page.evaluate(() => {
+      document.querySelectorAll('details').forEach((d) => (d.open = false));
+      window.scrollTo(0, 0);
+      document.querySelector('#controls').scrollTop = 0;
+    });
+    for (const [width, height] of [
+      [1440, 900],
+      [768, 1024],
+      [390, 844],
+    ]) {
+      await page.setViewportSize({ width, height });
+      const layout = await page.evaluate(() => ({
+        overflowX: document.documentElement.scrollWidth - innerWidth,
+        bottom: Object.fromEntries(
+          ['quality', 'optimize', 'vp-out', 'points', 'plot'].map((id) => [
+            id,
+            document.getElementById(id).getBoundingClientRect().bottom,
+          ]),
+        ),
+      }));
+      result.layout[width] = layout;
+      assert.equal(layout.overflowX, 0);
+      if (width === 1440)
+        for (const bottom of Object.values(layout.bottom)) assert(bottom > 0 && bottom <= 900, JSON.stringify(layout));
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    assert.deepEqual(downloads, []);
+    await page.click('#compare');
+    await page.waitForSelector('#points [data-codec=png]');
+    await page.waitForFunction(() => document.querySelector('#progress').value > 0);
+    const cancelAt = Date.now();
+    await page.click('#stop');
+    await page.waitForFunction(() => document.querySelector('#comparison').textContent.startsWith('Cancelled'), null, {
+      timeout: 3000,
+    });
+    result.cancelMs = Date.now() - cancelAt;
+    assert.equal(await page.locator('#points [data-codec=png]').count(), 1);
+    assert.doesNotMatch(await page.textContent('#comparison'), /worker stopped/);
+    result.peerCancel = await page.textContent('#comparison');
+    await page.click('#compare');
+    await page.waitForSelector('#stop', { state: 'hidden', timeout: 180000 });
+    assert.equal(await page.textContent('#warnings'), '');
+    assert.equal(await page.locator('#progress').evaluate((e) => String(e.value)), '1');
+    assert(downloads.some((u) => u.endsWith('/pkg-compare/imij_bg.wasm')));
+    assert(downloads.some((u) => u.endsWith('/pkg-compare-avif/imij_bg.wasm')));
+    result.scores = {};
+    result.chart = await page
+      .locator('#plot circle[data-index]')
+      .evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
+    for (const codec of ['png', 'jpeg', 'webp', 'jxl', 'avif']) {
+      const button = page.locator('#points [data-codec=' + codec + ']');
+      await button.click({ timeout: 3000 });
+      result.scores[codec] = { psnr: await metric(page, 'PSNR'), ssim: await metric(page, 'SSIM') };
+      if (codec === 'png') assert.equal(result.scores[codec].psnr, 'exact');
+      else
+        assert(
+          Math.abs(parseFloat(result.scores[codec].psnr) - Number(best[0].metric)) < 1,
+          codec + ' missed the measured quality by over 1 dB',
+        );
+      const labels = result.chart.filter((s) => s.startsWith(codec.toUpperCase() + ' '));
+      assert(labels.some((s) => s.includes('WASM')));
+      if (engine === 'chromium' && codec !== 'jxl') assert(labels.some((s) => s.includes('Browser')));
+      assert(await page.locator('#download').isHidden());
+      assert(
+        await page.evaluate(() => {
+          const c = document.querySelector('#cv-out');
+          const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+          return d.some((v, i) => i % 4 === 0 && v !== d[0]);
+        }),
+      );
+    }
+    await page.uncheck('#native');
+    assert.equal(await page.locator('#plot [data-path=Browser]').count(), 0);
+    assert.equal(await page.locator('#plot [data-path=WASM]').count(), count + 5);
+    await page.check('#native');
+    await page.selectOption('#view', 'diff');
+    assert.match(await page.textContent('#out-label'), /×8/);
+    await page.selectOption('#view', 'side');
+    await cards.first().click();
+    assert(await page.locator('#download').isVisible());
     await page.click('#restore');
     assert.equal(await page.inputValue('#quality'), '90');
+    await page.check('input[name=mode][value=lossless]');
+    await page.click('#encode');
+    await page.waitForSelector('#compare:enabled');
+    await page.click('#compare');
+    await page.waitForSelector('#stop', { state: 'hidden', timeout: 180000 });
+    assert.equal(await page.textContent('#warnings'), '');
+    result.exact = {};
+    for (const codec of ['png', 'webp', 'jxl', 'avif']) {
+      await page.click('#points [data-codec=' + codec + ']', { timeout: 3000 });
+      assert.equal(await metric(page, 'PSNR'), 'exact');
+      assert.equal(await metric(page, 'Largest error'), '0');
+      result.exact[codec] = await metric(page, 'File size');
+    }
+    assert.equal(await page.locator('#points [data-codec=jpeg]').count(), 0);
+
     // Switching input invalidates all results, candidates and downloads from the old image.
     await page.click('#samples .sample:nth-child(2)');
     await page.waitForFunction(() => document.getElementById('status').textContent.startsWith('Ready'));
@@ -156,13 +269,11 @@ for (const engine of engineList.split(',')) {
     assert(await page.locator('#download').isHidden(), 'old image download survives an input change');
     assert(await page.locator('#opt-panel').isHidden(), 'old image search survives an input change');
     assert.equal(await page.locator('#cands tr').count(), 0, 'old image candidates survive an input change');
-    await page.screenshot({ path: `${out}/${engine}-desktop.png`, fullPage: true });
 
     await page.setViewportSize({ width: 390, height: 900 });
     await page.waitForTimeout(300);
     const sw = await page.evaluate(() => document.documentElement.scrollWidth);
     assert(sw <= 391, `page scrolls sideways at 390 px (${sw})`);
-    await page.screenshot({ path: `${out}/${engine}-narrow.png`, fullPage: true });
     assert.deepEqual(errors, [], errors.join('\n'));
     result.ok = true;
     console.log(`${engine}: encoder lab checks pass (${cands.length} candidates, best ${best[0].bytes} B)`);

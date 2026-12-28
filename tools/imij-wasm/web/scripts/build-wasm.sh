@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build the browser wasm packages into tools/imij-wasm/web/dist/:
 #   pkg-simd/             single-threaded SIMD128 build: runs anywhere (no SharedArrayBuffer needed)
+#   pkg-compare/ and pkg-compare-avif/  on-demand Encoder Lab modules
 #   pkg-archive/          SIMD128 archive browser with lossless PNG export
 #   pkg-threads/          rayon on Web Workers through wasm-bindgen-rayon: needs a cross-origin
 #                         isolated page; the decoder's native stripe/group schedule then runs on
@@ -11,8 +12,8 @@
 #   pkg-relaxed-threads/  what pkg-threads is to pkg-simd, for the relaxed build
 # All are built with the pinned nightly and -Z build-std: the prebuilt std has neither
 # simd128 nor atomics, and its byte-loop memcpy/memset costs a large share of decode time.
-# usage: scripts/build-wasm.sh [simd] [archive] [threads] [relaxed] [relaxed-threads]
-#        (default: simd threads archive)
+# usage: scripts/build-wasm.sh [simd] [archive] [compare] [compare-avif] [threads] [relaxed] [relaxed-threads]
+#        (default: simd threads archive compare compare-avif)
 set -euo pipefail
 # Cargo gives encoded flags precedence over RUSTFLAGS. Each package below owns
 # its complete target-feature set; an inherited cross-build override must not
@@ -38,6 +39,13 @@ if [ "${IMIJ_WASM_EXPLORER:-0}" = 1 ]; then
   [ ${#variants[@]} -ne 0 ] || variants=(simd relaxed)
 else
   [ ${#variants[@]} -ne 0 ] || variants=(simd threads archive)
+fi
+# Site builds request archive explicitly. Keep the Explorer and individual
+# decoder builds independent of the two on-demand lab modules.
+if [[ " ${variants[*]} " == *" archive "* && " ${variants[*]} " == *" simd "* ]]; then
+  for peer in compare compare-avif; do
+    [[ " ${variants[*]} " == *" $peer "* ]] || variants+=("$peer")
+  done
 fi
 # Panic locations embed absolute source paths (this checkout, the cargo home, the
 # toolchain's std sources): remap them so the bytes do not depend on where the tree
@@ -67,15 +75,20 @@ for v in "${variants[@]}"; do
   relaxed=""
   case $v in relaxed|relaxed-threads|polyfill-relaxed|polyfill-anim-relaxed) relaxed=",+relaxed-simd" ;; esac
   case $v in
-    simd|relaxed|archive)
+    simd|relaxed|archive|compare|compare-avif)
       features=("${extra_features[@]}")
+      if [[ "$v" = compare* ]]; then features=(--example imij-web --no-default-features --features "$v"); fi
       if [ "$v" = archive ]; then features+=(--features archive-png); fi
       RUSTFLAGS="-Ctarget-feature=+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext,+mutable-globals$relaxed $REMAP" \
         nice -n 19 cargo +"$NIGHTLY" build --locked --timings -j "$JOBS" "${features[@]}" --manifest-path "$CRATE/Cargo.toml" \
         --target wasm32-unknown-unknown --profile wasm-release --target-dir "$TARGET_DIR" \
         -Z build-std=panic_abort,std >&2
       in=$TARGET_DIR/wasm32-unknown-unknown/wasm-release/imij_web.wasm
-      opt_mode="-O3" ;;
+      if [[ "$v" = compare* ]]; then in=$TARGET_DIR/wasm32-unknown-unknown/wasm-release/examples/imij_web.wasm; fi
+      opt_mode="-O3"
+      # Keep LLVM at -O3. Binaryen's extra -O3 passes on the JPEG XL
+      # kernels take several minutes even after a cached Rust build.
+      if [ "$v" = compare ]; then opt_mode="-O1"; fi ;;
     threads|relaxed-threads)
       # Shared memory needs --shared-memory explicitly: +atomics plus --max-memory alone
       # still links a NON-shared memory, which is not structured-cloneable, so
@@ -118,8 +131,8 @@ for v in "${variants[@]}"; do
   # for shipment. The instruction stream is shared by both artifacts.
   # Keep plane tile decoding and each numeric slot kernel independently
   # compilable so one first-use decode only compiles the functions it calls.
-  if [ "$opt_mode" = "-Oz" ]; then
-    "$wasm_opt" -Oz -g "$out/imij_bg.wasm" -o "$out/imij_profile.wasm"
+  if [ "$opt_mode" != "-O3" ]; then
+    "$wasm_opt" "$opt_mode" -g "$out/imij_bg.wasm" -o "$out/imij_profile.wasm"
   else
     "$wasm_opt" '--no-inline=*::parsed_into*' '--no-inline=*::go16*' \
       '--no-inline=*::block_rows_u8_wasm128*' '--no-inline=*::row_u8_wasm128*' \
