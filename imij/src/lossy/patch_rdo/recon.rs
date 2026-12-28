@@ -222,7 +222,7 @@ impl<'a> PlaneReconstructor<'a> {
                     };
                     eob2[dst_bc] = match self.mode {
                         LossyEntropy::RunLevel => last as u8,
-                        LossyEntropy::SplitHuf => last.div_ceil(4) as u8,
+                        LossyEntropy::SplitHuf | LossyEntropy::TernaryHuf => last.div_ceil(4) as u8,
                     };
                 }
             }
