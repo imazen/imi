@@ -1205,5 +1205,4 @@ fn retired_v1_footer_with_prior_v2_magic_fails_closed() {
     assert!(Reader::recover(SliceReader::new(&bytes), 4096).is_err());
 }
 
-#[path = "archive/v3.rs"]
 mod v3;

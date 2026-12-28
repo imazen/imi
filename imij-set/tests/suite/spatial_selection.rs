@@ -1,9 +1,6 @@
-#[path = "../examples/access_model/selection.rs"]
+#[path = "../../examples/access_model/selection.rs"]
 mod selection;
-#[path = "../examples/access_model/source.rs"]
-mod source;
-#[path = "../examples/access_model/transport.rs"]
-mod transport;
+use super::{source, transport};
 
 use imij::{
     Channels, ImageInfo, SampleType,
