@@ -51,6 +51,8 @@ pub struct Writer<W> {
     algo: HashAlgorithm,
     /// Optional external digest provider for DI-only or custom named algorithms.
     hash_provider: Option<Arc<dyn HashProvider>>,
+    /// Cached blob streaming hasher reused across entries via `Hasher::reset`.
+    blob_hasher: Option<Hasher>,
     /// Optional per-generation commit metadata stored in `commit_meta` CBOR.
     commit_meta: Option<CommitMetadata>,
     /// Optional detached commit signers invoked at `finish`.
@@ -121,6 +123,7 @@ impl<W: Write> Writer<W> {
             packer: None,
             algo,
             hash_provider: None,
+            blob_hasher: None,
             commit_meta: None,
             commit_signers: Vec::new(),
         }
@@ -135,6 +138,7 @@ impl<W: Write> Writer<W> {
                 return Err(bad("hash algorithm after the first entry"));
             }
             self.algo = algorithm;
+            self.blob_hasher = None;
             Ok(self)
         })
     }
@@ -152,6 +156,7 @@ impl<W: Write> Writer<W> {
                 return Err(bad("hash provider after the first entry"));
             }
             self.hash_provider = Some(provider);
+            self.blob_hasher = None;
             Ok(self)
         })
     }
@@ -478,11 +483,23 @@ impl<W: Write> Writer<W> {
                 self.flush_leaf()?;
             }
             let offset = self.pos;
+            let hash = match &mut self.blob_hasher {
+                Some(h) => {
+                    h.reset().map_err(hash_err)?;
+                    h
+                }
+                slot @ None => {
+                    *slot = Some(
+                        Hasher::try_new(self.algo, self.hash_provider.as_deref())
+                            .map_err(hash_err)?,
+                    );
+                    slot.as_mut().unwrap()
+                }
+            };
             let mut counted = BlobWriter {
                 sink: &mut self.sink,
                 length: 0,
-                hash: Hasher::try_new(self.algo, self.hash_provider.as_deref())
-                    .map_err(hash_err)?,
+                hash,
             };
             write_blob(&mut counted)?;
             let length = counted.length;
@@ -762,7 +779,7 @@ impl<W: Write> Writer<W> {
 struct BlobWriter<'a, W> {
     sink: &'a mut W,
     length: u64,
-    hash: Hasher,
+    hash: &'a mut Hasher,
 }
 
 impl<W: Write> Write for BlobWriter<'_, W> {
@@ -778,5 +795,113 @@ impl<W: Write> Write for BlobWriter<'_, W> {
     }
     fn flush(&mut self) -> io::Result<()> {
         self.sink.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::OpenOptions;
+    use imij::planes::SliceReader;
+    use imij::{CheckDescriptor, Digest, Error as ImiError, HashProvider, HashStream};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingSha256 {
+        starts: AtomicUsize,
+        oneshots: AtomicUsize,
+    }
+
+    struct CountingStream(Vec<u8>);
+
+    impl HashStream for CountingStream {
+        fn update(&mut self, data: &[u8]) -> Result<(), ImiError> {
+            self.0.extend_from_slice(data);
+            Ok(())
+        }
+        fn finish_into(&self, out: &mut [u8]) -> Result<usize, ImiError> {
+            let d = Digest::blake3_256(&self.0);
+            out[..32].copy_from_slice(d.as_bytes());
+            Ok(32)
+        }
+        fn reset(&mut self) -> Result<(), ImiError> {
+            self.0.clear();
+            Ok(())
+        }
+    }
+
+    impl HashProvider for CountingSha256 {
+        fn supports(&self, desc: CheckDescriptor<'_>) -> Result<bool, ImiError> {
+            Ok(desc.suite_id == 3 && desc.result_bytes == 32)
+        }
+        fn start(
+            &self,
+            desc: CheckDescriptor<'_>,
+        ) -> Result<Option<Box<dyn HashStream>>, ImiError> {
+            if desc.suite_id == 3 && desc.result_bytes == 32 {
+                self.starts.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(Box::new(CountingStream(Vec::new()))))
+            } else {
+                Ok(None)
+            }
+        }
+        fn digest_into(
+            &self,
+            desc: CheckDescriptor<'_>,
+            data: &[u8],
+            out: &mut [u8],
+        ) -> Result<Option<usize>, ImiError> {
+            if desc.suite_id == 3 && desc.result_bytes == 32 {
+                self.oneshots.fetch_add(1, Ordering::SeqCst);
+                let d = Digest::blake3_256(data);
+                out[..32].copy_from_slice(d.as_bytes());
+                Ok(Some(32))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    #[test]
+    fn writer_reuses_blob_hasher_across_entries_and_uses_oneshot_for_pages() {
+        let provider = Arc::new(CountingSha256 {
+            starts: AtomicUsize::new(0),
+            oneshots: AtomicUsize::new(0),
+        });
+        let mut writer = Writer::new(Vec::new())
+            .with_hash_algorithm(HashAlgorithm::Sha256)
+            .unwrap()
+            .with_hash_provider(provider.clone())
+            .unwrap();
+        for i in 0..12u64 {
+            let payload = format!("blob-entry-{i:04}-payload");
+            let mut slice = payload.as_bytes();
+            writer
+                .insert(i, slice.len() as u64, 0, Summary::default(), &mut slice)
+                .unwrap();
+        }
+        let (bytes, snap) = writer.finish().unwrap();
+        assert_eq!(snap.entries, 12);
+        // Only ONE streaming HashStream allocation for all 12 blobs!
+        // Pages + footer use zero-alloc one-shot `digest_into` (or at most one
+        // streaming footer hash).
+        assert!(
+            provider.starts.load(Ordering::SeqCst) <= 2,
+            "expected cached blob hasher reuse, saw {} start() calls",
+            provider.starts.load(Ordering::SeqCst)
+        );
+        assert!(
+            provider.oneshots.load(Ordering::SeqCst) >= 1,
+            "expected one-shot digest_into for pages"
+        );
+
+        let mut reader = OpenOptions::new()
+            .hash_provider(provider)
+            .open(SliceReader::new(&bytes))
+            .unwrap();
+        for i in 0..12u64 {
+            let entry = reader.get(i).unwrap().unwrap();
+            let got = reader.read_entry_bounded(&entry, 128).unwrap();
+            assert_eq!(got, format!("blob-entry-{i:04}-payload").as_bytes());
+        }
     }
 }
