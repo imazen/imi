@@ -48,6 +48,8 @@ const PER_REFILL_TRI: usize = 56 / LOG_TRI as usize;
 /// Maximum tables per group.
 pub(crate) const MAX_CNT_TABLES: usize = 8;
 pub(crate) const MAX_TRI_TABLES: usize = 24;
+/// Power-of-two table-slot count for branchless masked LUT indexing (`>= MAX_TRI_TABLES`).
+const TRI_DEC_SLOTS: usize = 32;
 pub(crate) const MAX_WID_TABLES: usize = 8;
 const MAX_CW_TABLES: usize = MAX_CNT_TABLES + MAX_WID_TABLES;
 
@@ -62,8 +64,8 @@ pub(crate) const WID_CTX: usize = NCH * 6;
 pub(crate) struct TernaryDec {
     /// Count tables `0..n_cnt` and residual-width tables `n_cnt..n_cnt+n_wid`.
     pub(crate) cw: Box<[u16; MAX_CW_TABLES << LOG]>,
-    /// Ternary mask tables `0..n_tri`.
-    pub(crate) tri: Box<[u16; MAX_TRI_TABLES << LOG_TRI]>,
+    /// Ternary mask tables `0..n_tri` (padded to power-of-two [`TRI_DEC_SLOTS`] for masked indexing).
+    pub(crate) tri: Box<[u16; TRI_DEC_SLOTS << LOG_TRI]>,
 }
 
 /// Precomputed context-to-table lookup rows.
@@ -547,8 +549,8 @@ impl TernaryTables {
                 }
             }
         }
-        let mut tri: Box<[u16; MAX_TRI_TABLES << LOG_TRI]> =
-            vec![LOG_TRI as u16; MAX_TRI_TABLES << LOG_TRI]
+        let mut tri: Box<[u16; TRI_DEC_SLOTS << LOG_TRI]> =
+            vec![LOG_TRI as u16; TRI_DEC_SLOTS << LOG_TRI]
                 .into_boxed_slice()
                 .try_into()
                 .unwrap();
@@ -858,9 +860,9 @@ fn sym9(dec: &[u16; MAX_CW_TABLES << LOG], t: usize, c: &mut u64) -> u8 {
 }
 
 #[inline(always)]
-fn sym10(dec: &[u16; MAX_TRI_TABLES << LOG_TRI], t: usize, c: &mut u64) -> u8 {
+fn sym10(dec: &[u16; TRI_DEC_SLOTS << LOG_TRI], t: usize, c: &mut u64) -> u8 {
     let e =
-        dec[((t << LOG_TRI) | (*c as usize & (TSIZE_TRI - 1))) & ((MAX_TRI_TABLES << LOG_TRI) - 1)];
+        dec[((t << LOG_TRI) | (*c as usize & (TSIZE_TRI - 1))) & ((TRI_DEC_SLOTS << LOG_TRI) - 1)];
     *c = c.wrapping_shr(e as u32 & 15);
     (e >> 8) as u8
 }
@@ -922,7 +924,7 @@ fn decode_static9(
 
 #[archmage::autoversion]
 fn decode_static10(
-    dec: &[u16; MAX_TRI_TABLES << LOG_TRI],
+    dec: &[u16; TRI_DEC_SLOTS << LOG_TRI],
     tids: &[u8],
     streams: [&[u8]; STREAMS],
     out: &mut [u8],
