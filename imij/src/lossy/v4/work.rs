@@ -237,21 +237,6 @@ impl<'a> LossyUnit<'a> {
             return Err(Error::InvalidInput("numeric unit is not AC"));
         };
         let rect = self.setup.group_rect(self.id)?;
-        self.setup.settings.visit_unit(
-            &self.settings,
-            rect.height().div_ceil(8),
-            rect.width().div_ceil(8),
-            self.setup.declared,
-            session,
-            |_, _, state| {
-                if state.partition() != 0 || state.plane_plans() != [0; 12] {
-                    return Err(Error::Unsupported(
-                        "lab coefficient export requires plain 8x8 plans",
-                    ));
-                }
-                Ok(())
-            },
-        )?;
         model.decode_into(
             rect.width(),
             rect.height(),

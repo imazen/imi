@@ -45,12 +45,16 @@ pub(super) fn encode_dc_image(
     let dcs = if fits16 { 2 } else { 4 };
     let dch = if skip_on || has_exact { 4 } else { NCH };
     let mut dc = vec![0u8; g.bw * g.bh * dch * dcs];
-    for sc in stripes {
+    let ng = if gcols == 0 { 1 } else { g.w.div_ceil(gcols) };
+    let group_bw = if gcols == 0 { g.bw } else { gcols / 8 };
+    let split_units = stripes.first().is_some_and(|sc| sc.bw != g.bw);
+    for (ui, sc) in stripes.iter().enumerate() {
+        let bx0 = if split_units { (ui % ng) * group_bw } else { 0 };
         for r in 0..sc.nby {
             pulse.check().map_err(|_| Error::Cancelled)?;
-            for bx in 0..g.bw {
-                let b = r * g.bw + bx;
-                let o0 = (((sc.by0 + r) * g.bw + bx) * dch) * dcs;
+            for bx in 0..sc.bw {
+                let b = r * sc.bw + bx;
+                let o0 = (((sc.by0 + r) * g.bw + bx0 + bx) * dch) * dcs;
                 let put = |dc: &mut Vec<u8>, c: usize, v: i32| {
                     let o = o0 + c * dcs;
                     if fits16 {

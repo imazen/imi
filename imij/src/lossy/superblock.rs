@@ -34,19 +34,19 @@
 
 use super::*;
 
-pub(super) mod kernel;
-pub(super) mod map;
+pub(in crate::lossy) mod kernel;
+pub(in crate::lossy) mod map;
 #[cfg(feature = "encode")]
-pub(super) mod select;
+pub(in crate::lossy) mod select;
 
 /// Merge roles in a unit's expanded map (one byte per parent).
-pub(super) const ROLE_16X16: u8 = 1;
-pub(super) const ROLE_16X8: u8 = 2;
-pub(super) const ROLE_8X16: u8 = 3;
+pub(in crate::lossy) const ROLE_16X16: u8 = 1;
+pub(in crate::lossy) const ROLE_16X8: u8 = 2;
+pub(in crate::lossy) const ROLE_8X16: u8 = 3;
 
 /// Merged shapes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Shape {
+pub(in crate::lossy) enum Shape {
     S16x16 = 0,
     /// 16 wide, 8 tall: two parents side by side.
     S16x8 = 1,
@@ -436,7 +436,7 @@ fn unit_extent_halves(t: &Tables, mode: LossyEntropy, e: u8) -> (u8, u8, u8) {
 /// inverse ([`kernel::group`]). `aq` is the block's AC multiplier (1 without
 /// AQ). Zeroes every coefficient of the parents.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn recon_merged(
+pub(in crate::lossy) fn recon_merged(
     t: &Tables,
     mode: LossyEntropy,
     s: Shape,
@@ -825,7 +825,7 @@ pub(super) fn recon_stripe<const BOUNDED: bool>(
 /// `r` into `planes` at column `x` (block `a`'s first column), plane row
 /// stride `ps`.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn recon8(
+pub(in crate::lossy) fn recon8(
     p: &Reconstruction<'_>,
     q: &mut [i32],
     eobs: &[u8],

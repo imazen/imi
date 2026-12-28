@@ -21,6 +21,8 @@
 #[cfg(feature = "encode")]
 mod bounded;
 mod decode;
+#[cfg(all(feature = "encode", feature = "zenpsy"))]
+pub(crate) use decode::pixel_format_for;
 #[cfg(feature = "encode")]
 mod encode;
 #[cfg(feature = "encode")]

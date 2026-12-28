@@ -45,6 +45,58 @@ pub(crate) fn encode_lossy_v4_with_progress(
     cfg: &LossyConfig,
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
+    encode_lossy_v4_inner(
+        pixels,
+        stride,
+        info,
+        meta,
+        cfg,
+        pulse,
+        #[cfg(feature = "zenpsy")]
+        None,
+    )
+}
+
+#[cfg(feature = "zenpsy")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn encode_lossy_v4_with_patch_rdo<P: zenpsy_api::PreparePatchSession>(
+    pixels: &[u8],
+    stride: usize,
+    info: &ImageInfo,
+    meta: &Metadata,
+    cfg: &LossyConfig,
+    pulse: &dyn Pulse,
+    prepared_ref: &zenpsy_api::PreparedReference<P>,
+    patch_rdo: &super::patch_rdo::PatchRdoConfig,
+) -> Result<Vec<u8>, Error> {
+    let mut driver = super::patch_rdo::PreparedPatchDriver::new(prepared_ref, *patch_rdo);
+    encode_lossy_v4_with_patch_driver(pixels, stride, info, meta, cfg, pulse, &mut driver)
+}
+
+#[cfg(feature = "zenpsy")]
+#[allow(clippy::too_many_arguments)]
+pub(in crate::lossy) fn encode_lossy_v4_with_patch_driver(
+    pixels: &[u8],
+    stride: usize,
+    info: &ImageInfo,
+    meta: &Metadata,
+    cfg: &LossyConfig,
+    pulse: &dyn Pulse,
+    patch_driver: &mut dyn super::patch_rdo::PatchSessionFactory,
+) -> Result<Vec<u8>, Error> {
+    encode_lossy_v4_inner(pixels, stride, info, meta, cfg, pulse, Some(patch_driver))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_lossy_v4_inner(
+    pixels: &[u8],
+    stride: usize,
+    info: &ImageInfo,
+    meta: &Metadata,
+    cfg: &LossyConfig,
+    pulse: &dyn Pulse,
+    #[cfg(feature = "zenpsy")] patch_driver: Option<&mut dyn super::patch_rdo::PatchSessionFactory>,
+) -> Result<Vec<u8>, Error> {
     pulse.check().map_err(|_| Error::Cancelled)?;
     Stages::new(
         pulse,
@@ -57,8 +109,20 @@ pub(crate) fn encode_lossy_v4_with_progress(
     )
     .complete_with(|stages| {
         let target = assemble::AssemblyTarget::V4 { checksum: None };
-        let out = stages
-            .run(|p| encode_lossy_frame_target(pixels, stride, info, meta, cfg, None, target, p))?;
+        let out = stages.run(|p| {
+            encode_lossy_frame_target(
+                pixels,
+                stride,
+                info,
+                meta,
+                cfg,
+                None,
+                target,
+                p,
+                #[cfg(feature = "zenpsy")]
+                patch_driver,
+            )
+        })?;
         stages.run(|p| {
             p.check().map_err(|_| Error::Cancelled)?;
             Ok(())
@@ -117,7 +181,18 @@ pub(crate) fn encode_lossy_v4_frame_with_progress(
     pulse: &dyn Pulse,
 ) -> Result<Vec<u8>, Error> {
     let target = assemble::AssemblyTarget::V4 { checksum: None };
-    encode_lossy_frame_target(pixels, stride, info, meta, cfg, previous, target, pulse)
+    encode_lossy_frame_target(
+        pixels,
+        stride,
+        info,
+        meta,
+        cfg,
+        previous,
+        target,
+        pulse,
+        #[cfg(feature = "zenpsy")]
+        None,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -130,6 +205,7 @@ fn encode_lossy_frame_target(
     previous: Option<(&[u8], usize)>,
     target: assemble::AssemblyTarget,
     pulse: &dyn Pulse,
+    #[cfg(feature = "zenpsy")] patch_driver: Option<&mut dyn super::patch_rdo::PatchSessionFactory>,
 ) -> Result<Vec<u8>, Error> {
     pulse.check().map_err(|_| Error::Cancelled)?;
     let (cfg, setup, previous) = setup::prepare_frame(pixels, stride, info, cfg, previous, pulse)?;
@@ -207,9 +283,12 @@ fn encode_lossy_frame_target(
                 &trellis_aq,
                 &open_lambda_map,
                 setup.dc_fix.then_some(setup.white_code.is_some()),
+                setup.round,
                 stripes,
                 target,
                 pulse,
+                #[cfg(feature = "zenpsy")]
+                patch_driver,
             )
         })
     })
@@ -243,10 +322,14 @@ fn finish_lossy_frame_target(
     trellis_aq: &[f32],
     open_lambda_map: &[f32],
     rdoq_dc: Option<bool>,
+    round: f32,
     stripes: Vec<StripeCoefs>,
     target: assemble::AssemblyTarget,
     pulse: &dyn Pulse,
+    #[cfg(feature = "zenpsy")] patch_driver: Option<&mut dyn super::patch_rdo::PatchSessionFactory>,
 ) -> Result<Vec<u8>, Error> {
+    #[cfg(not(feature = "zenpsy"))]
+    let _ = round;
     pulse.check().map_err(|_| Error::Cancelled)?;
     #[cfg(feature = "lab")]
     crate::seeds::validate_id(cfg.seed_bank)?;
@@ -329,7 +412,7 @@ fn finish_lossy_frame_target(
         )?;
     }
 
-    #[cfg_attr(not(feature = "lab"), allow(unused_mut))]
+    #[cfg_attr(not(any(feature = "lab", feature = "zenpsy")), allow(unused_mut))]
     let mut dc = nested::encode_dc_image(
         &stripes,
         info,
@@ -342,6 +425,24 @@ fn finish_lossy_frame_target(
         &nested,
         pulse,
     )?;
+    #[cfg(feature = "zenpsy")]
+    let rdo_dcs: Option<Vec<i32>> = if dc_rdo_active && patch_driver.is_some() {
+        let mut all = alloc::vec![0i32; g.bw * g.bh * super::NCH];
+        for sc in &stripes {
+            for r in 0..sc.nby {
+                for bx in 0..sc.bw {
+                    let b = r * sc.bw + bx;
+                    let dst_b = (sc.by0 + r) * g.bw + bx;
+                    for ch in 0..super::NCH {
+                        all[dst_b * super::NCH + ch] = sc.q[(b * super::NCH + ch) * 64];
+                    }
+                }
+            }
+        }
+        Some(all)
+    } else {
+        None
+    };
     if let Some(orig) = &orig_dcs {
         for (sc, dcs) in stripes.iter_mut().zip(orig.iter()) {
             for (i, (blk, &v)) in
@@ -405,16 +506,20 @@ fn finish_lossy_frame_target(
                 trellis_aq,
                 open_lambda_map,
                 rdoq_dc,
+                round,
                 stripes.clone(),
                 target,
                 &nested,
+                #[cfg(feature = "zenpsy")]
+                None,
             )?;
             Some(crate::seeds::lossy_entropy_seed(&file)?.0)
         } else {
             None
         };
 
-    let (stripes, pass1) = trellis_stage::run_trellis_and_rdoq(
+    #[cfg_attr(not(feature = "zenpsy"), allow(unused_mut))]
+    let (mut stripes, mut pass1) = trellis_stage::run_trellis_and_rdoq(
         stripes,
         info,
         cfg,
@@ -432,6 +537,105 @@ fn finish_lossy_frame_target(
         pulse,
     )?;
     pulse.check().map_err(|_| Error::Cancelled)?;
+
+    #[cfg(feature = "zenpsy")]
+    if let Some(driver) = patch_driver
+        && let (Some((src_pixels, src_stride)), Some(row_fn)) = (pixels, rows)
+    {
+        let group_bw = if gcols == 0 { g.bw } else { gcols / 8 };
+        // Sync DC-RDO values back into `stripes` so `PlaneReconstructor`
+        // reconstructs the exact DCs stored in the nested DC image (`0.0` drift).
+        if let Some(rdcs) = &rdo_dcs {
+            for (ui, sc) in stripes.iter_mut().enumerate() {
+                let bx0 = if ng == 1 { 0 } else { (ui % ng) * group_bw };
+                for r in 0..sc.nby {
+                    for bx in 0..sc.bw {
+                        let b = r * sc.bw + bx;
+                        let gb = (sc.by0 + r) * g.bw + bx0 + bx;
+                        for ch in 0..super::NCH {
+                            let bc = b * super::NCH + ch;
+                            let v = rdcs[gb * super::NCH + ch];
+                            sc.q[bc * 64] = v;
+                            sc.nz[bc] = (sc.nz[bc] & !1) | u64::from(v != 0);
+                        }
+                    }
+                }
+            }
+        }
+        let entropy_for_rdo = match cfg.decode_speed {
+            None => cfg.entropy,
+            Some(speed) => {
+                let st = resolved
+                    .stats
+                    .unwrap_or_else(|| super::side_stats(&stripes, g.bw, cfg.threads));
+                let ratio = super::predicted_huf_ratio((g.w * g.h) as f64, &st);
+                if super::huf_max_ratio(speed).is_some_and(|m| ratio <= m) {
+                    super::LossyEntropy::SplitHuf
+                } else {
+                    super::LossyEntropy::RunLevel
+                }
+            }
+        };
+        let base_overhead_bytes = (dc.head.len()
+            + dc.stripes.iter().map(Vec::len).sum::<usize>()
+            + exact.as_ref().map_or(0, |e| {
+                e.nested_head.len() + e.nested_stripes.iter().map(Vec::len).sum::<usize>()
+            })
+            + 256) as f64;
+        let mut rdo_ctx = super::patch_rdo::PatchRdoCtx {
+            info,
+            meta,
+            cfg,
+            effort,
+            pixels: src_pixels,
+            stride: src_stride,
+            rows: row_fn,
+            g,
+            ng,
+            group_bw,
+            color,
+            qybr_params: qp.qybr,
+            scale,
+            steps: &steps,
+            round,
+            entropy: entropy_for_rdo,
+            sb_on,
+            base_overhead_bytes,
+            pulse,
+        };
+        let outcome = driver.run(&mut rdo_ctx, &mut stripes)?;
+        // Drop any unoptimized `pass1` copy so small-tier selection always codes
+        // the patch-RDO-optimized `stripes`.
+        pass1 = None;
+        if outcome.dc_changed {
+            dc = nested::encode_dc_image(
+                &stripes,
+                info,
+                cfg,
+                g,
+                sb,
+                gcols,
+                skip_on,
+                exact.is_some(),
+                &nested,
+                pulse,
+            )?;
+            nested_features = crate::v1::head_features(&dc.dc_info, &dc.head);
+            if let Some(e) = &dc.explicit {
+                nested_features =
+                    nested_features.union(crate::v1::head_features(&dc.dc_info, &e.0));
+            }
+            if let Some((ai, ah, _, ae)) = &alpha {
+                nested_features = nested_features.union(crate::v1::head_features(ai, ah));
+                if let Some(e) = ae {
+                    nested_features = nested_features.union(crate::v1::head_features(ai, &e.0));
+                }
+            }
+        }
+    }
+
+    #[cfg(not(feature = "zenpsy"))]
+    let pass1 = pass1;
 
     let (codings, pick, pick_explicit) = trellis_stage::select_ac_coding(
         &stripes,
@@ -712,8 +916,11 @@ pub(in crate::lossy) fn finish_quantized_coefficients(
         &[],
         &[],
         None,
+        0.5,
         stripes,
         assemble::AssemblyTarget::V4 { checksum: None },
         &how_far::NoPulse,
+        #[cfg(feature = "zenpsy")]
+        None,
     )
 }

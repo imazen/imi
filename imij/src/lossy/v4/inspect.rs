@@ -12,7 +12,11 @@ fn limits() -> TileLimits {
     }
 }
 fn session() -> DecodeSession {
-    DecodeSession::new(DecodePolicy::default().with_output_limits(crate::Limits::NONE))
+    DecodeSession::new(
+        DecodePolicy::default()
+            .with_output_limits(crate::Limits::NONE)
+            .with_max_working_bytes(u64::MAX),
+    )
 }
 
 #[cfg(feature = "encode")]
@@ -20,11 +24,6 @@ pub(crate) fn quantized(data: &[u8]) -> Result<(usize, usize, Vec<i32>, usize, u
     let session = session();
     let file = LossyFile::open(data, limits(), &session)?;
     let setup = file.inspection_setup();
-    if setup.layout.group_grid().0 != 1 {
-        return Err(Error::Unsupported(
-            "lab coefficient export: one column group and default layouts",
-        ));
-    }
     let bw = setup.info.width.div_ceil(8) as usize;
     let bh = setup.info.height.div_ceil(8) as usize;
     let control = setup.control;
@@ -49,6 +48,7 @@ pub(crate) fn quantized(data: &[u8]) -> Result<(usize, usize, Vec<i32>, usize, u
                     let rect = work.setup().group_rect(work.id())?;
                     let start = (rect.y() as usize / 8)
                         .checked_mul(row)
+                        .and_then(|n| n.checked_add((rect.x() as usize / 8) * 3 * 64))
                         .ok_or(Error::TooLarge)?;
                     ac = ac
                         .checked_add(work.inspect_coefficients(

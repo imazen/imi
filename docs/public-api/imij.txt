@@ -2158,6 +2158,8 @@ pub const fn imij::ImiEncoderConfig::effort(&self) -> f32
 pub fn imij::ImiEncoderConfig::encode(&self, &zenpixels::pixel::view::PixelView<'_>, &imij::Metadata) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
 pub fn imij::ImiEncoderConfig::encode_samples(&self, imij::ImageRef<'_>, &imij::Metadata) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
 pub fn imij::ImiEncoderConfig::encode_samples_with_float_guarantees(&self, imij::ImageRef<'_>, &imij::Metadata, [imij::FloatGuarantees; 4]) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
+pub fn imij::ImiEncoderConfig::encode_samples_with_patch_rdo<P: zenpsy_api::patch::PreparePatchSession>(&self, imij::ImageRef<'_>, &imij::Metadata, &zenpsy_api::metric::PreparedReference<P>, &imij::PatchRdoConfig) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
+pub fn imij::ImiEncoderConfig::encode_samples_with_patch_rdo_progress<P: zenpsy_api::patch::PreparePatchSession>(&self, imij::ImageRef<'_>, &imij::Metadata, &zenpsy_api::metric::PreparedReference<P>, &imij::PatchRdoConfig, &dyn how_far::pulse::Pulse) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
 pub fn imij::ImiEncoderConfig::encode_samples_with_previews(&self, imij::ImageRef<'_>, &imij::Metadata, &[imij::ImageRef<'_>]) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
 pub fn imij::ImiEncoderConfig::encode_samples_with_progress(&self, imij::ImageRef<'_>, &imij::Metadata, &dyn how_far::pulse::Pulse) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
 pub fn imij::ImiEncoderConfig::encode_with_previews(&self, &zenpixels::pixel::view::PixelView<'_>, &imij::Metadata, &[zenpixels::pixel::view::PixelView<'_>]) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
@@ -2416,6 +2418,31 @@ pub const fn imij::ParametricCicp::with_custom_primaries(self, imij::CustomPrima
 pub const fn imij::ParametricCicp::with_hlg_rendering(self, imij::HlgRendering) -> Self
 pub const fn imij::ParametricCicp::with_perceptual_space(self, imij::PerceptualSpace) -> Self
 pub const fn imij::ParametricCicp::with_white_point(self, imij::Chromaticity) -> Self
+#[non_exhaustive] pub struct imij::PatchRdoConfig
+impl imij::PatchRdoConfig
+pub const fn imij::PatchRdoConfig::align_16x16(&self) -> bool
+pub const fn imij::PatchRdoConfig::lambda(&self) -> core::option::Option<f64>
+pub const fn imij::PatchRdoConfig::max_block_error_ratio(&self) -> f64
+pub const fn imij::PatchRdoConfig::max_probes_per_block(&self) -> u8
+pub const fn imij::PatchRdoConfig::min_gain(&self) -> f64
+pub const fn imij::PatchRdoConfig::new() -> Self
+pub const fn imij::PatchRdoConfig::optimize_chroma(&self) -> bool
+pub const fn imij::PatchRdoConfig::optimize_dc(&self) -> bool
+pub const fn imij::PatchRdoConfig::optimize_partitions(&self) -> bool
+pub const fn imij::PatchRdoConfig::passes(&self) -> u8
+pub const fn imij::PatchRdoConfig::score_key(&self) -> core::option::Option<&'static str>
+pub const fn imij::PatchRdoConfig::with_align_16x16(self, bool) -> Self
+pub const fn imij::PatchRdoConfig::with_lambda(self, f64) -> Self
+pub const fn imij::PatchRdoConfig::with_max_block_error_ratio(self, f64) -> Self
+pub const fn imij::PatchRdoConfig::with_max_probes_per_block(self, u8) -> Self
+pub const fn imij::PatchRdoConfig::with_min_gain(self, f64) -> Self
+pub const fn imij::PatchRdoConfig::with_optimize_chroma(self, bool) -> Self
+pub const fn imij::PatchRdoConfig::with_optimize_dc(self, bool) -> Self
+pub const fn imij::PatchRdoConfig::with_optimize_partitions(self, bool) -> Self
+pub const fn imij::PatchRdoConfig::with_passes(self, u8) -> Self
+pub const fn imij::PatchRdoConfig::with_score_key(self, &'static str) -> Self
+impl core::default::Default for imij::PatchRdoConfig
+pub fn imij::PatchRdoConfig::default() -> Self
 pub struct imij::PlanarFrameDecoder<'a>
 impl<'a> imij::PlanarFrameDecoder<'a>
 pub fn imij::PlanarFrameDecoder<'a>::canvas_info(&self) -> &imij::planar::PlanarInfo

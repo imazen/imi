@@ -31,11 +31,11 @@
 //! are not ported; the study's README records them.
 
 mod classic;
-mod coder;
+pub(in crate::lossy) mod coder;
 mod rdo;
 #[cfg(all(test, feature = "encode"))]
 mod tests;
-mod transform;
+pub(in crate::lossy) mod transform;
 
 pub(in crate::lossy) use coder::Coder;
 pub(in crate::lossy) use transform::{Enc, Spectra, new_spectra};

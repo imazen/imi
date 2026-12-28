@@ -802,6 +802,14 @@ fn common_color(
     Ok((format, color))
 }
 
+#[cfg(all(feature = "encode", feature = "zenpsy"))]
+pub(crate) fn pixel_format_for(
+    native: &ImageInfo,
+    metadata: &Metadata,
+) -> Result<PixelFormat, Error> {
+    common_color(native, metadata).map(|(format, _)| format)
+}
+
 fn common_info(
     native: &ImageInfo,
     metadata: &Metadata,
