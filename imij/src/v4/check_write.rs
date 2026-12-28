@@ -87,8 +87,7 @@ pub fn add_scoped_checks<C: Fn() -> bool + Sync>(
         CheckScope::EncodedTile,
     ] {
         for d in checks.list(scope).iter() {
-            if crate::StreamHasher::try_start_optional(d, session.hash_provider(), true)?.is_none()
-            {
+            if !crate::StreamHasher::is_supported(d, session.hash_provider(), true)? {
                 return Err(Error::Unsupported("V4 encoder integrity suite"));
             }
         }

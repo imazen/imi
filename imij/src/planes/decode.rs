@@ -9,6 +9,7 @@ pub struct PlaneSetReader<R: ReadAt> {
     pub(super) source: R,
     pub(super) dir: Directory,
     pub(super) limits: PlaneSetLimits,
+    hash_provider: Option<alloc::sync::Arc<dyn crate::HashProvider>>,
     check: Option<PlaneCheck>,
     remaining_read_bytes: Option<u64>,
     pub(super) page_cache: Option<(usize, Vec<Record>)>,
@@ -35,15 +36,33 @@ impl<R: ReadAt> PlaneSetReader<R> {
     /// primary that full decoders refuse can still serve its tiles).
     pub fn open(mut source: R, limits: PlaneSetLimits) -> Result<Self, Error> {
         let len = source.len()?;
-        Self::open_with_length(source, len, limits)
+        Self::open_with_length_and_provider(source, len, limits, None)
+    }
+
+    /// Like [`Self::open`], supplying an external [`crate::HashProvider`] for
+    /// DI-only digest algorithms (`SHA-256`, `SHA-384`, `SHA-512`) across outer
+    /// `cSUM` checks and tile `cSUM`/`pSUM`/scoped checks.
+    pub fn open_with_provider(
+        mut source: R,
+        limits: PlaneSetLimits,
+        provider: alloc::sync::Arc<dyn crate::HashProvider>,
+    ) -> Result<Self, Error> {
+        let len = source.len()?;
+        Self::open_with_length_and_provider(source, len, limits, Some(provider))
     }
 
     /// Open using the length of the same immutable source snapshot.
     /// The caller must bind the supplied length to the source version.
-    pub fn open_with_length(
+    pub fn open_with_length(source: R, len: u64, limits: PlaneSetLimits) -> Result<Self, Error> {
+        Self::open_with_length_and_provider(source, len, limits, None)
+    }
+
+    /// Like [`Self::open_with_length`], with an optional [`crate::HashProvider`].
+    pub fn open_with_length_and_provider(
         mut source: R,
         len: u64,
         limits: PlaneSetLimits,
+        hash_provider: Option<alloc::sync::Arc<dyn crate::HashProvider>>,
     ) -> Result<Self, Error> {
         if len > limits.max_file_bytes {
             return Err(Error::TooLarge);
@@ -66,7 +85,13 @@ impl<R: ReadAt> PlaneSetReader<R> {
         if size > (limits.max_index_bytes as u64).saturating_add(14) {
             return Err(Error::TooLarge);
         }
-        let check = PlaneCheck::open(&mut source, &limits, len, &head[..hn])?;
+        let check = PlaneCheck::open(
+            &mut source,
+            &limits,
+            len,
+            &head[..hn],
+            hash_provider.clone(),
+        )?;
         let n = usize::try_from(size).map_err(|_| Error::TooLarge)?;
         let mut packed = buffer(n)?;
         let mut r = Self {
@@ -80,6 +105,7 @@ impl<R: ReadAt> PlaneSetReader<R> {
                 attachments: Vec::new(),
             },
             limits,
+            hash_provider,
             check,
             remaining_read_bytes: None,
             page_cache: None,
@@ -641,7 +667,8 @@ impl<R: ReadAt> PlaneSetReader<R> {
                         .with_output_limits(limits)
                         .with_bitmap_checks(self.limits.verify_bitmap_checksum)
                         .with_scoped_pixel_checks(verify_pixels, verify_pixels),
-                );
+                )
+                .with_optional_hash_provider(self.hash_provider.clone());
                 let _input = if crate::parse::header::header_version(data)?
                     == crate::parse::header::HEADER_VERSION
                 {
@@ -1024,6 +1051,7 @@ pub struct ChecksumCoverage {
 /// fetched bytes each left verified or not.
 struct PlaneCheck {
     pieces: crate::checksum::Fetched,
+    provider: Option<alloc::sync::Arc<dyn crate::HashProvider>>,
     max_work: u64,
     round_out: bool,
     verified: u64,
@@ -1046,6 +1074,7 @@ impl PlaneCheck {
         limits: &PlaneSetLimits,
         file_len: u64,
         head: &[u8],
+        provider: Option<alloc::sync::Arc<dyn crate::HashProvider>>,
     ) -> Result<Option<PlaneCheck>, Error> {
         if !limits.verify_checksum {
             return Ok(None);
@@ -1148,7 +1177,9 @@ impl PlaneCheck {
                     admit_checksum_pieces(pieces, pending, limits.max_compressed_work)?;
                     pending
                         .iter()
-                        .map(|&i| read_covered(pieces, &mut **source.borrow_mut(), i))
+                        .map(|&i| {
+                            read_covered(pieces, &mut **source.borrow_mut(), i, provider.as_deref())
+                        })
                         .collect()
                 },
             ));
@@ -1161,11 +1192,12 @@ impl PlaneCheck {
             crate::checksum::Fetched::new(at, len, log2, announced.algorithm_id()?, file_len)?;
         let mut chunk = buffer(usize::try_from(len).map_err(|_| Error::TooLarge)?)?;
         source.read_exact_at(at, &mut chunk)?;
-        if !pieces.set_table(&chunk)? {
+        if !pieces.set_table_with_provider(&chunk, provider.as_deref())? {
             return Ok(None);
         }
         Ok(Some(PlaneCheck {
             pieces,
+            provider,
             max_work: limits.max_compressed_work,
             round_out: limits.checksum_round_out,
             verified: 0,
@@ -1209,9 +1241,9 @@ impl PlaneCheck {
         for i in check.pending {
             let r = self.pieces.piece(i);
             let digest = if check.clear && r.start >= a && r.end <= b {
-                crate::checksum::digest_of(
-                    self.pieces.algo(),
-                    [&out[(r.start - a) as usize..(r.end - a) as usize]],
+                self.pieces.algo().try_digest(
+                    &out[(r.start - a) as usize..(r.end - a) as usize],
+                    self.provider.as_deref(),
                 )?
             } else {
                 self.read_covered(source, i)?
@@ -1236,7 +1268,7 @@ impl PlaneCheck {
 
     /// The table's digest of piece `i`, read from `source`.
     fn read_covered<R: ReadAt>(&self, source: &mut R, i: u64) -> Result<crate::Digest, Error> {
-        read_covered(&self.pieces, source, i)
+        read_covered(&self.pieces, source, i, self.provider.as_deref())
     }
 }
 
@@ -1246,8 +1278,9 @@ fn read_covered<R: ReadAt>(
     pieces: &crate::checksum::Fetched,
     source: &mut R,
     i: u64,
+    provider: Option<&dyn crate::HashProvider>,
 ) -> Result<crate::Digest, Error> {
-    let mut h = crate::Hasher::try_new(pieces.algo(), None)?;
+    let mut h = crate::Hasher::try_new(pieces.algo(), provider)?;
     let parts = pieces.segments(i);
     let longest = parts.iter().map(|r| r.1 - r.0).max().unwrap_or(0);
     let mut buf = buffer(longest.min(1 << 20) as usize)?;
@@ -1735,6 +1768,7 @@ mod tests {
         });
         PlaneCheck {
             pieces,
+            provider: None,
             max_work: u64::MAX,
             round_out: true,
             verified: 0,
@@ -1940,6 +1974,116 @@ mod tests {
                 None,
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn plane_set_reader_open_with_provider_verifies_di_sha256_csum_and_tile_psum() {
+        use crate::hash::{HashAlgorithm, HashProvider, HashStream};
+        use crate::planes::{LevelDescriptor, PlaneDescriptor, PlaneSetBuilder};
+        use crate::v4::CheckDescriptor;
+        use alloc::{boxed::Box, sync::Arc};
+
+        struct SyntheticSha256;
+        struct SyntheticStream(Vec<u8>);
+        impl HashStream for SyntheticStream {
+            fn update(&mut self, data: &[u8]) -> Result<(), Error> {
+                self.0.extend_from_slice(data);
+                Ok(())
+            }
+            fn finish_into(&self, out: &mut [u8]) -> Result<usize, Error> {
+                let d = crate::Digest::blake3_256(&self.0);
+                out[..32].copy_from_slice(d.as_bytes());
+                Ok(32)
+            }
+            fn reset(&mut self) -> Result<(), Error> {
+                self.0.clear();
+                Ok(())
+            }
+        }
+        impl HashProvider for SyntheticSha256 {
+            fn start(
+                &self,
+                desc: CheckDescriptor<'_>,
+            ) -> Result<Option<Box<dyn HashStream>>, Error> {
+                if desc.suite_id == 3 && desc.result_bytes == 32 {
+                    Ok(Some(Box::new(SyntheticStream(Vec::new()))))
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+
+        let provider: Arc<dyn HashProvider> = Arc::new(SyntheticSha256);
+        let primary_info = crate::ImageInfo::new(4, 4, Channels::Rgb, SampleType::U8);
+        let primary_px = alloc::vec![42u8; 4 * 4 * 3];
+        let primary_cfg = crate::ImiEncoderConfig::lossless()
+            .with_checksum(true)
+            .with_hash_algorithm(HashAlgorithm::Sha256)
+            .with_hash_provider(provider.clone());
+        let primary = primary_cfg
+            .encode_samples_raw(
+                crate::ImageRef::packed(&primary_px, &primary_info),
+                &crate::Metadata::default(),
+            )
+            .unwrap();
+        let primary = crate::add_pixel_checksum_with_provider(
+            primary,
+            HashAlgorithm::Sha256,
+            Some(&*provider),
+        )
+        .unwrap();
+
+        let mut builder = PlaneSetBuilder::new_with_provider(
+            &primary,
+            PlaneSetLimits::default(),
+            provider.clone(),
+        )
+        .unwrap();
+        let id = builder
+            .add_plane(PlaneDescriptor::new("depth", SampleType::U8))
+            .unwrap();
+        let aux = alloc::vec![11u8, 22, 33, 44, 55, 66];
+        builder
+            .add_level(
+                id,
+                LevelDescriptor::new(3, 2, 3, 2),
+                &aux,
+                3,
+                crate::ImiEncoderConfig::lossless()
+                    .with_checksum(true)
+                    .with_hash_algorithm(HashAlgorithm::Sha256)
+                    .with_hash_provider(provider.clone()),
+            )
+            .unwrap();
+        let file = builder.finish().unwrap();
+
+        // Opening with provider verifies DI SHA-256 primary cSUM and decodes tile cleanly!
+        let mut reader = PlaneSetReader::open_with_provider(
+            SliceReader::new(&file),
+            PlaneSetLimits::default(),
+            provider.clone(),
+        )
+        .unwrap();
+        let mut out = alloc::vec![0u8; aux.len()];
+        reader
+            .decode_region(id, 0, Rect::new(0, 0, 3, 2), &mut out, 3)
+            .unwrap();
+        assert_eq!(out, aux);
+
+        // Corrupt a byte inside the primary file's covered cSUM region: provider catches it!
+        let mut bad = file.clone();
+        let at = bad.windows(4).position(|tag| tag == b"pSUM").unwrap();
+        bad[at + 10] ^= 1;
+        let err = PlaneSetReader::open_with_provider(
+            SliceReader::new(&bad),
+            PlaneSetLimits::default(),
+            provider,
+        )
+        .err();
+        assert!(
+            err.is_some(),
+            "corrupt SHA-256 cSUM must be caught by provider"
         );
     }
 }

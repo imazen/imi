@@ -112,7 +112,7 @@ before `DATA`; an open, duplicate or after-`DATA` table is `Corrupt`.
 It attests native reconstructed pixels independently of `cSUM` encoded bytes.
 
 ```
-version      u8        1
+version      u8        2 (writers always emit 2; readers also accept legacy 1)
 algorithm    u8        digest algorithm id (1.4.2); writers default to 1
 width        u8        the algorithm's digest width
 reserved     varint    0 (canonical zero; no options defined)
@@ -120,17 +120,60 @@ count        varint    images, frames or pages; 1 ..= 1,000,000
 digests      count x width bytes; ordinal order and algorithm byte order (1.4.2)
 ```
 
-For version 1 and a known algorithm, count must equal the announced `aNIM`
+For version 1 or 2 and a known algorithm, count must equal the announced `aNIM`
 count (or 1 without `aNIM`) and the actual `fRAM` count plus 1. Payload length
 must be exactly the table header length plus `width * count`. Readers check
 bounds and length before allocating; primary-only readers may consume the table
-while retaining only digest 0. Unknown versions or algorithms (or DI-only
-algorithms without a supplied `HashProvider`) are skipped and
+while retaining only digest 0. Unknown versions (`0` or `>= 3`) or algorithms
+(or DI-only algorithms without a supplied `HashProvider`) are skipped and
 never reported as verified; placement, uniqueness and the 64,000,014-byte
 payload cap (the widest registered algorithm, 64 bytes) still apply. Known
 malformed syntax and mismatching digests are `Corrupt`.
 
-Each digest hashes this fixed 34-byte descriptor followed by the raster:
+#### Version 2 canonical tree digest (normative for all writers)
+
+Version 2 hashes the canonical little-endian row-major raster as a fixed-depth
+2-level ParallelHash-style flat tree over frozen 64 KiB (`65_536`-byte,
+`chunk_log2 = 16`) unprefixed leaves:
+
+1. Cut the contiguous canonical raster byte stream (rows top-to-bottom, pixels
+   left-to-right, every sample little-endian, row padding excluded) into
+   `m = ceil(total_bytes / 65_536)` slices `C_0, ..., C_{m-1}` (the last slice
+   may be shorter than 65,536 bytes; for an empty raster `m = 0`).
+2. Compute each unprefixed leaf digest independently with the selected
+   algorithm: `L_i = H_algo(C_i)` (`width` raw digest bytes).
+3. Compute the root digest over the fixed 43-byte root header followed by the
+   concatenated leaf digests:
+
+```
+domain       16 bytes  ASCII "IMI/v1/pSUM/t" followed by three zero bytes
+                       (49 4D 49 2F 76 31 2F 70 53 55 4D 2F 74 00 00 00)
+width        u32 LE    complete image/canvas width
+height       u32 LE    complete image/canvas height
+channels     u8        header channel-layout wire identity (1.0), not channel count
+sample       u8        header sample wire value
+ordinal      u64 LE    zero-based image/frame/page ordinal
+chunk_log2   u8        16 (frozen 64 KiB leaf size; 65,536 bytes)
+chunk_count  u64 LE    m = ceil(total_bytes / 65_536)
+leaves       m x width L_0 || L_1 || ... || L_{m-1}
+```
+
+Because depth (2), leaf size (64 KiB), `chunk_log2`, `chunk_count`, and image
+geometry are bound under a unique root domain separator, collision resistance
+reduces directly to the underlying `H_algo` (matching NIST SP 800-185
+`ParallelHash` and composite SHA-256) while staying 100% FIPS 180-4 compliant
+through `HashProvider`. Unprefixed leaves avoid extra copies in multi-core,
+multi-buffer SIMD (`digest_many_into`), and browser `crypto.subtle.digest`
+verifiers, while row-by-row decoders stream `pSUM` v2 in O(1) RAM (one root
+hasher + one leaf hasher + byte counter, with no 64 KiB pixel buffer).
+
+All writers (`add_pixel_checksum*`, `add_planar_pixel_checksum*`),
+`ImageDigests::samples`, and `FRAME_REFERENCE` (record 111) emit version 2.
+
+#### Legacy version 1 linear digest (read-only compatibility)
+
+Existing files with `pSUM` version `1` hash a 34-byte descriptor linearly
+followed by the canonical raster bytes:
 
 ```
 domain       16 bytes  ASCII "IMI/v1/pSUM" followed by five zero bytes
@@ -142,6 +185,9 @@ sample       u8        header sample wire value
 ordinal      u64 LE    zero-based image/frame/page ordinal
 raster       bytes     rows top-to-bottom; pixels left-to-right
 ```
+
+Readers retain version 1 verification for compatibility with existing files;
+writers always emit version 2.
 
 Raster channels follow the stored channel layout (1.0), including C/M/Y/K
 and L/a/b with optional alpha. Every storage bit
@@ -224,7 +270,9 @@ Built-in `XXH3-128` and `BLAKE3-256` are Pure safe-Rust (`#![no_std]`) scoped
 to **public content integrity** (not secret-bearing MACs or formal constant-time
 keyed cryptography). Supply an external FIPS/CNSA or hardware-accelerated
 `HashProvider` for `SHA-256`, `SHA-384`, `SHA-512`, built-in overrides, or
-extension suites (`16+`).
+extension suites (`16+`); `HashProvider` exposes zero-allocation one-shot
+(`digest_into`), multi-buffer (`digest_many_into`), and capability-probe
+(`supports`) hooks alongside streaming (`start`).
 
 [Counted scoped checks](scopes.md#61-counted-scoped-checks) share these exact
 algorithm IDs (`1..=5`) directly. A field that defines a truncated copy compares
@@ -242,10 +290,11 @@ digests plus a combined content binding under any registered algorithm (via
 
 1. **Raw bytes** — digest of the exact encoded `.imij` byte stream (changes on
    any re-encode, compression level, tiling, `mCMP` change, chunk reorder, or edit).
-2. **Sample bits** (`pSUM` domain) — canonical little-endian reconstructed sample
-   bits and geometry (`"IMI/v1/pSUM\0\0\0\0\0"` for packed, `"IMI/v1/pSUM/pl\0\0"`
-   for native planar). Invariant across lossless recompression, color/calibration
-   edits, and descriptive metadata edits.
+2. **Sample bits** (`pSUM` v2 domain) — canonical little-endian reconstructed
+   sample bits and geometry hashed as a frozen 64 KiB flat tree
+   (`"IMI/v1/pSUM/t\0\0\0"` for packed, `"IMI/v1/pSUM/pt\0\0"` for native
+   planar). Invariant across lossless recompression, color/calibration edits,
+   and descriptive metadata edits.
 3. **Sample interpretation** (`"IMI/v1/interp\0\0\0"`) — covers everything that
    governs how stored samples render or map to physical values: visual color
    management (`CICP`, `ParametricCicp`, `alpha_mode`, normalized effective
@@ -263,14 +312,41 @@ digests plus a combined content binding under any registered algorithm (via
    pixel edits, and sample-interpretation edits.
 
 **Combined content binding (`"IMI/v1/content\0\0"`):**
-`H_algo("IMI/v1/content\0\0" || algo_wire || samples_digest || interpretation_digest)`
-(returned as `ImageDigests::content()` / `content_digest_from_parts`). A third
-party can sign this digest (plus any issuer-bound claims inside the signed
-envelope) and store the detached envelope in an `sMDT` chunk (Facet 4). Because
-`sMDT`, `eXIf`, `xMPp`, and lossless coding choices sit outside Facets 2 and 3,
-downstream tools can losslessly reencode the image and add descriptive metadata
-without breaking the third-party signature, while any pixel, color-management,
-gain-map, or scientific-calibration edit invalidates it.
+`content_digest = H_algo("IMI/v1/content\0\0" || algo_wire || samples_digest || interpretation_digest)`
+(returned as `ImageDigests::content()` / `content_digest_from_parts`).
+
+**Detached cryptographic signing payload (`ImageDigests::content_binding()`):**
+`"IMI/v1/content\0\0" || algo_wire || content_digest` (49 bytes for BLAKE3-256
+or SHA-256, 65 bytes for SHA-384, 81 bytes for SHA-512). Non-cryptographic
+algorithms (such as `XXH3-128`) are rejected.
+
+**External attestation carrier conventions (`sMDT`, Facet 4):**
+All message authentication and signature cryptography lives outside the codec,
+carried in standard `sMDT` chunks inserted or updated without re-encoding pixels
+via `attach_smdt` / `replace_smdt` (which preserve `DATA`/`pSUM`/`uIDX` and
+update any outer `cSUM`):
+
+| `sMDT` schema | format | payload |
+|---|---|---|
+| `cose.sign1` | CBOR (`2`) | RFC 9052 `COSE_Sign1` with detached payload = `content_binding()` |
+| `cose.sign` | CBOR (`2`) | RFC 9052 `COSE_Sign` (multi-signer) with detached payload = `content_binding()` |
+| `org.c2pa.jumbf` | CBOR (`2`) | C2PA JUMBF manifest binding `content_binding()` |
+
+Multiple independent entities stack signatures on the same image using distinct
+`sMDT` `instance_key` values (for example `instance_key = "camera-oem"` and
+`instance_key = "newsroom-archive"`). Because `sMDT`, `eXIf`, `xMPp`, and
+lossless coding choices sit outside Facets 2 and 3, downstream tools can
+losslessly reencode the image, add descriptive metadata, or append additional
+signatures without breaking existing third-party signatures, while any pixel,
+color-management, gain-map, or scientific-calibration edit invalidates them.
+
+**Single-pass & async verification:**
+Native consumers avoid decoding twice by pairing `DecodeSession::decode_with_metadata`
+with `image_digests_from_decoded`. Asynchronous verifiers (such as browser
+`crypto.subtle.digest` or async KMS/HSM backends) decode pixels once and hash
+the canonical 64 KiB leaves + `samples_root_header` and
+`canonical_interpretation_preimage` directly without re-implementing IMI
+canonicalization rules.
 
 Single-image scope: multi-frame animations and multi-page sequences
 (`aNIM`/`fRAM`) fail closed with `Error::Unsupported` rather than hashing only

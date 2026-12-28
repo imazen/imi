@@ -362,7 +362,8 @@ impl Rules {
             return Ok(());
         }
         if tag == crate::pixelsum::PSUM {
-            self.pixel_count = crate::pixelsum::prefix(prefix, self.pixel_len)?.map(|(n, _, _)| n);
+            self.pixel_count =
+                crate::pixelsum::prefix(prefix, self.pixel_len)?.map(|(n, _, _, _)| n);
             return Ok(());
         }
         if tag == ANIM {

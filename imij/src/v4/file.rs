@@ -213,11 +213,14 @@ pub(crate) fn parse_file<'a, C: Fn() -> bool + Sync>(
     )?;
     crate::frames::admit_headers(&file, &session.v4_models())?;
     if let Some(pieces) = file.checksum.and_then(|c| c.pieces)
-        && crate::Hasher::try_start_optional(pieces.table.algo, session.hash_provider())?.is_some()
+        && pieces.table.algo.is_supported(session.hash_provider())?
     {
         session.adapter_work(pieces.table.covered_len as u128 + pieces.table.pieces() as u128)?;
+        let mut hash = crate::Hasher::try_new(pieces.table.algo, session.hash_provider())?;
         for i in 0..pieces.table.pieces() {
-            let mut hash = crate::Hasher::try_new(pieces.table.algo, session.hash_provider())?;
+            if i != 0 {
+                hash.reset()?;
+            }
             let (a, b) = pieces.covered.bytes(pieces.table.piece(i));
             for bytes in [a, b] {
                 for chunk in bytes.chunks(64 * 1024) {

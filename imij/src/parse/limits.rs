@@ -25,7 +25,6 @@ pub(crate) trait Admission {
     }
 
     /// Optional external [`crate::HashProvider`] bound to the active request.
-    #[cfg(feature = "std")]
     #[inline]
     fn hash_provider(&self) -> Option<&dyn crate::HashProvider> {
         None

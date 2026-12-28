@@ -1747,18 +1747,16 @@ pub(crate) fn decode_planar_with_session_raw<C: Fn() -> bool + Sync>(
             session,
         )?;
     }
-    if let Some(expected) = file.pixelsum.expected(0)? {
+    if matches!(file.pixelsum, crate::pixelsum::Table::Known(..)) {
         let slices = image.plane_slices();
-        let got = crate::pixelsum::digest_planar_checked(
-            expected.algorithm(),
-            &planar,
+        file.pixelsum.verify_planar_checked_with_provider(
             0,
+            &planar,
             &slices,
-            &mut || session.adapter_work(64 * 1024),
+            1,
+            session.hash_provider(),
+            || session.adapter_work(64 * 1024),
         )?;
-        if got != expected {
-            return Err(crate::pixelsum::MISMATCH);
-        }
     }
     Ok(image)
 }
@@ -1822,12 +1820,16 @@ pub(crate) fn decode_planar_threads_raw(
         }
         Ok(())
     })?;
-    if let Some(expected) = file.pixelsum.expected(0)? {
+    if matches!(file.pixelsum, crate::pixelsum::Table::Known(..)) {
         let slices = image.plane_slices();
-        let got = crate::pixelsum::digest_planar(expected.algorithm(), &planar, 0, &slices)?;
-        if got != expected {
-            return Err(crate::pixelsum::MISMATCH);
-        }
+        file.pixelsum.verify_planar_checked_with_provider(
+            0,
+            &planar,
+            &slices,
+            threads,
+            session.hash_provider(),
+            || Ok(()),
+        )?;
     }
     Ok(image)
 }

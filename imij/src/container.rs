@@ -1092,11 +1092,11 @@ fn parse_checked_version<'a, const V4: bool>(
         return Err(Error::Corrupt("V4 directory is not the final chunk"));
     }
     let checksum = if prefix {
-        prefix_checksum(data, data_at, announced, chunk)?
+        prefix_checksum(data, data_at, announced, chunk, admission.hash_provider())?
     } else {
         let pieces = crate::checksum::pieces(data, announced, chunk)?;
         if let (Some(p), Verify::Now(threads)) = (&pieces, verify) {
-            p.verify_all(threads)?;
+            p.verify_all_with_provider(threads, admission.hash_provider())?;
         }
         chunk.map(|(at, len, _)| ChecksumChunk { at, len, pieces })
     };
@@ -1321,6 +1321,7 @@ fn prefix_checksum<'a>(
     data_at: usize,
     announced: Option<crate::checksum::Announced>,
     chunk: Option<(usize, usize, &'a [u8])>,
+    provider: Option<&dyn crate::HashProvider>,
 ) -> Result<Option<ChecksumChunk<'a>>, Error> {
     let (Some(a), Some((at, len, payload))) = (announced, chunk) else {
         return Ok(None);
@@ -1340,7 +1341,7 @@ fn prefix_checksum<'a>(
         return Err(Error::Corrupt("cSUM length does not match the file"));
     }
     let pieces = crate::checksum::Pieces { covered, table };
-    pieces.verify(pieces.inside(0..end))?;
+    pieces.verify_with_provider(pieces.inside(0..end), provider)?;
     Ok(Some(ChecksumChunk {
         at,
         len,

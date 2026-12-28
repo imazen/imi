@@ -106,10 +106,7 @@ pub fn unpack_metadata(packed: &[u8], limits: crate::MetadataLimits) -> Result<V
 pub(crate) use wire::decode_plane;
 #[cfg(feature = "encode")]
 pub(crate) use wire::encode_plane_entries;
-use wire::{
-    Parts, VERSION, encode_axes, encode_calibration, encode_categories, format_byte, put_str,
-    validate_with,
-};
+use wire::{Parts, VERSION, encode_axes, encode_calibration, encode_categories, validate_with};
 pub use wire::{StructuredIdentity, structured_identity};
 #[cfg(feature = "std")]
 pub(crate) use wire::{check_strict_record, validate_plane_records};
@@ -723,15 +720,7 @@ impl ScienceRecords {
             out.push((CORD, b));
         }
         for s in &self.structured {
-            let mut b = alloc::vec![VERSION, format_byte(s.format)];
-            put_str(&mut b, &s.schema);
-            if let Some(key) = &s.instance_key {
-                put_str(&mut b, key);
-            } else {
-                b.push(0);
-            }
-            b.extend_from_slice(&crate::metadata_pack::pack(&s.data)?);
-            out.push((SMDT, b));
+            out.push((SMDT, wire::encode_structured_payload(s)?));
         }
         if !self.categories.is_empty() {
             out.push((CATG, encode_categories(&self.categories)?));

@@ -286,7 +286,9 @@ fn tables_validate_known_syntax_and_unknown_versions_remain_unverified() {
     for body in [
         vec![],
         vec![1],
+        vec![2],
         vec![1, 1],
+        vec![2, 1],
         vec![1, 1, 4, 0, 1],
         vec![1, 1, 16, 1, 1],
         vec![1, 1, 16, 0, 0],
@@ -320,7 +322,7 @@ fn tables_validate_known_syntax_and_unknown_versions_remain_unverified() {
             "region {body:?}"
         );
     }
-    for body in [vec![2], vec![1, 0], vec![1, 127]] {
+    for body in [vec![3], vec![1, 0], vec![2, 0], vec![1, 127], vec![2, 127]] {
         let unknown = with_payload(&file, &body);
         assert_eq!(decode(&unknown).unwrap().1, pixels);
         let mut stream = StreamDecoder::new(&unknown).unwrap();
@@ -622,9 +624,9 @@ fn sessions_admit_hash_bytes_before_pixels_and_cancel_before_success() {
     let file = add_pixel_checksum(base).unwrap();
     let mut future = file.clone();
     let at = payload(&future).start;
-    future[at] = 2;
+    future[at] = 3;
     let expected_work =
-        (info.width() as u64 * info.height() as u64 * info.bytes_per_pixel() as u64) + 34;
+        (info.width() as u64 * info.height() as u64 * info.bytes_per_pixel() as u64) + 43;
     for mode in 0..4 {
         let callbacks = AtomicUsize::new(0);
         let run = |session: &mut DecodeSession, data: &[u8], out: &mut [u8]| match mode {

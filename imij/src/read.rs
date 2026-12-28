@@ -778,7 +778,8 @@ async fn read_file<R: Input, A: crate::parse::limits::Admission>(
                 src.take_async(take, &mut payload).await?;
                 rules.identity(tag, &payload)?;
                 admission.chunk(tag, &payload)?;
-                if let Some((count, offset, algo)) = crate::pixelsum::prefix(&payload, n)? {
+                if let Some((count, offset, algo, version)) = crate::pixelsum::prefix(&payload, n)?
+                {
                     pixel_count = Some(count);
                     if admission.verifies_bitmap_checks() {
                         admission.hint(core::mem::size_of::<crate::pixelsum::Raster>())?;
@@ -787,7 +788,7 @@ async fn read_file<R: Input, A: crate::parse::limits::Admission>(
                             .get(offset..offset + crate::pixelsum::width_of(algo))
                             .ok_or(Error::Corrupt("short pSUM"))?;
                         pixel_check = crate::pixelsum::RowCheck::new_with_provider(
-                            crate::pixelsum::Table::Known(d, algo),
+                            crate::pixelsum::Table::Known(d, algo, version),
                             &info,
                             admission.hash_provider(),
                         )?;

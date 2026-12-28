@@ -343,6 +343,9 @@ impl ImiEncoderConfig {
     pub fn hash_provider(&self) -> Option<&dyn crate::HashProvider> {
         self.hash_provider.as_ref().map(|p| p.as_dyn())
     }
+    pub(crate) fn shared_hash_provider(&self) -> Option<Arc<dyn crate::HashProvider>> {
+        self.hash_provider.as_ref().map(|p| Arc::clone(&p.0))
+    }
     /// The file checksum's algorithm when a checksum is written.
     pub const fn checksum_algorithm(&self) -> Option<HashAlgorithm> {
         if self.checksum { Some(self.hash) } else { None }
@@ -556,10 +559,11 @@ impl ImiEncoderConfig {
             .with_checksum(false)
             .encode_samples_raw(image, meta)?;
         let file = domain::write_header(file, image.info, guarantees)?;
-        crate::checksum::finish_file_with_provider(
+        crate::checksum::finish_file_with_provider_threads(
             file,
             self.checksum_algorithm(),
             self.hash_provider(),
+            self.threads.unwrap_or(1),
         )
     }
 

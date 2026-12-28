@@ -1615,11 +1615,12 @@ impl<'a> FrameDecoder<'a> {
         let verified = self
             .pixelsum
             .view(&self.data)
-            .verify_checked_with_provider(
+            .verify_checked_with_provider_threads(
                 fh.index,
                 &info,
                 out,
                 stride,
+                threads,
                 self.hash_provider.as_deref(),
                 || Ok(()),
             )?;

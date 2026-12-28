@@ -139,10 +139,12 @@ pub use config::LossyLab;
 #[cfg(feature = "encode")]
 pub use config::{Coder, ImiEncoderConfig, LosslessTuning, LossyTuning, RowGroups};
 pub use facets::{
-    ImageDigests, content_digest_from_parts, image_digests, interpretation_digest_from_parts,
-    metadata_digest_from_parts, probe_digests,
+    ImageDigests, attach_smdt, canonical_interpretation_preimage, content_digest_from_parts,
+    image_digests, image_digests_from_decoded, interpretation_digest_from_parts,
+    metadata_digest_from_parts, probe_digests, replace_smdt, samples_digest_from_pixels,
 };
 pub use hash::{Digest, HashAlgorithm, HashProvider, HashStream, Hasher, StreamHasher};
+pub use v4::CheckDescriptor;
 #[cfg(feature = "encode")]
 pub use v4::{FastLzBackend, FastLzFilterSearch, FastLzPreset};
 mod image_ref;
@@ -318,9 +320,10 @@ pub use lossy::{ButteraugliNorm, LossyColor, LossyEntropy, LossyQuality, QYbrPar
 pub use metadata::compress_metadata;
 pub use parse::header::{Coding, DecodeSpeed, Feature, Features, Header, supported_features};
 pub use pixelsum::{
-    PixelChecksumStatus, add_pixel_checksum, add_pixel_checksum_with,
-    add_pixel_checksum_with_provider, add_planar_pixel_checksum, add_planar_pixel_checksum_with,
-    add_planar_pixel_checksum_with_provider, digest_planar, digest_planar_with_provider,
+    PIXEL_CHUNK_BYTES, PIXEL_CHUNK_LOG2, PixelChecksumStatus, add_pixel_checksum,
+    add_pixel_checksum_with, add_pixel_checksum_with_provider, add_planar_pixel_checksum,
+    add_planar_pixel_checksum_with, add_planar_pixel_checksum_with_provider, digest_planar,
+    digest_planar_with_provider, samples_root_header,
 };
 pub use v1::StreamDecoder;
 #[doc(hidden)]

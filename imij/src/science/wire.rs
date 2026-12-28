@@ -160,6 +160,38 @@ pub(super) fn put_str(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(s.as_bytes());
 }
 
+/// Validates and serializes a single [`StructuredMetadata`] record into the
+/// canonical `sMDT` chunk payload wire form (SPEC 1.5).
+pub(crate) fn encode_structured_payload(s: &StructuredMetadata) -> Result<Vec<u8>, Error> {
+    if !valid_identity(&s.schema) {
+        return Err(Error::InvalidInput("structured metadata schema"));
+    }
+    if s.instance_key
+        .as_deref()
+        .is_some_and(|key| !valid_identity(key))
+    {
+        return Err(Error::InvalidInput("structured metadata instance key"));
+    }
+    if s.format != StructuredFormat::Cbor && core::str::from_utf8(&s.data).is_err() {
+        return Err(Error::InvalidInput("structured metadata text is not UTF-8"));
+    }
+    let packed = crate::metadata_pack::pack(&s.data)?;
+    let mut b = Vec::new();
+    let key_len = s.instance_key.as_deref().map_or(0, str::len);
+    let cap = 2 + 10 + s.schema.len() + 10 + key_len + packed.len();
+    b.try_reserve_exact(cap).map_err(|_| Error::TooLarge)?;
+    b.push(VERSION);
+    b.push(format_byte(s.format));
+    put_str(&mut b, &s.schema);
+    if let Some(key) = &s.instance_key {
+        put_str(&mut b, key);
+    } else {
+        b.push(0);
+    }
+    b.extend_from_slice(&packed);
+    Ok(b)
+}
+
 fn put_f64(out: &mut Vec<u8>, v: f64) {
     out.extend_from_slice(&v.to_le_bytes());
 }

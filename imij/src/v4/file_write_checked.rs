@@ -88,6 +88,7 @@ impl<W: Write, I: Read + Write + Seek, C: Read + Write + Seek>
             cfg.piece_log2,
             algorithm,
             cfg.max_checksum_bytes,
+            encoder.hash_provider(),
         )?;
         for bytes in [&header[..], b"DATA\0", &setup[..]] {
             checksum.update(bytes)?;

@@ -155,4 +155,4 @@ is available; partial tiles remain unverified. Unread groups/tiles have no
 validation claim. No extra range request or unrelated pixel reconstruction is
 required merely to read an ROI. Sequential rows may be delivered provisionally
 before tile/file close; a later failed result prevents successful completion.
-These checks do not replace outer `cSUM` or whole-image `pSUM` v1.
+These checks do not replace outer `cSUM` or whole-image `pSUM`.

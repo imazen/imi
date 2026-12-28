@@ -364,7 +364,6 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         self.hash_provider.clone()
     }
 
-    #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
     pub(crate) fn with_optional_hash_provider(
         mut self,
         provider: Option<Arc<dyn crate::HashProvider>>,
@@ -812,6 +811,17 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         })
     }
 
+    /// Parse headers and metadata without decoding primary pixels, verifying
+    /// any outer `cSUM` under this session's policy and [`crate::HashProvider`].
+    pub fn probe(&mut self, data: &[u8]) -> Result<(ImageInfo, crate::Metadata), crate::At<Error>> {
+        self.probe_raw(data).map_err(|error| error.traced())
+    }
+
+    pub(crate) fn probe_raw(&mut self, data: &[u8]) -> Result<(ImageInfo, crate::Metadata), Error> {
+        let insp = self.inspect(data, |_| Ok(true))?;
+        Ok((insp.info, insp.metadata))
+    }
+
     /// Decode primary pixels into a new tightly packed, native-endian buffer.
     pub fn decode(&mut self, data: &[u8]) -> Result<(ImageInfo, Vec<u8>), crate::At<Error>> {
         self.decode_raw(data).map_err(|error| error.traced())
@@ -822,6 +832,29 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         crate::parse::header::header_version(data)?;
         let _input = self.v4_precharged()?;
         crate::v4::decode::allocating(data, self)
+    }
+
+    /// Decode primary pixels and return all parsed metadata in a single pass
+    /// (one container parse, one `cSUM`/`pSUM` check, one pixel decode).
+    ///
+    /// Pair with [`crate::image_digests_from_decoded`] to verify or sign a
+    /// decoded image without parsing or decoding it a second time.
+    pub fn decode_with_metadata(
+        &mut self,
+        data: &[u8],
+    ) -> Result<(ImageInfo, Vec<u8>, crate::Metadata), crate::At<Error>> {
+        self.decode_with_metadata_raw(data)
+            .map_err(|error| error.traced())
+    }
+
+    pub(crate) fn decode_with_metadata_raw(
+        &mut self,
+        data: &[u8],
+    ) -> Result<(ImageInfo, Vec<u8>, crate::Metadata), Error> {
+        self.begin(data)?;
+        crate::parse::header::header_version(data)?;
+        let _input = self.v4_precharged()?;
+        crate::v4::decode::allocating_with_metadata(data, self)
     }
 
     /// Decode primary pixels into caller storage. Stride is in bytes. Budget
@@ -1318,7 +1351,6 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
         self.session.verifies_bitmap_checks()
     }
 
-    #[cfg(feature = "std")]
     fn hash_provider(&self) -> Option<&dyn crate::HashProvider> {
         self.session.hash_provider()
     }

@@ -1015,8 +1015,9 @@ impl PlanarSequenceEncoder {
 
     /// Finish encoding the unified planar sequence and attach a canonical planar `pSUM` chunk.
     pub fn finish_with_psum(self, algo: HashAlgorithm) -> Result<Vec<u8>, Error> {
+        let provider = self.config.coding.shared_hash_provider();
         let file = self.finish()?;
-        crate::pixelsum::add_planar_pixel_checksum_with(file, algo)
+        crate::pixelsum::add_planar_pixel_checksum_with_provider(file, algo, provider.as_deref())
     }
 }
 
@@ -1342,18 +1343,18 @@ impl<'a> PlanarFrameDecoder<'a> {
         }
 
         // Verify canonical planar pSUM for this frame ordinal when present.
-        if let Some(expected) = self.pixelsum.expected(hdr.index)? {
+        if matches!(self.pixelsum, crate::pixelsum::Table::Known(..)) {
             let slices = canvas.plane_slices();
-            let got = crate::pixelsum::digest_planar(
-                expected.algorithm(),
+            if self.pixelsum.verify_planar_checked_with_provider(
+                hdr.index,
                 &self.canvas,
-                hdr.index as u64,
                 &slices,
-            )?;
-            if got != expected {
-                return Err(crate::pixelsum::MISMATCH);
+                1,
+                None,
+                || Ok(()),
+            )? {
+                self.pixel_status = crate::PixelChecksumStatus::Verified;
             }
-            self.pixel_status = crate::PixelChecksumStatus::Verified;
         }
         Ok(())
     }

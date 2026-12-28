@@ -13,6 +13,7 @@
 use alloc::boxed::Box;
 #[cfg(feature = "encode")]
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 
 use crate::Error;
 use crate::v4::CheckDescriptor;
@@ -135,8 +136,21 @@ impl HashAlgorithm {
         }
     }
 
-    /// Compute the digest of `data`, using `provider` when supplied (or falling
-    /// back to a built-in implementation when `provider` is `None` or declines).
+    /// Check whether this algorithm can be computed using `provider` or a
+    /// built-in implementation, without allocating streaming state when the
+    /// provider implements [`HashProvider::supports`].
+    pub fn is_supported(self, provider: Option<&dyn HashProvider>) -> Result<bool, Error> {
+        if let Some(p) = provider
+            && p.supports(self.descriptor())?
+        {
+            return Ok(true);
+        }
+        Ok(self.is_builtin())
+    }
+
+    /// Compute the digest of `data`, using `provider` when supplied (via its
+    /// zero-allocation [`HashProvider::digest_into`] fast path) or falling back
+    /// to a built-in implementation when `provider` is `None` or declines.
     ///
     /// Returns [`Error::Unsupported`] for DI-only algorithms (`Sha256`,
     /// `Sha384`, `Sha512`) when no provider handles them.
@@ -145,20 +159,117 @@ impl HashAlgorithm {
         data: &[u8],
         provider: Option<&dyn HashProvider>,
     ) -> Result<Digest, Error> {
-        if provider.is_none() {
-            match self {
-                Self::Xxh3_128 => return Ok(Digest::xxh3_128(data)),
-                Self::Blake3_256 => return Ok(Digest::blake3_256(data)),
-                Self::Sha256 | Self::Sha384 | Self::Sha512 => {
-                    return Err(Error::Unsupported(
-                        "digest algorithm requires a HashProvider",
+        if let Some(p) = provider {
+            let mut bytes = [0u8; Digest::STORAGE_WIDTH];
+            let width = self.width();
+            if let Some(written) = p.digest_into(self.descriptor(), data, &mut bytes[..width])? {
+                if written != width {
+                    return Err(Error::InvalidInput(
+                        "HashProvider returned wrong digest width",
                     ));
                 }
+                return Ok(Digest { algo: self, bytes });
             }
         }
-        let mut h = Hasher::try_new(self, provider)?;
-        h.update(data)?;
-        h.finish()
+        match self {
+            Self::Xxh3_128 => Ok(Digest::xxh3_128(data)),
+            Self::Blake3_256 => Ok(Digest::blake3_256(data)),
+            Self::Sha256 | Self::Sha384 | Self::Sha512 => Err(Error::Unsupported(
+                "digest algorithm requires a HashProvider",
+            )),
+        }
+    }
+
+    /// Parallel one-shot digest for large contiguous buffers, parallelizing
+    /// built-in `BLAKE3-256` subtrees over `crate::par::par_map` when
+    /// `threads > 1` and `provider` declines or is absent.
+    pub(crate) fn try_digest_parallel(
+        self,
+        data: &[u8],
+        threads: usize,
+        provider: Option<&dyn HashProvider>,
+    ) -> Result<Digest, Error> {
+        if let Some(p) = provider {
+            let mut bytes = [0u8; Digest::STORAGE_WIDTH];
+            let width = self.width();
+            if let Some(written) = p.digest_into(self.descriptor(), data, &mut bytes[..width])? {
+                if written != width {
+                    return Err(Error::InvalidInput(
+                        "HashProvider returned wrong digest width",
+                    ));
+                }
+                return Ok(Digest { algo: self, bytes });
+            }
+        }
+        match self {
+            Self::Xxh3_128 => Ok(Digest::xxh3_128(data)),
+            Self::Blake3_256 => {
+                let mut bytes = [0u8; Digest::STORAGE_WIDTH];
+                bytes[..32].copy_from_slice(&crate::blake3::Blake3::digest_parallel(data, threads));
+                Ok(Digest { algo: self, bytes })
+            }
+            Self::Sha256 | Self::Sha384 | Self::Sha512 => Err(Error::Unsupported(
+                "digest algorithm requires a HashProvider",
+            )),
+        }
+    }
+
+    /// Compute one digest per slice in `inputs`, calling
+    /// [`HashProvider::digest_many_into`] when a provider accepts this
+    /// algorithm (enabling multi-buffer SIMD providers such as 8-way AVX-512
+    /// `SHA-512`).
+    pub fn try_digest_many(
+        self,
+        inputs: &[&[u8]],
+        provider: Option<&dyn HashProvider>,
+    ) -> Result<Vec<Digest>, Error> {
+        let mut out = Vec::new();
+        out.try_reserve_exact(inputs.len())
+            .map_err(|_| Error::TooLarge)?;
+        if inputs.is_empty() {
+            return Ok(out);
+        }
+        if let Some(p) = provider {
+            let width = self.width();
+            let total = inputs.len().checked_mul(width).ok_or(Error::TooLarge)?;
+            let mut flat = Vec::new();
+            flat.try_reserve_exact(total).map_err(|_| Error::TooLarge)?;
+            flat.resize(total, 0);
+            let mut slices: Vec<&mut [u8]> = Vec::new();
+            slices
+                .try_reserve_exact(inputs.len())
+                .map_err(|_| Error::TooLarge)?;
+            for chunk in flat.chunks_exact_mut(width) {
+                slices.push(chunk);
+            }
+            if p.digest_many_into(self.descriptor(), inputs, &mut slices)?
+                .is_some()
+            {
+                for chunk in flat.chunks_exact(width) {
+                    let mut bytes = [0u8; Digest::STORAGE_WIDTH];
+                    bytes[..width].copy_from_slice(chunk);
+                    out.push(Digest { algo: self, bytes });
+                }
+                return Ok(out);
+            }
+        }
+        match self {
+            Self::Xxh3_128 => {
+                for input in inputs {
+                    out.push(Digest::xxh3_128(input));
+                }
+                Ok(out)
+            }
+            Self::Blake3_256 => {
+                for input in inputs {
+                    out.push(Digest::blake3_256(input));
+                }
+                Ok(out)
+            }
+            Self::Sha256 | Self::Sha384 | Self::Sha512 => Err(Error::Unsupported(
+                "digest algorithm requires a HashProvider",
+            )),
+        }
     }
 }
 
@@ -182,6 +293,61 @@ pub trait HashProvider: Send + Sync {
     /// unsupported/unverified). Returning `Err(_)` aborts immediately without
     /// falling back.
     fn start(&self, descriptor: CheckDescriptor<'_>) -> Result<Option<Box<dyn HashStream>>, Error>;
+
+    /// Probe whether this provider handles `descriptor` without allocating
+    /// streaming state. The default delegates to [`Self::start`]; providers
+    /// should override this for zero-allocation capability checks.
+    fn supports(&self, descriptor: CheckDescriptor<'_>) -> Result<bool, Error> {
+        Ok(self.start(descriptor)?.is_some())
+    }
+
+    /// One-shot digest of `data` into `out` (whose length equals
+    /// `descriptor.result_bytes`), avoiding `Box<dyn HashStream>` allocation.
+    ///
+    /// Return `Ok(None)` to decline, `Ok(Some(written))` on success, or
+    /// `Err(_)` on backend failure. The default delegates to [`Self::start`].
+    fn digest_into(
+        &self,
+        descriptor: CheckDescriptor<'_>,
+        data: &[u8],
+        out: &mut [u8],
+    ) -> Result<Option<usize>, Error> {
+        let Some(mut stream) = self.start(descriptor)? else {
+            return Ok(None);
+        };
+        stream.update(data)?;
+        stream.finish_into(out).map(Some)
+    }
+
+    /// Batch one-shot digest of independent `inputs` into matching `outputs`
+    /// slices (each of length `descriptor.result_bytes`). Enables multi-buffer
+    /// SIMD providers (for example 8-way AVX-512 `SHA-512`) on `pSUM` v2
+    /// 64 KiB leaves and `cSUM` pieces.
+    ///
+    /// Return `Ok(None)` to decline, `Ok(Some(()))` when every output was
+    /// written, or `Err(_)` on backend failure. The default loops over
+    /// [`Self::digest_into`].
+    fn digest_many_into(
+        &self,
+        descriptor: CheckDescriptor<'_>,
+        inputs: &[&[u8]],
+        outputs: &mut [&mut [u8]],
+    ) -> Result<Option<()>, Error> {
+        if inputs.len() != outputs.len() {
+            return Err(Error::InvalidInput("digest batch length mismatch"));
+        }
+        for (input, out) in inputs.iter().zip(outputs.iter_mut()) {
+            let Some(written) = self.digest_into(descriptor, input, out)? else {
+                return Ok(None);
+            };
+            if written != descriptor.result_bytes {
+                return Err(Error::InvalidInput(
+                    "HashProvider returned wrong digest width",
+                ));
+            }
+        }
+        Ok(Some(()))
+    }
 }
 
 /// Stateful streaming digest instance returned by [`HashProvider::start`].
@@ -465,6 +631,35 @@ impl StreamHasher {
     ) -> Result<Self, Error> {
         Self::try_start_optional(descriptor, provider, allow_extensions)?
             .ok_or(Error::Unsupported("integrity suite"))
+    }
+
+    /// Probe whether `descriptor` is supported by `provider` or a built-in
+    /// implementation without allocating streaming state.
+    pub fn is_supported(
+        descriptor: CheckDescriptor<'_>,
+        provider: Option<&dyn HashProvider>,
+        allow_extensions: bool,
+    ) -> Result<bool, Error> {
+        if descriptor.result_bytes == 0
+            || (descriptor.suite_id < 16 && !descriptor.parameters.is_empty())
+        {
+            return Err(Error::Corrupt("invalid integrity descriptor"));
+        }
+        if let Some(algo) =
+            HashAlgorithm::from_wire(u8::try_from(descriptor.suite_id).unwrap_or(u8::MAX))
+        {
+            if descriptor.result_bytes != algo.width() {
+                return Err(Error::Corrupt("integrity descriptor width mismatch"));
+            }
+            return algo.is_supported(provider);
+        }
+        if descriptor.suite_id < 16 || !allow_extensions {
+            return Ok(false);
+        }
+        let Some(p) = provider else {
+            return Ok(false);
+        };
+        p.supports(descriptor)
     }
 
     /// Like [`Self::start`], returning `Ok(None)` when the suite is
@@ -783,5 +978,99 @@ mod tests {
             StreamHasher::try_start_optional(failing, Some(&provider), true),
             Err(Error::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn oneshot_batch_and_supports_skip_stream_allocation() {
+        use core::sync::atomic::{AtomicUsize, Ordering};
+
+        struct FastTestProvider {
+            inner: TestProvider,
+            starts: AtomicUsize,
+            oneshots: AtomicUsize,
+            batches: AtomicUsize,
+            probes: AtomicUsize,
+        }
+
+        impl HashProvider for FastTestProvider {
+            fn start(
+                &self,
+                desc: CheckDescriptor<'_>,
+            ) -> Result<Option<Box<dyn HashStream>>, Error> {
+                self.starts.fetch_add(1, Ordering::Relaxed);
+                self.inner.start(desc)
+            }
+            fn supports(&self, desc: CheckDescriptor<'_>) -> Result<bool, Error> {
+                self.probes.fetch_add(1, Ordering::Relaxed);
+                Ok(matches!(desc.suite_id, 3..=5))
+            }
+            fn digest_into(
+                &self,
+                desc: CheckDescriptor<'_>,
+                data: &[u8],
+                out: &mut [u8],
+            ) -> Result<Option<usize>, Error> {
+                self.oneshots.fetch_add(1, Ordering::Relaxed);
+                let Some(mut s) = self.inner.start(desc)? else {
+                    return Ok(None);
+                };
+                s.update(data)?;
+                s.finish_into(out).map(Some)
+            }
+            fn digest_many_into(
+                &self,
+                desc: CheckDescriptor<'_>,
+                inputs: &[&[u8]],
+                outputs: &mut [&mut [u8]],
+            ) -> Result<Option<()>, Error> {
+                self.batches.fetch_add(1, Ordering::Relaxed);
+                for (inp, dst) in inputs.iter().zip(outputs.iter_mut()) {
+                    let Some(mut s) = self.inner.start(desc)? else {
+                        return Ok(None);
+                    };
+                    s.update(inp)?;
+                    let n = s.finish_into(dst)?;
+                    assert_eq!(n, desc.result_bytes);
+                }
+                Ok(Some(()))
+            }
+        }
+
+        let p = FastTestProvider {
+            inner: TestProvider { fail_suite: None },
+            starts: AtomicUsize::new(0),
+            oneshots: AtomicUsize::new(0),
+            batches: AtomicUsize::new(0),
+            probes: AtomicUsize::new(0),
+        };
+        assert!(HashAlgorithm::Sha512.is_supported(Some(&p)).unwrap());
+        assert!(HashAlgorithm::Blake3_256.is_supported(Some(&p)).unwrap());
+        assert_eq!(p.starts.load(Ordering::Relaxed), 0);
+        assert_eq!(p.probes.load(Ordering::Relaxed), 2);
+
+        let d1 = HashAlgorithm::Sha512
+            .try_digest(b"hello", Some(&p))
+            .unwrap();
+        let d2 = HashAlgorithm::Sha512
+            .try_digest(b"world", Some(&p))
+            .unwrap();
+        assert_eq!(p.starts.load(Ordering::Relaxed), 0);
+        assert_eq!(p.oneshots.load(Ordering::Relaxed), 2);
+
+        let batch = HashAlgorithm::Sha512
+            .try_digest_many(&[b"hello", b"world"], Some(&p))
+            .unwrap();
+        assert_eq!(batch, alloc::vec![d1, d2]);
+        assert_eq!(p.starts.load(Ordering::Relaxed), 0);
+        assert_eq!(p.batches.load(Ordering::Relaxed), 1);
+
+        // Built-in fallback on try_digest_many when provider declines BLAKE3.
+        let b_batch = HashAlgorithm::Blake3_256
+            .try_digest_many(&[b"hello", b"world"], Some(&p))
+            .unwrap();
+        assert_eq!(
+            b_batch,
+            alloc::vec![Digest::blake3_256(b"hello"), Digest::blake3_256(b"world")]
+        );
     }
 }

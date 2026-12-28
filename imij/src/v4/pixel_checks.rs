@@ -273,29 +273,43 @@ impl<'a> PixelChecks<'a> {
         if pixels.pixels.len() < extent {
             return Err(Error::InvalidInput("short V4 pixel check raster"));
         }
-        for y in 0..info.height as usize {
-            let at = y.checked_mul(pixels.stride).ok_or(Error::TooLarge)?;
-            for block in pixels.pixels[at..at + row].chunks(64 << 10) {
+        if pixels.stride == row && (!cfg!(target_endian = "big") || info.sample.bytes() == 1) {
+            for block in pixels.pixels[..extent].chunks(64 << 10) {
                 check()?;
                 if let Some((_, hash)) = &mut self.xxh3 {
-                    crate::pixelsum::canonical_update(
-                        hash,
-                        block,
-                        info.sample.bytes(),
-                        cfg!(target_endian = "big"),
-                    )?;
+                    hash.update(block)?;
                 }
                 for (_, hash) in &mut self.extra {
-                    crate::pixelsum::canonical_update_stream(
-                        hash,
-                        block,
-                        info.sample.bytes(),
-                        cfg!(target_endian = "big"),
-                    )?;
+                    hash.update(block)?;
                 }
             }
-            self.rows += 1;
+            self.rows = rows;
             check()?;
+        } else {
+            for y in 0..info.height as usize {
+                let at = y.checked_mul(pixels.stride).ok_or(Error::TooLarge)?;
+                for block in pixels.pixels[at..at + row].chunks(64 << 10) {
+                    check()?;
+                    if let Some((_, hash)) = &mut self.xxh3 {
+                        crate::pixelsum::canonical_update(
+                            hash,
+                            block,
+                            info.sample.bytes(),
+                            cfg!(target_endian = "big"),
+                        )?;
+                    }
+                    for (_, hash) in &mut self.extra {
+                        crate::pixelsum::canonical_update_stream(
+                            hash,
+                            block,
+                            info.sample.bytes(),
+                            cfg!(target_endian = "big"),
+                        )?;
+                    }
+                }
+                self.rows += 1;
+                check()?;
+            }
         }
         Ok(())
     }

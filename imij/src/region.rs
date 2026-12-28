@@ -308,11 +308,18 @@ impl<R: ReadAt> RegionReader<R> {
         pixels: &[u8],
         stride: usize,
     ) -> Result<bool, Error> {
-        let Some(expected) = self.pixel_checksum_for(ordinal)? else {
+        let Some((expected, version)) = self.pixel_checksum_with_version(ordinal)? else {
             return Ok(false);
         };
-        if crate::pixelsum::digest_with(expected.algorithm(), info, ordinal as u64, pixels, stride)?
-            != expected
+        if crate::pixelsum::digest_with_version(
+            version,
+            expected.algorithm(),
+            info,
+            ordinal as u64,
+            pixels,
+            stride,
+            None,
+        )? != expected
         {
             return Err(crate::pixelsum::MISMATCH);
         }
@@ -324,26 +331,42 @@ impl<R: ReadAt> RegionReader<R> {
     /// `None` covers both absence and unsupported versions or algorithms.
     /// Consult [`Self::pixel_checksum_status`] to distinguish the cases.
     pub fn pixel_checksum_for(&mut self, ordinal: usize) -> Result<Option<crate::Digest>, Error> {
-        let (primary, table, max_bytes, verify) = match &self.backend {
+        Ok(self
+            .pixel_checksum_with_version(ordinal)?
+            .map(|(digest, _)| digest))
+    }
+
+    fn pixel_checksum_with_version(
+        &mut self,
+        ordinal: usize,
+    ) -> Result<Option<(crate::Digest, crate::pixelsum::Version)>, Error> {
+        let (primary, version, table, max_bytes, verify) = match &self.backend {
             Backend::V4(r) => {
-                let (primary, table) = r.file.pixel_checksum();
-                (primary, table, r.limits.max_bytes, r.limits.verify_checksum)
+                let (primary, version, table) = r.file.pixel_checksum();
+                (
+                    primary,
+                    version,
+                    table,
+                    r.limits.max_bytes,
+                    r.limits.verify_checksum,
+                )
             }
         };
         if ordinal == 0 {
-            return Ok(primary);
+            return Ok(primary.zip(version));
         }
         let Some(table) = table else {
             return Ok(None);
         };
-        table.expected(ordinal, max_bytes, |at, bytes| {
+        let digest = table.expected(ordinal, max_bytes, |at, bytes| {
             if verify {
                 return self.read_verified_at(at, bytes);
             }
             match &mut self.backend {
                 Backend::V4(r) => r.file.source_mut().read_exact_at(at, bytes),
             }
-        })
+        })?;
+        Ok(digest.map(|d| (d, table.version)))
     }
     /// Whether a V2/V3 unit hint or V4 front/tail directory is available.
     /// V2/V3 record heads are globally reconciled at opening. V4 validates

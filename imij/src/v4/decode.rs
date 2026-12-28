@@ -598,9 +598,15 @@ pub(crate) fn run_file_mode<C: Fn() -> bool + Sync>(
             )
         })?
     };
-    sum.verify_checked_with_provider(0, &info, output, stride, session.hash_provider(), || {
-        session.adapter_work(64 * 1024)
-    })?;
+    sum.verify_checked_with_provider_threads(
+        0,
+        &info,
+        output,
+        stride,
+        workers,
+        session.hash_provider(),
+        || session.adapter_work(64 * 1024),
+    )?;
     drop(progress_memory);
     Ok(result)
 }
@@ -1170,13 +1176,20 @@ pub(crate) fn allocating<C: Fn() -> bool + Sync>(
     data: &[u8],
     session: &DecodeSession<C>,
 ) -> Result<(ImageInfo, Vec<u8>), Error> {
+    allocating_with_metadata(data, session).map(|(info, pixels, _)| (info, pixels))
+}
+
+pub(crate) fn allocating_with_metadata<C: Fn() -> bool + Sync>(
+    data: &[u8],
+    session: &DecodeSession<C>,
+) -> Result<(ImageInfo, Vec<u8>, Metadata), Error> {
     let header = super::header(data, session.v4_header_limit())?;
     session.v4_output(&header.info)?;
     let size = header.info.checked_buffer_len().ok_or(Error::TooLarge)?;
     let row = header.info.row_bytes();
     let mut output = bytemuck::allocation::try_zeroed_vec(size).map_err(|_| Error::TooLarge)?;
-    let (header, _) = into(data, &mut output, row, session)?;
-    Ok((header.info, output))
+    let (header, metadata) = into(data, &mut output, row, session)?;
+    Ok((header.info, output, metadata))
 }
 
 #[cfg(all(test, feature = "encode"))]

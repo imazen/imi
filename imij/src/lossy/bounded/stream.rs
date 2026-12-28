@@ -200,6 +200,7 @@ pub(super) struct StreamSum {
     pub(super) hold: u64,
     pub(super) held: Vec<u8>,
     pub(super) hash: crate::Hasher,
+    pub(super) provider: Option<alloc::sync::Arc<dyn crate::HashProvider>>,
     pub(super) piece: u64,
     pub(super) covered: u64,
     pub(super) digests: Range,
@@ -213,13 +214,15 @@ impl StreamSum {
         algo: crate::HashAlgorithm,
         hold: u64,
         limit: u64,
+        provider: Option<alloc::sync::Arc<dyn crate::HashProvider>>,
     ) -> Result<Self, Error> {
         Ok(Self {
             log2,
             algo,
             hold: hold.div_ceil(1 << log2) << log2,
             held: Vec::new(),
-            hash: crate::Hasher::try_new(algo, None)?,
+            hash: crate::Hasher::try_new(algo, provider.as_deref())?,
+            provider,
             piece: 0,
             covered: 0,
             digests: Range::new(
@@ -287,7 +290,11 @@ impl StreamSum {
         self.end_piece(x).await?;
         let mut first = Vec::new();
         for piece in self.held.chunks(1 << self.log2) {
-            first.extend_from_slice(crate::checksum::digest_of(self.algo, [piece])?.as_bytes());
+            first.extend_from_slice(
+                self.algo
+                    .try_digest(piece, self.provider.as_deref())?
+                    .as_bytes(),
+            );
         }
         let payload = (first.len() as u64)
             .checked_add(self.digests.len)
@@ -929,6 +936,7 @@ pub(super) async fn encode_v4_stream_io<X: StreamIo>(
             cfg.hash,
             hold,
             max_index_bytes,
+            cfg.hash_provider.as_ref().map(|p| p.0.clone()),
         )?);
     }
     d.put(&header).await?;

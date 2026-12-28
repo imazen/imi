@@ -93,6 +93,7 @@ impl<W: Write, I: Read + Write + Seek, C: Read + Write + Seek> ChecksummedGroupE
             cfg.piece_log2,
             cfg.encoder.hash_algorithm(),
             cfg.max_checksum_bytes,
+            cfg.encoder.hash_provider(),
         )?;
         checksum.update(&encoder.pending)?;
         encoder.drain()?;
@@ -139,10 +140,11 @@ impl<S: Read + Write + Seek> Pieces<S> {
         log2: u8,
         algo: crate::HashAlgorithm,
         limit: u64,
+        provider: Option<&dyn crate::HashProvider>,
     ) -> Result<Self, StreamEncodeError> {
         Ok(Self {
             digests: Spool::new(scratch, limit, "group checksum scratch changed")?,
-            hash: crate::Hasher::try_new(algo, None)?,
+            hash: crate::Hasher::try_new(algo, provider)?,
             piece_bytes: 0,
             covered: 0,
             log2,
@@ -212,6 +214,7 @@ mod tests {
                     10,
                     crate::HashAlgorithm::DEFAULT,
                     64,
+                    None,
                 )
                 .unwrap();
                 for part in bytes.chunks(chunk) {

@@ -264,7 +264,7 @@ impl<'a> Checks<'a> {
         provider: Option<&dyn HashProvider>,
     ) -> Result<(), Error> {
         for check in self.lists.iter().flat_map(|list| list.iter()) {
-            if StreamHasher::try_start_optional(check, provider, true)?.is_none() {
+            if !StreamHasher::is_supported(check, provider, true)? {
                 return Err(Error::Unsupported(
                     "V4 integrity suite in strict validation",
                 ));
@@ -393,9 +393,7 @@ impl OwnedChecks {
                 .iter()
                 .find(|check| check.suite_id == suite_id)
                 .ok_or(Error::Unsupported("required V4 integrity suite is absent"))?;
-            if StreamHasher::try_start_optional(descriptor, session.hash_provider(), true)?
-                .is_none()
-            {
+            if !StreamHasher::is_supported(descriptor, session.hash_provider(), true)? {
                 return Err(Error::Unsupported(
                     "required V4 integrity suite is unsupported",
                 ));
