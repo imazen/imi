@@ -13,7 +13,7 @@ The lossy setup contains this sequence:
 | `ac_rows` | Positive AC stripe height, in 8×8 parent rows. |
 | `group_cols` | Zero for full width, otherwise a positive multiple of 8 below image width. |
 | `tile_cols, tile_rows, tile_order` | Positive spatial tile dimensions in coding-group columns and AC stripes; order 0 tile-raster or 1 compact Morton, section 5.1. Edge tiles are clipped. |
-| `ac_coder` | 0 run-level ANS or 1 split-Huffman. Other values are Unsupported. |
+| `ac_coder` | 0 run-level ANS, 1 split-Huffman, or 2 ternary-Huffman. Other values are Unsupported. |
 | `quantizer_len, quantizer` | Image quantizer parameters below. |
 | `block_control` | 0 ordinary, 1 exact (8-bit RGB/RGBA), 2 keep (all lossy channel layouts); other values Unsupported. Both 1 and 2 use a 4th DC control channel with unified polarity `0 = coded, 1 = bypass` (`Corrupt` otherwise). |
 | `dc_storage` | 0 biased U16 or 1 I32, with existing precision admission. |

@@ -242,6 +242,7 @@ pub(super) struct ExactPrep {
 pub(super) enum Ac {
     Rl(Tables),
     Huf(huf::HufTables),
+    Ternary(ternary::TernaryTables),
 }
 
 /// What pass 1 settles before the first byte of output.
@@ -736,7 +737,7 @@ pub(super) async fn pass1<I: PassIo>(
     let mut fits16 = true;
     let mut side = [0u64; 3];
     let mut ac_hist = match cfg.decode_speed {
-        None => TokenHistogram::new(cfg.entropy == LossyEntropy::SplitHuf),
+        None => TokenHistogram::for_mode(cfg.entropy),
         Some(speed) if huf_max_ratio(speed).is_none() => TokenHistogram::new(false),
         Some(_) => TokenHistogram::both(),
     };
@@ -991,7 +992,7 @@ pub(super) async fn pass1<I: PassIo>(
     // streaming closed-loop seam feedback collector when enabled.
     let mut passes: Vec<trellis::Pass> = Vec::new();
     let mut closed_lambda: Option<adaptive_rdo::ClosedLoopLambdaModel> = None;
-    let huf_model = entropy == LossyEntropy::SplitHuf;
+    let huf_model = matches!(entropy, LossyEntropy::SplitHuf | LossyEntropy::TernaryHuf);
     let dc_rdo_emit =
         p.plan.dc_rdo && p.trellis.is_some() && (!huf_model || trellis::huf_rate(cfg));
     if let Some(set) = p.trellis.filter(|_| !huf_model || trellis::huf_rate(cfg)) {
@@ -1019,6 +1020,7 @@ pub(super) async fn pass1<I: PassIo>(
             ac_hist.clear_rl();
             if last {
                 ac_hist.clear_freqs();
+                ac_hist.clear_ternary();
             }
             if let Some(sel) = &mut sel {
                 sel.begin();
@@ -1107,12 +1109,27 @@ pub(super) async fn pass1<I: PassIo>(
             let [luma, chroma, wid] = &ac_hist.freqs;
             Ac::Huf(huf::HufTables::build(luma, chroma, wid, effort, None, table_k_mode(cfg)).0)
         }
+        LossyEntropy::TernaryHuf => {
+            let [luma, chroma, _] = &ac_hist.freqs;
+            Ac::Ternary(
+                ternary::TernaryTables::build(
+                    luma,
+                    chroma,
+                    &ac_hist.tri,
+                    &ac_hist.twid,
+                    effort,
+                    None,
+                )
+                .0,
+            )
+        }
     };
     let tb = {
         let mut header = BitWriter::new();
         match &ac {
             Ac::Rl(t) => t.write(&mut header),
             Ac::Huf(t) => t.write(&mut header),
+            Ac::Ternary(t) => t.write(&mut header),
         }
         header.finish()
     };
@@ -1364,13 +1381,17 @@ pub(super) async fn pass2<I: PassIo>(
     let mut plane = Vec::new();
     let encoder_rl = match &prep.ac {
         Ac::Rl(t) => Some(EncodeTables::new(&t.freq, &t.ctx_map)),
-        Ac::Huf(_) => None,
+        Ac::Huf(_) | Ac::Ternary(_) => None,
     };
     // Canonical Huffman codes are immutable across every unit in this image,
     // as in the whole-image encoder. Compile them once, not per unit.
     let encoder_huf = match &prep.ac {
         Ac::Huf(t) => Some(t.encoder()),
-        Ac::Rl(_) => None,
+        Ac::Rl(_) | Ac::Ternary(_) => None,
+    };
+    let encoder_ternary = match &prep.ac {
+        Ac::Ternary(t) => Some(t.encoder()),
+        Ac::Rl(_) | Ac::Huf(_) => None,
     };
     let mut open_cursor = prep
         .open_lambda
@@ -1561,6 +1582,14 @@ pub(super) async fn pass2<I: PassIo>(
                         put_varint(&mut out, magnitudes.len() as u64);
                         out.extend_from_slice(&magnitudes);
                         out.extend_from_slice(&signs);
+                    }
+                    (Ac::Ternary(_), _) => {
+                        if cfg.model_references {
+                            put_varint(&mut out, 0);
+                        }
+                        let encoder = encoder_ternary.as_ref().unwrap();
+                        let st = ternary::collect_stripe(&u.q, u.nby * u.bw);
+                        out.extend_from_slice(&encoder.encode_stripe(&st));
                     }
                     _ => unreachable!(),
                 }

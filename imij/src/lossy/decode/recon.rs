@@ -507,6 +507,218 @@ pub(in crate::lossy) fn recon_stripe_split_fused(
     Ok(())
 }
 
+/// Decodes only the Ternary-Huffman side streams (`eobs`, `tris`, and `w2`) and
+/// returns the raw `(mag, sgn)` slices for fused reconstruction.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::lossy) fn decode_ternary_side<'a>(
+    g: &Geom,
+    s: usize,
+    bytes: &'a [u8],
+    model: (
+        &super::super::ternary::TernaryTables,
+        &super::super::ternary::TernaryDec,
+        &super::super::ternary::TernaryRows,
+    ),
+    eobs: &mut Vec<u8>,
+    w2: &mut Vec<u8>,
+    sc: &mut super::super::ternary::Scratch,
+) -> Result<(&'a [u8], &'a [u8]), Error> {
+    let (by0, by1) = g.rows(s);
+    let nb = (by1 - by0) * g.bw;
+    eobs.clear();
+    eobs.resize(nb * NCH + 1, 0);
+    let (tt, d, rows) = model;
+    let t = prof::start();
+    let mut r = ByteReader::new(bytes);
+    let mut sec = [&[][..]; 4];
+    for v in sec.iter_mut() {
+        let n = r.var_usize()?;
+        *v = r.bytes(n)?;
+    }
+    let n = r.var_usize()?;
+    let mag = r.bytes(n)?;
+    let sgn = r.bytes(r.remaining())?;
+    super::super::ternary::decode_side(tt, d, rows, sec, nb, eobs, w2, sc)?;
+    t.add(4);
+    Ok((mag, sgn))
+}
+
+/// Fused L1-resident Ternary-Huffman unpack + IDCT + color reconstruction for
+/// plain 8x8 stripes.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::lossy) fn recon_stripe_ternary_fused(
+    p: &Reconstruction<'_>,
+    g: &Geom,
+    s: usize,
+    mag: &[u8],
+    sgn: &[u8],
+    dc: &[i32],
+    out: &mut [&mut [u8]],
+    simd: bool,
+    q_chunk: &mut Vec<i32>,
+    eobs: &[u8],
+    tris: &[u8],
+    w2: &[u8],
+    planes: &mut Vec<f32>,
+    lin: &mut Vec<f32>,
+) -> Result<(), Error> {
+    const FUSED_CHUNK: usize = if cfg!(target_arch = "aarch64") {
+        16
+    } else {
+        RECON_CHUNK
+    };
+    let (by0, by1) = g.rows(s);
+    let cw = FUSED_CHUNK.min(g.bw);
+    let pw = cw * 8;
+    let ps = pw + 16;
+    planes.resize(NCH * 8 * ps, 0.0);
+    let q_need = cw * NCH * 64;
+    if q_chunk.len() < q_need {
+        resize_fallible(q_chunk, q_need, 0)?;
+    }
+    let q_buf = &mut q_chunk[..q_need];
+    let linear_int = p.color == LossyColor::Xyb
+        && !xyb_power::supports(p.info, p.color)
+        && p.info.cicp.transfer_characteristics == 8
+        && p.info
+            .parametric_cicp()
+            .is_none_or(|p| p.custom_gamma().is_none())
+        && matches!(p.info.sample, SampleType::U8 | SampleType::U16);
+    let float_out = matches!(p.info.sample, SampleType::F16 | SampleType::F32)
+        || p.xfer16.is_some()
+        || linear_int;
+    lin.resize(if float_out { pw * 3 } else { 0 }, 0.0);
+    let kind = InputKind::of(p.info).unwrap();
+    let wide = kind == InputKind::U16;
+    let xyb16 = p.xfer16.as_ref();
+    let bps = p.info.sample.bytes();
+    let bpp = if p.rgba8 { 4 } else { 3 * bps };
+    let mag_bits = mag.len() as u64 * 8;
+    let sgn_bits = sgn.len() as u64 * 8;
+    let (mut om, mut os, mut ti, mut wi) = (0u64, 0u64, 0usize, 0usize);
+
+    for r in 0..by1 - by0 {
+        let y0 = (by0 + r) * 8;
+        let rows = 8.min(g.h - y0);
+        let r0 = y0 - by0 * 8;
+        for bx0 in (0..g.bw).step_by(cw) {
+            let bx1 = (bx0 + cw).min(g.bw);
+            let n_blk = bx1 - bx0;
+            let bc_start = (r * g.bw + bx0) * NCH;
+            let nbc = n_blk * NCH;
+            let x0 = bx0 * 8;
+            let n = (bx1 * 8).min(g.w) - x0;
+            let rb = n * bpp;
+
+            if eobs[bc_start..bc_start + nbc].iter().all(|&v| v == 0) {
+                let t = prof::start();
+                let mut px = [0u8; 12];
+                for i in 0..n_blk {
+                    let bc = bc_start + i * NCH;
+                    let (x, y, z) = (
+                        [dc[bc] as f32 * p.dq[0][0]; 8],
+                        [dc[bc + 1] as f32 * p.dq[1][0]; 8],
+                        [dc[bc + 2] as f32 * p.dq[2][0]; 8],
+                    );
+                    color_chunk_row(
+                        p,
+                        kind,
+                        wide,
+                        xyb16,
+                        simd,
+                        &x,
+                        &y,
+                        &z,
+                        lin,
+                        &mut px[..bpp],
+                        1,
+                    );
+                    for j in 0..(n - i * 8).min(8) {
+                        out[r0][x0 * bpp + (i * 8 + j) * bpp..][..bpp].copy_from_slice(&px[..bpp]);
+                    }
+                }
+                t.add(2);
+                let t = prof::start();
+                for y in 1..rows {
+                    let (pre, post) = out.split_at_mut(r0 + y);
+                    post[0][x0 * bpp..][..rb].copy_from_slice(&pre[r0][x0 * bpp..][..rb]);
+                }
+                t.add(3);
+                continue;
+            }
+
+            let t = prof::start();
+            let (ti_used, wi_used);
+            (om, os, ti_used, wi_used) = super::super::ternary::unpack_range(
+                mag,
+                sgn,
+                nbc,
+                &eobs[bc_start..bc_start + nbc],
+                &tris[ti..],
+                &w2[wi..],
+                q_buf,
+                simd,
+                om,
+                os,
+            );
+            ti += ti_used;
+            wi += wi_used;
+            t.add(5);
+            if om > mag_bits || os > sgn_bits {
+                q_buf[..nbc * 64].fill(0);
+                return Err(Error::Corrupt("ternary bit stream overrun"));
+            }
+
+            let t = prof::start();
+            for i in 0..nbc {
+                q_buf[i * 64] = dc[bc_start + i];
+            }
+            if simd {
+                simd::recon_block_row_with_mode(
+                    q_buf,
+                    &eobs[bc_start..bc_start + nbc],
+                    0,
+                    n_blk,
+                    0,
+                    n_blk,
+                    p.dq,
+                    planes,
+                    ps,
+                    simd::Small::NONE,
+                    true,
+                    LossyEntropy::TernaryHuf,
+                );
+            } else {
+                superblock::recon8(
+                    p,
+                    q_buf,
+                    &eobs[bc_start..bc_start + nbc],
+                    0,
+                    n_blk,
+                    (0, n_blk),
+                    planes,
+                    0,
+                    ps,
+                    false,
+                    simd::Small::NONE,
+                );
+            }
+            t.add(2);
+
+            let t = prof::start();
+            color_chunk_block_rows(
+                p, kind, wide, xyb16, simd, planes, ps, 0, pw, lin, out, r0, x0, rows, n,
+            );
+            t.add(3);
+        }
+    }
+    debug_assert!(q_buf.iter().all(|&v| v == 0));
+    if om > mag_bits || os > sgn_bits {
+        return Err(Error::Corrupt("ternary bit stream overrun"));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(in crate::lossy) fn decode_coefficient_unit(
     g: &Geom,
@@ -519,6 +731,7 @@ pub(in crate::lossy) fn decode_coefficient_unit(
     eobs: &mut Vec<u8>,
     wid: &mut Vec<u8>,
     hs: &mut huf::Scratch,
+    ts: &mut super::super::ternary::Scratch,
 ) -> Result<(usize, usize), Error> {
     let (by0, by1) = g.rows(s);
     let nby = by1 - by0;
@@ -549,6 +762,26 @@ pub(in crate::lossy) fn decode_coefficient_unit(
             t.add(4);
             let t = prof::start();
             split_unpack(mag, sgn, nb, eobs, wid, q, simd)?;
+            t.add(5);
+            return Ok((0, 0));
+        }
+        v4::DecodedAc::TernaryHuf(tt, d, rows) => {
+            let _ = (ch0, nchu, active);
+            let t = prof::start();
+            let mut r = ByteReader::new(bytes);
+            let mut sec = [&[][..]; 4];
+            for v in sec.iter_mut() {
+                let n = r.var_usize()?;
+                *v = r.bytes(n)?;
+            }
+            let n = r.var_usize()?;
+            let mag = r.bytes(n)?;
+            let sgn = r.bytes(r.remaining())?;
+            let nb = nby * bw;
+            super::super::ternary::decode_side(tt, d, rows, sec, nb, eobs, wid, ts)?;
+            t.add(4);
+            let t = prof::start();
+            super::super::ternary::unpack(mag, sgn, nb, eobs, &ts.tris, wid, q, simd)?;
             t.add(5);
             return Ok((0, 0));
         }

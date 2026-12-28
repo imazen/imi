@@ -7,7 +7,7 @@ use how_far::{ProgressExt, Pulse, Report};
 
 use super::{
     Group, LossyConfig, LossyEntropy, NCH, StripeCoefs, coef, huf, model_candidates, rawbits,
-    table_k_mode,
+    table_k_mode, ternary,
 };
 #[cfg(all(feature = "lab", feature = "std"))]
 use super::{block_lab, prof};
@@ -28,22 +28,33 @@ use coef::{Tables, ZIGZAG, ac_ctx, eob_ctx, rl_token};
 pub(in crate::lossy) struct TokenHistogram {
     pub(in crate::lossy) rl: Vec<u64>,
     pub(in crate::lossy) freqs: super::trellis::Freqs,
+    pub(in crate::lossy) tri: Vec<Vec<u64>>,
+    pub(in crate::lossy) twid: Vec<Vec<u64>>,
 }
 
 #[cfg(feature = "encode")]
 impl TokenHistogram {
     /// Accumulator for a single entropy model (`split_huf` vs run-level).
     pub(in crate::lossy) fn new(split_huf: bool) -> Self {
-        Self::with_modes(!split_huf, split_huf)
+        Self::with_modes(!split_huf, split_huf, false)
+    }
+
+    /// Accumulator for an explicit entropy mode.
+    pub(in crate::lossy) fn for_mode(mode: LossyEntropy) -> Self {
+        match mode {
+            LossyEntropy::RunLevel => Self::with_modes(true, false, false),
+            LossyEntropy::SplitHuf => Self::with_modes(false, true, false),
+            LossyEntropy::TernaryHuf => Self::with_modes(false, true, true),
+        }
     }
 
     /// Accumulator collecting both run-level and split-Huffman counts in one
     /// pass (used when a decode-speed tier chooses the coder after pass 1).
     pub(in crate::lossy) fn both() -> Self {
-        Self::with_modes(true, true)
+        Self::with_modes(true, true, false)
     }
 
-    fn with_modes(want_rl: bool, want_huf: bool) -> Self {
+    fn with_modes(want_rl: bool, want_huf: bool, want_ternary: bool) -> Self {
         let rl_len = LossyEntropy::RunLevel.nraw() * coef::ALPHA;
         Self {
             rl: if want_rl {
@@ -55,6 +66,16 @@ impl TokenHistogram {
                 super::trellis::freqs_new()
             } else {
                 [Vec::new(), Vec::new(), Vec::new()]
+            },
+            tri: if want_ternary {
+                vec![vec![0u64; ternary::TRI_ALPHA]; ternary::TRI_CTX]
+            } else {
+                Vec::new()
+            },
+            twid: if want_ternary {
+                vec![vec![0u64; huf::WID_ALPHA]; ternary::WID_CTX]
+            } else {
+                Vec::new()
             },
         }
     }
@@ -81,6 +102,22 @@ impl TokenHistogram {
                     h[ctx as usize][sym as usize] += 1;
                 }
             }
+        }
+        if !self.tri.is_empty() {
+            let st = ternary::collect_stripe(&u.q, u.nby * u.bw);
+            for &(ctx, sym) in &st.symbols.tri {
+                self.tri[ctx as usize][sym as usize] += 1;
+            }
+            for &(ctx, sym) in &st.symbols.wid {
+                self.twid[ctx as usize][sym as usize] += 1;
+            }
+        }
+    }
+
+    /// Clears the ternary histograms before a final trellis pass.
+    pub(in crate::lossy) fn clear_ternary(&mut self) {
+        for h in self.tri.iter_mut().chain(self.twid.iter_mut()) {
+            h.fill(0);
         }
     }
 
@@ -931,6 +968,73 @@ pub(in crate::lossy) fn encode_ans_stripes(
         })
         .transpose()?;
     Ok((tb, records, tokens, explicit))
+}
+
+/// Ternary + 4-stream static Huffman coding (`ac_coder = 2`).
+#[cfg(feature = "encode")]
+pub(in crate::lossy) fn encode_ternary_stripes(
+    stripes: &[StripeCoefs],
+    cfg: &LossyConfig,
+    effort: crate::effort::Effort,
+    pulse: &dyn Pulse,
+) -> Result<(Vec<u8>, Vec<Vec<u8>>, Option<Coded>), Error> {
+    let pulse = pulse.live();
+    use how_far::Stop;
+    pulse.check().map_err(|_| Error::Cancelled)?;
+    let collected: Vec<ternary::TernaryStripe> = crate::par::par_map(
+        stripes.iter().collect(),
+        cfg.threads,
+        |_, sc| -> Result<_, Error> {
+            pulse.check().map_err(|_| Error::Cancelled)?;
+            Ok(ternary::collect_stripe(&sc.q, sc.nby * sc.bw))
+        },
+    )
+    .into_iter()
+    .collect::<Result<Vec<_>, Error>>()?;
+
+    let mut luma = vec![vec![0u64; huf::CNT_ALPHA]; huf::LUMA_CTX];
+    let mut chroma = vec![vec![0u64; huf::CNT_ALPHA]; huf::CHROMA_CTX];
+    let mut tri = vec![vec![0u64; ternary::TRI_ALPHA]; ternary::TRI_CTX];
+    let mut wid = vec![vec![0u64; huf::WID_ALPHA]; ternary::WID_CTX];
+    for st in &collected {
+        for &(ctx, s) in &st.symbols.luma {
+            luma[ctx as usize][s as usize] += 1;
+        }
+        for &(ctx, s) in &st.symbols.chroma {
+            chroma[ctx as usize][s as usize] += 1;
+        }
+        for &(ctx, s) in &st.symbols.tri {
+            tri[ctx as usize][s as usize] += 1;
+        }
+        for &(ctx, s) in &st.symbols.wid {
+            wid[ctx as usize][s as usize] += 1;
+        }
+    }
+    let (tables, explicit) =
+        ternary::TernaryTables::build(&luma, &chroma, &tri, &wid, effort, seed_bank(cfg));
+    let code = |tables: &ternary::TernaryTables| -> Result<Coded, Error> {
+        pulse.check().map_err(|_| Error::Cancelled)?;
+        let encoder = tables.encoder();
+        let records = crate::par::par_map(
+            collected.iter().collect(),
+            cfg.threads,
+            |_, st| -> Result<_, Error> {
+                pulse.check().map_err(|_| Error::Cancelled)?;
+                let out = encoder.encode_stripe(st);
+                pulse.advance(1);
+                pulse.check().map_err(|_| Error::Cancelled)?;
+                Ok(out)
+            },
+        )
+        .into_iter()
+        .collect::<Result<Vec<_>, Error>>()?;
+        let mut header = BitWriter::new();
+        tables.write(&mut header);
+        Ok((header.finish(), records))
+    };
+    let (tb, records) = code(&tables)?;
+    let explicit = explicit.filter(|_| seed_exact(cfg));
+    Ok((tb, records, explicit.map(|t| code(&t)).transpose()?))
 }
 
 /// A coded table blob and its records (the explicit-table variant of a

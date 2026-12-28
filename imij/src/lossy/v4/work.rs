@@ -204,6 +204,7 @@ pub(crate) struct AcBuffers {
     staged: Vec<u8>,
     wid: Vec<u8>,
     huf: huf::Scratch,
+    ternary: super::super::ternary::Scratch,
 }
 
 impl AcBuffers {
@@ -222,6 +223,7 @@ impl AcBuffers {
             .saturating_add(self.staged.capacity())
             .saturating_add(self.wid.capacity())
             .saturating_add(self.huf.retained_bytes())
+            .saturating_add(self.ternary.retained_bytes())
     }
 }
 
@@ -636,7 +638,12 @@ impl<'a> LossyUnit<'a> {
         ac.eobs.try_reserve(eobs_len).map_err(|_| Error::TooLarge)?;
         let split_streams =
             model.decode_split_side(&g, entropy, &mut ac.eobs, &mut ac.wid, &mut ac.huf)?;
-        if split_streams.is_none() {
+        let ternary_streams = if split_streams.is_none() {
+            model.decode_ternary_side(&g, entropy, &mut ac.eobs, &mut ac.wid, &mut ac.ternary)?
+        } else {
+            None
+        };
+        if split_streams.is_none() && ternary_streams.is_none() {
             if ac.q_dirty {
                 ac.q.fill(0);
                 ac.q_dirty = false;
@@ -654,6 +661,7 @@ impl<'a> LossyUnit<'a> {
                 &mut ac.eobs,
                 &mut ac.wid,
                 &mut ac.huf,
+                &mut ac.ternary,
             )?;
             // Inactive SIMD lanes may write into the 64 spare slots; clear them so
             // `clear_q` leaves the full coefficient buffer all zero for the next unit.
@@ -775,8 +783,10 @@ impl<'a> LossyUnit<'a> {
             superblock::validate(&ac.roles, &ac.skip, bw)?;
         }
         let use_split_fused = split_streams.is_some() && !has_merge && !has_small && !skips;
-        let skip_fill_dc = !use_split_fused && has_merge && !crate::v1::force_scalar();
-        if !use_split_fused {
+        let use_ternary_fused = ternary_streams.is_some() && !has_merge && !has_small && !skips;
+        let skip_fill_dc =
+            !use_split_fused && !use_ternary_fused && has_merge && !crate::v1::force_scalar();
+        if !use_split_fused && !use_ternary_fused {
             if let Some((mag, sgn)) = split_streams {
                 if ac.q_dirty {
                     ac.q.fill(0);
@@ -790,6 +800,29 @@ impl<'a> LossyUnit<'a> {
                 ac.q_dirty = true;
                 let t = prof::start();
                 split_unpack(mag, sgn, blocks, &ac.eobs, &ac.wid, &mut ac.q, true)?;
+                t.add(5);
+            } else if let Some((mag, sgn)) = ternary_streams {
+                if ac.q_dirty {
+                    ac.q.fill(0);
+                    ac.q_dirty = false;
+                }
+                if ac.q.len() < q_len {
+                    resize_fallible(&mut ac.q, q_len, 0)?;
+                } else {
+                    ac.q.truncate(q_len);
+                }
+                ac.q_dirty = true;
+                let t = prof::start();
+                super::super::ternary::unpack(
+                    mag,
+                    sgn,
+                    blocks,
+                    &ac.eobs,
+                    &ac.ternary.tris,
+                    &ac.wid,
+                    &mut ac.q,
+                    true,
+                )?;
                 t.add(5);
             }
             if !skip_fill_dc {
@@ -878,6 +911,24 @@ impl<'a> LossyUnit<'a> {
                 true,
                 &mut ac.q_chunk,
                 &ac.eobs,
+                &ac.wid,
+                &mut ac.planes,
+                &mut ac.linear,
+            )?;
+        } else if use_ternary_fused {
+            let (mag, sgn) = ternary_streams.unwrap();
+            super::super::recon_stripe_ternary_fused(
+                &render,
+                &g,
+                0,
+                mag,
+                sgn,
+                &ac.dc,
+                &mut rows,
+                true,
+                &mut ac.q_chunk,
+                &ac.eobs,
+                &ac.ternary.tris,
                 &ac.wid,
                 &mut ac.planes,
                 &mut ac.linear,

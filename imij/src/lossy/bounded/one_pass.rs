@@ -281,11 +281,55 @@ pub(super) async fn prepare<I: PassIo>(
             }
             Ac::Huf(huf::HufTables::build(&luma, &chroma, &wid, effort, None, table_k_mode(cfg)).0)
         }
+        LossyEntropy::TernaryHuf => {
+            let mut luma_obs = vec![vec![0u64; huf::CNT_ALPHA]; huf::LUMA_CTX];
+            let mut chroma_obs = vec![vec![0u64; huf::CNT_ALPHA]; huf::CHROMA_CTX];
+            let mut tri_obs = vec![vec![0u64; ternary::TRI_ALPHA]; ternary::TRI_CTX];
+            let mut wid_obs = vec![vec![0u64; huf::WID_ALPHA]; ternary::WID_CTX];
+            for stripe in &first {
+                for unit in p.units(stripe.clone()) {
+                    let st = ternary::collect_stripe(&unit.q, unit.nby * unit.bw);
+                    for &(ctx, s) in &st.symbols.luma {
+                        luma_obs[ctx as usize][s as usize] += 1;
+                    }
+                    for &(ctx, s) in &st.symbols.chroma {
+                        chroma_obs[ctx as usize][s as usize] += 1;
+                    }
+                    for &(ctx, s) in &st.symbols.tri {
+                        tri_obs[ctx as usize][s as usize] += 1;
+                    }
+                    for &(ctx, s) in &st.symbols.wid {
+                        wid_obs[ctx as usize][s as usize] += 1;
+                    }
+                }
+            }
+            let cnt_prior = huf_count_prior();
+            let wid_prior = huf_wid_prior();
+            let tri_prior = vec![1.0 / ternary::TRI_ALPHA as f64; ternary::TRI_ALPHA];
+            let mut luma = vec![vec![0u64; huf::CNT_ALPHA]; huf::LUMA_CTX];
+            let mut chroma = vec![vec![0u64; huf::CNT_ALPHA]; huf::CHROMA_CTX];
+            let mut tri = vec![vec![0u64; ternary::TRI_ALPHA]; ternary::TRI_CTX];
+            let mut wid = vec![vec![0u64; huf::WID_ALPHA]; ternary::WID_CTX];
+            for (o, h) in luma_obs.iter().zip(&mut luma) {
+                blend_prior(o, &cnt_prior, |_| true, h);
+            }
+            for (o, h) in chroma_obs.iter().zip(&mut chroma) {
+                blend_prior(o, &cnt_prior, |_| true, h);
+            }
+            for (o, h) in tri_obs.iter().zip(&mut tri) {
+                blend_prior(o, &tri_prior, |_| true, h);
+            }
+            for (o, h) in wid_obs.iter().zip(&mut wid) {
+                blend_prior(o, &wid_prior, |_| true, h);
+            }
+            Ac::Ternary(ternary::TernaryTables::build(&luma, &chroma, &tri, &wid, effort, None).0)
+        }
     };
     let mut bits = BitWriter::new();
     match &ac {
         Ac::Rl(t) => t.write(&mut bits),
         Ac::Huf(t) => t.write(&mut bits),
+        Ac::Ternary(t) => t.write(&mut bits),
     }
     // Signed32 DC is an existing native representation. Choosing it up front
     // removes the image-wide "fits16" discovery pass; it adds no precision loss.
@@ -645,7 +689,11 @@ mod tests {
 
     #[test]
     fn native_rows_arrive_before_later_source_bands_and_match_two_pass_pixels() {
-        for entropy in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
+        for entropy in [
+            LossyEntropy::RunLevel,
+            LossyEntropy::SplitHuf,
+            LossyEntropy::TernaryHuf,
+        ] {
             for bits in [8, 10, 12] {
                 let mut cfg = LossyConfig::new(80.0).with_effort(0.0);
                 cfg.entropy = entropy;
