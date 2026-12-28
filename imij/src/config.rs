@@ -204,8 +204,10 @@ impl ImiEncoderConfig {
     /// - [`DecodeSpeed::Fast`]: ~1+ GP/s V4 Tag-2 entropy-coded Fast-LZ
     ///   (`Compact`/`CompactFast` by effort on admitted exact formats; falls
     ///   back to fast SIMD Zstd `L4..=L6` + Baseline on non-Tag-2 formats).
-    /// - [`DecodeSpeed::Balanced`]: balanced 3-way hybrid (`log_m = 9`, `8`
-    ///   contexts, full Zstd `L12..=L15` + shared dictionary, Baseline V4).
+    /// - [`DecodeSpeed::Balanced`]: fast `FastLzPreset::Compact` + NorthOnly
+    ///   rANS (`P_NCTX` + `AdaptiveColor`) hybrid below effort `6.0`, and
+    ///   NorthOnly rANS + full Zstd `L12..=L15` + shared dictionary + Baseline
+    ///   V4 from effort `6.0` onward.
     /// - [`DecodeSpeed::Compact`]: maximum-ratio 3-way hybrid (`log_m = 9`,
     ///   `16` contexts, full Zstd `L16..=L19` + shared dictionary, Baseline V4).
     ///

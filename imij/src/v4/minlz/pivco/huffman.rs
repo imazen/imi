@@ -4,9 +4,9 @@
 use super::MAX_CODE_LEN;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Leaf {
-    freq: u64,
-    sym: u8,
+pub(super) struct Leaf {
+    pub(super) freq: u64,
+    pub(super) sym: u8,
 }
 
 /// Computes length-limited Huffman code lengths (`0..=MAX_CODE_LEN`) from `hist`.
@@ -76,7 +76,7 @@ pub fn build_lengths(hist: &[u64], lens: &mut [u8; 256]) -> bool {
     true
 }
 
-fn sort_leaves(l: &mut [Leaf], bits: u64) {
+pub(super) fn sort_leaves(l: &mut [Leaf], bits: u64) {
     if l.len() <= 40 {
         for i in 1..l.len() {
             let cur = l[i];

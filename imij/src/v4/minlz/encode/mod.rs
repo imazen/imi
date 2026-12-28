@@ -27,6 +27,8 @@ mod hash;
 mod load_store;
 mod simd;
 
+pub(crate) use simd::Knobs as SimdKnobs;
+
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
@@ -45,6 +47,10 @@ pub(crate) enum Level {
     SuperFastSimd,
     /// SIMD MinLZ v1.1 block, upstream `LevelFastestSimd` (5).
     FastestSimd,
+    /// SIMD MinLZ v1.1 block, upstream `LevelSmallestSimd` (7).
+    SmallestSimd,
+    /// SIMD MinLZ v1.1 block, upstream `LevelUltraSimd` (9).
+    UltraSimd,
 }
 
 /// Spare bytes the encoders get past `max_encoded_len`, as upstream.
@@ -106,6 +112,7 @@ pub(crate) fn encoded_reserve_len(n: usize) -> Option<usize> {
 pub(crate) struct Encoder {
     tables: Option<Box<Tables>>,
     simd_scratch: Option<Box<simd::Scratch>>,
+    simd_knobs: simd::Knobs,
 }
 
 impl Default for Encoder {
@@ -119,7 +126,18 @@ impl Encoder {
         Self {
             tables: None,
             simd_scratch: None,
+            simd_knobs: simd::Knobs::default(),
         }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn with_simd_knobs(mut self, knobs: simd::Knobs) -> Self {
+        self.simd_knobs = knobs;
+        self
+    }
+
+    pub(crate) fn set_simd_knobs(&mut self, knobs: simd::Knobs) {
+        self.simd_knobs = knobs;
     }
 
     /// Appends one MinLZ v1.1 block for `src` to `dst`, byte-identically to
@@ -256,7 +274,7 @@ impl Encoder {
                 };
                 Ok(if n > 0 && h + n <= room { h + n } else { 0 })
             }
-            Level::SuperFastSimd | Level::FastestSimd => {
+            Level::SuperFastSimd | Level::FastestSimd | Level::SmallestSimd | Level::UltraSimd => {
                 if self.simd_scratch.is_none() {
                     self.simd_scratch = Some(simd::Scratch::new()?);
                 }
@@ -267,12 +285,15 @@ impl Encoder {
                 let level = match level {
                     Level::SuperFastSimd => simd::LEVEL_SUPER_FAST,
                     Level::FastestSimd => simd::LEVEL_FASTEST,
+                    Level::SmallestSimd => simd::LEVEL_SMALLEST,
+                    Level::UltraSimd => simd::LEVEL_ULTRA,
                     _ => unreachable!(),
                 };
-                simd::encode_block_simd::<F, CANCEL, TIGHT>(
+                simd::encode_block_simd_knobs::<F, CANCEL, TIGHT>(
                     &mut dst[..room],
                     src,
                     level,
+                    self.simd_knobs,
                     scratch,
                     tables,
                     check,
@@ -526,5 +547,104 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn shape_tables_and_small_chunks_roundtrip_exact() {
+        // Synthetic skewed image-like residual stream large enough to span multiple 16384-op chunks.
+        let mut src = Vec::with_capacity(256 * 1024);
+        let mut x = 0x1234_5678_9abc_def0u64;
+        for i in 0..256 * 1024 {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            // Laplacian-like byte distribution with periodic row structure.
+            let b = if (x & 7) == 0 {
+                ((i / 64) ^ (x as usize & 31)) as u8
+            } else {
+                (x & 15) as u8
+            };
+            src.push(b);
+        }
+
+        let knobs = super::simd::Knobs {
+            shape_tables: true,
+            small_chunks: true,
+            ..Default::default()
+        };
+        for level in [
+            Level::SuperFastSimd,
+            Level::FastestSimd,
+            Level::SmallestSimd,
+        ] {
+            let mut enc = Vec::new();
+            Encoder::new()
+                .with_simd_knobs(knobs)
+                .encode_block_tight(&mut enc, &src, level, || Ok(()))
+                .unwrap();
+            let mut dec = Vec::new();
+            Decoder::new().decode(&mut dec, &enc).unwrap();
+            assert_eq!(dec, src, "shaped+small_chunks roundtrip ({level:?})");
+
+            // Tight chunk limit with small_chunks (16384 ops) must be <= 4 (1024 << 4 = 16384).
+            let mut p = 1usize;
+            while enc[p] & 0x80 != 0 {
+                p += 1;
+            }
+            let k = enc[p + 1] & 7;
+            assert!(
+                k <= 4,
+                "expected chunk_limit <= 4 with small_chunks, got {k}"
+            );
+        }
+
+        // Verify literals_only + shape_tables and SmallestSimd + op_cost(2) + shape_tables.
+        let lits_knobs = super::simd::Knobs {
+            shape_tables: true,
+            literals_only: true,
+            ..Default::default()
+        };
+        let mut enc_lits = Vec::new();
+        Encoder::new()
+            .with_simd_knobs(lits_knobs)
+            .encode_block_tight(&mut enc_lits, &src, Level::SuperFastSimd, || Ok(()))
+            .unwrap();
+        let mut dec_lits = Vec::new();
+        Decoder::new().decode(&mut dec_lits, &enc_lits).unwrap();
+        assert_eq!(dec_lits, src, "literals_only+shape roundtrip");
+
+        let opt_knobs = super::simd::Knobs {
+            shape_tables: true,
+            op_cost: 3,
+            ..Default::default()
+        };
+        let mut enc_opt = Vec::new();
+        Encoder::new()
+            .with_simd_knobs(opt_knobs)
+            .encode_block_tight(&mut enc_opt, &src, Level::SmallestSimd, || Ok(()))
+            .unwrap();
+        let mut dec_opt = Vec::new();
+        Decoder::new().decode(&mut dec_opt, &enc_opt).unwrap();
+        assert_eq!(dec_opt, src, "SmallestSimd+op_cost(3)+shape roundtrip");
+
+        let ultra_knobs = super::simd::Knobs {
+            shape_tables: true,
+            op_cost: 2,
+            ..Default::default()
+        };
+        let mut enc_ultra = Vec::new();
+        Encoder::new()
+            .with_simd_knobs(ultra_knobs)
+            .encode_block_tight(&mut enc_ultra, &src, Level::UltraSimd, || Ok(()))
+            .unwrap();
+        let mut dec_ultra = Vec::new();
+        Decoder::new().decode(&mut dec_ultra, &enc_ultra).unwrap();
+        assert_eq!(dec_ultra, src, "UltraSimd+op_cost(2)+shape roundtrip");
+        assert!(
+            enc_ultra.len() <= enc_opt.len(),
+            "UltraSimd ({}) should be <= SmallestSimd ({})",
+            enc_ultra.len(),
+            enc_opt.len()
+        );
     }
 }

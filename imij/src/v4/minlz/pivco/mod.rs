@@ -8,6 +8,7 @@
 mod decode;
 mod encode;
 mod huffman;
+mod joint;
 mod scalar;
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 mod simd_neon;
@@ -22,6 +23,7 @@ mod table;
 pub use decode::Decoder;
 pub use encode::Encoder;
 pub use huffman::build_lengths;
+pub use joint::Shaper;
 pub use table::Table;
 
 use core::fmt;

@@ -207,7 +207,7 @@ pub(crate) fn plan(
             };
             (
                 Some(RansPlan::Nctx {
-                    adaptive_color: false,
+                    adaptive_color: true,
                 }),
                 Some((ZstdFilterProfile::Full, lvl, true)),
             )

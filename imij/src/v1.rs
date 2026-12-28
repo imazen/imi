@@ -673,6 +673,40 @@ fn encode_v4_frame_inner(
             pulse,
         );
     }
+    #[cfg(feature = "lab")]
+    let balanced_lab_override = cfg.seed_bank != 0 || cfg.guide.is_some();
+    #[cfg(not(feature = "lab"))]
+    let balanced_lab_override = false;
+    if reference.is_none()
+        && cfg.max_error == [0; 4]
+        && !cfg.raw_bytes_only
+        && !balanced_lab_override
+        && cfg.fast_lz.is_none()
+        && cfg.allow_rans_v2
+        && cfg.decode_speed == Some(crate::DecodeSpeed::Balanced)
+        && cfg.effort < 6.0
+        && crate::v4::fast_lz::supports_format(info.channels, info.sample)
+        && crate::v4::adaptive::nctx::supports_format(info.channels, info.sample)
+    {
+        let mut hyb_cfg = cfg.clone();
+        hyb_cfg.rans_nctx = true;
+        hyb_cfg.rans_nctx_adaptive_color = true;
+        match crate::v4::fast_lz::encode_direct_inter(
+            crate::ImageRef::new(pixels, stride, info),
+            meta,
+            &hyb_cfg,
+            crate::v4::FastLzPreset::Compact,
+            None,
+            previews,
+            None,
+            probe_mode,
+            pulse,
+        ) {
+            Ok((bytes, _)) => return Ok(bytes),
+            Err(Error::InvalidInput(_)) if cfg.decoder_memory_limit.is_some() => {}
+            Err(e) => return Err(e),
+        }
+    }
     let effective_fast_lz = cfg.fast_lz.or_else(|| {
         if cfg.max_error != [0; 4] || cfg.raw_bytes_only {
             return None;

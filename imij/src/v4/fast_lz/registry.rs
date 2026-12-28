@@ -1081,9 +1081,11 @@ pub(crate) fn encode_candidates(
     };
     let is_screened = move |spec: &&FilterSpec| {
         allow_screened_candidates
-            && is_screened_candidate(spec.id)
+            && ((is_screened_candidate(spec.id)
+                && (spec.id != FILTER_ROWMIX_SG
+                    || matches!(channels, Channels::Rgb | Channels::Rgba)))
+                || (spec.id == FILTER_RAW && sample.bytes() >= 2))
             && spec.admits(channels, sample)
-            && (spec.id != FILTER_ROWMIX_SG || matches!(channels, Channels::Rgb | Channels::Rgba))
     };
     FILTERS
         .iter()
