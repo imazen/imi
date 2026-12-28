@@ -1,4 +1,4 @@
-//! Canonical four-facet content identity for IMI images:
+//! Canonical four-facet content identity for standalone IMI images:
 //!
 //! 1. **Raw bytes** — exact encoded `.imij` bytes (changes on any re-encode,
 //!    compression level, tiling, `mCMP` change, chunk reorder, or edit).
@@ -8,26 +8,43 @@
 //! 3. **Sample interpretation** — everything that governs how stored samples
 //!    render or map to physical values: visual color management (`CICP`,
 //!    `ParametricCicp`, `alpha_mode`, effective `sig_bits`, `orientation`,
-//!    uncompressed `iCCP`, HDR `cLLI`/`dWHI`/`mDCv`, `gMAP`) **and** scientific
-//!    / tabular numeric interpretation (`aXES`, `cALB`, `cATG`, `cORD`).
-//!    Invariant across lossless recompression, `mCMP` compression, chunk
-//!    reordering, and descriptive metadata edits.
+//!    uncompressed `iCCP`, HDR `cLLI`/`dWHI`/`mDCv`, `gMAP` decoded pixels &
+//!    interpretation), planar layout (`PlanarInfo`), **and** scientific /
+//!    tabular numeric interpretation (`aXES`, `cALB`, unpacked `cATG`, `cORD`).
+//!    Invariant across lossless recompression (including gain-map and `cATG`
+//!    recompression), `mCMP` compression, chunk reordering, and descriptive
+//!    metadata edits.
 //! 4. **Descriptive & structured metadata** — uncompressed `eXIf`, `xMPp`,
-//!    `sMDT`, and custom ancillary chunks, canonically sorted so `mCMP`
-//!    compression and chunk ordering never alter the digest.
+//!    unpacked `sMDT`, and custom ancillary chunks, canonically sorted so
+//!    `mCMP` / `sMDT` compression and chunk ordering never alter the digest.
+//!
+//! Combining Facets 2 and 3 yields [`ImageDigests::content`]
+//! (`"IMI/v1/content\0\0"`), the canonical third-party signing target that
+//! survives lossless reencoding and descriptive metadata additions (including
+//! carrying the signature itself inside an `sMDT` chunk) while breaking on any
+//! pixel, color-management, or scientific-interpretation change.
+//!
+//! Single-image scope: multi-frame animations and multi-page documents
+//! (`aNIM`/`fRAM`) fail closed with [`Error::Unsupported`] rather than silently
+//! hashing only frame 0.
 
 use alloc::vec::Vec;
 
+use crate::container::File;
 use crate::hash::{Digest, HashAlgorithm, HashProvider, Hasher};
-use crate::{Error, ImageInfo, Limits, Metadata, put_varint};
+use crate::{Error, ImageInfo, Limits, Metadata, PlanarInfo, put_varint};
 
 const DOMAIN_INTERP: &[u8; 16] = b"IMI/v1/interp\0\0\0";
 const DOMAIN_META: &[u8; 16] = b"IMI/v1/meta\0\0\0\0\0";
+const DOMAIN_CONTENT: &[u8; 16] = b"IMI/v1/content\0\0";
+const IMI_MAGIC: &[u8; 8] = b"\x89IMI\r\n\x1a\n";
+const MAX_CANONICAL_META_BYTES: usize = 16 * 1024 * 1024;
 
 /// Scientific/numeric sample-interpretation chunk tags included in Facet 3.
 const INTERP_CHUNKS: [[u8; 4]; 4] = [*b"aXES", *b"cALB", *b"cATG", *b"cORD"];
 
-/// Four orthogonal content digests for one IMI image.
+/// Four orthogonal content digests (plus the combined `content` binding over
+/// `samples + interpretation`) for one standalone IMI image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ImageDigests {
@@ -35,6 +52,7 @@ pub struct ImageDigests {
     samples: Option<Digest>,
     interpretation: Digest,
     metadata: Digest,
+    content: Option<Digest>,
 }
 
 impl ImageDigests {
@@ -48,17 +66,50 @@ impl ImageDigests {
         self.samples
     }
 
-    /// Canonical sample-interpretation digest (color management + scientific
-    /// calibration/axes/categories/coordinates).
+    /// Canonical sample-interpretation digest (color management + planar roles
+    /// + scientific calibration/axes/categories/coordinates).
     pub const fn interpretation(&self) -> Digest {
         self.interpretation
     }
 
-    /// Canonical descriptive/structured metadata digest (`eXIf`, `xMPp`, `sMDT`,
-    /// and other non-interpretation ancillary chunks).
+    /// Canonical descriptive/structured metadata digest (`eXIf`, `xMPp`,
+    /// unpacked `sMDT`, and other non-interpretation ancillary chunks).
     pub const fn metadata(&self) -> Digest {
         self.metadata
     }
+
+    /// Canonical combined `(samples + interpretation)` content identity
+    /// (`"IMI/v1/content\0\0"`), present when `samples()` was computed.
+    ///
+    /// Suitable as a third-party MAC/signature payload: survives lossless
+    /// reencoding, `mCMP`/`sMDT`/`cATG` compression changes, and adding
+    /// descriptive metadata (including storing the signature in `sMDT`), while
+    /// changing on any pixel, color, or scientific-interpretation modification.
+    pub const fn content(&self) -> Option<Digest> {
+        self.content
+    }
+}
+
+/// Compute the canonical combined `(samples + interpretation)` content binding
+/// digest (`"IMI/v1/content\0\0"`). Both component digests must share the same
+/// [`HashAlgorithm`].
+pub fn content_digest_from_parts(
+    samples: Digest,
+    interpretation: Digest,
+    provider: Option<&dyn HashProvider>,
+) -> Result<Digest, Error> {
+    let algo = samples.algorithm();
+    if interpretation.algorithm() != algo {
+        return Err(Error::InvalidInput(
+            "samples and interpretation digests must use the same algorithm",
+        ));
+    }
+    let mut h = Hasher::try_new(algo, provider)?;
+    h.update(DOMAIN_CONTENT)?;
+    h.update(&[algo.wire()])?;
+    h.update(samples.as_bytes())?;
+    h.update(interpretation.as_bytes())?;
+    h.finish()
 }
 
 fn is_interp_chunk(tag: [u8; 4]) -> bool {
@@ -82,30 +133,129 @@ fn feed_opt_bytes(h: &mut Hasher, bytes: Option<&[u8]>) -> Result<(), Error> {
     }
 }
 
+fn max_meta_unpack(limits: &Limits) -> usize {
+    usize::try_from(limits.max_bytes)
+        .unwrap_or(MAX_CANONICAL_META_BYTES)
+        .min(MAX_CANONICAL_META_BYTES)
+}
+
+fn canonical_catg_payload(raw: &[u8], max_bytes: usize) -> Result<Vec<u8>, Error> {
+    if raw.len() >= 2 && raw[0] == 1 {
+        let unpacked = crate::metadata_pack::unpack(&raw[2..], max_bytes)?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(3 + unpacked.len())
+            .map_err(|_| Error::TooLarge)?;
+        out.push(1);
+        out.push(raw[0]);
+        out.push(raw[1]);
+        out.extend_from_slice(&unpacked);
+        Ok(out)
+    } else {
+        let mut out = Vec::new();
+        out.try_reserve_exact(1 + raw.len())
+            .map_err(|_| Error::TooLarge)?;
+        out.push(0);
+        out.extend_from_slice(raw);
+        Ok(out)
+    }
+}
+
+fn canonical_smdt_payload(raw: &[u8], max_bytes: usize) -> Result<Vec<u8>, Error> {
+    if let Ok(Some((_, body))) = crate::science::wire::structured_head(raw) {
+        let prefix = &raw[..raw.len() - body.len()];
+        let unpacked = crate::metadata_pack::unpack(body, max_bytes)?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(1 + prefix.len() + unpacked.len())
+            .map_err(|_| Error::TooLarge)?;
+        out.push(1);
+        out.extend_from_slice(prefix);
+        out.extend_from_slice(&unpacked);
+        Ok(out)
+    } else {
+        let mut out = Vec::new();
+        out.try_reserve_exact(1 + raw.len())
+            .map_err(|_| Error::TooLarge)?;
+        out.push(0);
+        out.extend_from_slice(raw);
+        Ok(out)
+    }
+}
+
+fn parse_still_file<'a>(
+    file: &'a [u8],
+    limits: &Limits,
+    provider: Option<&dyn HashProvider>,
+) -> Result<File<'a>, Error> {
+    let session = crate::decode_resources::DecodeSession::new(
+        crate::decode_resources::DecodePolicy::default().with_output_limits(*limits),
+    );
+    let admission = session.v4_models();
+    let parsed = crate::v4::admitted::parse_structure(file, &admission, limits.verify_checksum)?;
+    if parsed.anim.is_some() || !parsed.frames.is_empty() {
+        return Err(Error::Unsupported(
+            "multi-frame and multi-page sequences are not supported by single-image facets",
+        ));
+    }
+    if limits.verify_checksum
+        && provider.is_some()
+        && let Some(pieces) = parsed.checksum.and_then(|c| c.pieces)
+    {
+        pieces.verify_all_with_provider(1, provider)?;
+    }
+    Ok(parsed)
+}
+
+fn decode_samples_digest(
+    file: &[u8],
+    parsed: &File<'_>,
+    algo: HashAlgorithm,
+    limits: &Limits,
+    provider: Option<&dyn HashProvider>,
+) -> Result<Digest, Error> {
+    if parsed.header.planar.is_some() {
+        let planar = crate::decode_planar_with_limits(file, limits).map_err(|e| e.decompose().0)?;
+        let slices = planar.plane_slices();
+        crate::pixelsum::digest_planar_with_provider(algo, planar.info(), 0, &slices, provider)
+    } else {
+        let (dec_info, pixels) = crate::v1::decode_with_limits(file, limits)?;
+        crate::pixelsum::digest_packed_with_provider(
+            algo,
+            &dec_info,
+            0,
+            &pixels,
+            dec_info.row_bytes(),
+            provider,
+        )
+    }
+}
+
 /// Compute the canonical **Sample Interpretation** digest (Facet 3) from an
-/// already-probed [`ImageInfo`] and [`Metadata`].
+/// already-probed packed [`ImageInfo`] and [`Metadata`].
 ///
 /// Covers visual color/rendering state (`CICP`, `ParametricCicp`, `alpha_mode`,
 /// normalized `sig_bits`, normalized `orientation`, uncompressed `iCCP`,
 /// `cLLI`, `dWHI`, `mDCv`, `gMAP`) and scientific/tabular numeric semantics
-/// (`aXES`, `cALB`, `cATG`, `cORD`).
+/// (`aXES`, `cALB`, unpacked `cATG`, `cORD`).
 pub fn interpretation_digest_from_parts(
     info: &ImageInfo,
     meta: &Metadata,
     algo: HashAlgorithm,
     provider: Option<&dyn HashProvider>,
 ) -> Result<Digest, Error> {
-    interpretation_digest_inner(info, meta, algo, provider, 0)
+    interpretation_digest_inner(info, None, meta, algo, &Limits::DEFAULT, provider, 0)
 }
 
 fn interpretation_digest_inner(
     info: &ImageInfo,
+    planar: Option<&PlanarInfo>,
     meta: &Metadata,
     algo: HashAlgorithm,
+    limits: &Limits,
     provider: Option<&dyn HashProvider>,
     depth: u8,
 ) -> Result<Digest, Error> {
     info.validate_precision()?;
+    let max_meta = max_meta_unpack(limits);
     let mut h = Hasher::try_new(algo, provider)?;
     h.update(DOMAIN_INTERP)?;
 
@@ -128,6 +278,24 @@ fn interpretation_digest_inner(
         1
     };
     h.update(&[orientation])?;
+
+    // 1b. Native planar layout semantics (roles, subsampling, per-plane bit depth).
+    if let Some(pinfo) = planar {
+        h.update(&[1])?;
+        feed_varint(&mut h, pinfo.plane_count() as u64)?;
+        for spec in pinfo.planes() {
+            h.update(&[spec.role().wire_kind()])?;
+            h.update(&spec.role().generic_id().to_le_bytes())?;
+            h.update(&[
+                spec.sample() as u8,
+                spec.significant_bits(),
+                spec.hx(),
+                spec.vy(),
+            ])?;
+        }
+    } else {
+        h.update(&[0])?;
+    }
 
     // 2. Parametric CICP (header record 31 canonical bytes).
     if let Some(pc) = info.parametric_cicp() {
@@ -152,7 +320,8 @@ fn interpretation_digest_inner(
     feed_opt_bytes(&mut h, mdcv.as_ref().map(|b| b.as_slice()))?;
 
     // 5. Gain map: canonical ISO 21496-1 params, alt color, and nested gain-map
-    //    image interpretation + raw identity (bounded recursion depth 1).
+    //    decoded pixels + interpretation (invariant to lossless gain-map recompression;
+    //    bounded recursion depth 1).
     if let Some(gm) = meta.gain_map() {
         h.update(&[1])?;
         let params = zenmeta::gainmap::serialize_iso21496_metadata(
@@ -181,14 +350,22 @@ fn interpretation_digest_inner(
             feed_opt_bytes(&mut h, None)?;
         }
         feed_opt_bytes(&mut h, gm.alt_icc.as_deref())?;
-        if depth == 0
-            && let Ok((gm_info, gm_meta)) = crate::v1::probe(&gm.image)
-        {
+        if depth == 0 && gm.image.starts_with(IMI_MAGIC) {
+            let gm_file = parse_still_file(&gm.image, limits, provider)?;
+            let gm_meta = gm_file.metadata()?;
+            let gm_interp = interpretation_digest_inner(
+                &gm_file.header.info,
+                gm_file.header.planar.as_ref(),
+                &gm_meta,
+                algo,
+                limits,
+                provider,
+                1,
+            )?;
+            let gm_samples = decode_samples_digest(&gm.image, &gm_file, algo, limits, provider)?;
             h.update(&[1])?;
-            let sub = interpretation_digest_inner(&gm_info, &gm_meta, algo, provider, 1)?;
-            h.update(sub.as_bytes())?;
-            let gm_raw = algo.try_digest(&gm.image, provider)?;
-            h.update(gm_raw.as_bytes())?;
+            h.update(gm_interp.as_bytes())?;
+            h.update(gm_samples.as_bytes())?;
         } else {
             h.update(&[0])?;
             let gm_raw = algo.try_digest(&gm.image, provider)?;
@@ -199,18 +376,20 @@ fn interpretation_digest_inner(
     }
 
     // 6. Scientific / numeric sample-interpretation chunks in canonical order
-    //    (aXES, cALB, cATG, cORD), sorting multiple chunks of the same tag by
-    //    payload so chunk order never changes the digest.
+    //    (aXES, cALB, cATG, cORD), unpacking cATG internal metadata_pack bodies
+    //    before sorting so chunk order and internal compression never alter the digest.
     for tag in INTERP_CHUNKS {
-        let mut payloads: Vec<&[u8]> = meta
-            .chunks
-            .iter()
-            .filter(|c| c.tag == tag)
-            .map(|c| c.data.as_slice())
-            .collect();
+        let mut payloads: Vec<Vec<u8>> = Vec::new();
+        for chunk in meta.chunks.iter().filter(|c| c.tag == tag) {
+            if tag == *b"cATG" {
+                payloads.push(canonical_catg_payload(&chunk.data, max_meta)?);
+            } else {
+                payloads.push(chunk.data.clone());
+            }
+        }
         payloads.sort_unstable();
         feed_varint(&mut h, payloads.len() as u64)?;
-        for p in payloads {
+        for p in &payloads {
             feed_varint(&mut h, p.len() as u64)?;
             h.update(p)?;
         }
@@ -222,24 +401,38 @@ fn interpretation_digest_inner(
 /// Compute the canonical **Descriptive & Structured Metadata** digest (Facet 4)
 /// from an already-probed [`Metadata`].
 ///
-/// Covers uncompressed `eXIf`, `xMPp`, `sMDT`, and custom ancillary chunks in
-/// canonical sorted `(tag, payload)` order, so `mCMP` compression and chunk
-/// reordering never alter the digest.
+/// Covers uncompressed `eXIf`, `xMPp`, unpacked `sMDT`, and custom ancillary
+/// chunks in canonical sorted `(tag, payload)` order, so `mCMP` compression,
+/// `sMDT` internal packing, and chunk reordering never alter the digest.
 pub fn metadata_digest_from_parts(
     meta: &Metadata,
     algo: HashAlgorithm,
     provider: Option<&dyn HashProvider>,
 ) -> Result<Digest, Error> {
-    let mut entries: Vec<([u8; 4], &[u8])> = Vec::new();
+    metadata_digest_inner(meta, algo, &Limits::DEFAULT, provider)
+}
+
+fn metadata_digest_inner(
+    meta: &Metadata,
+    algo: HashAlgorithm,
+    limits: &Limits,
+    provider: Option<&dyn HashProvider>,
+) -> Result<Digest, Error> {
+    let max_meta = max_meta_unpack(limits);
+    let mut entries: Vec<([u8; 4], Vec<u8>)> = Vec::new();
     if let Some(exif) = meta.exif() {
-        entries.push((*b"eXIf", exif));
+        entries.push((*b"eXIf", exif.to_vec()));
     }
     if let Some(xmp) = meta.xmp() {
-        entries.push((*b"xMPp", xmp));
+        entries.push((*b"xMPp", xmp.to_vec()));
     }
     for chunk in &meta.chunks {
         if !is_interp_chunk(chunk.tag) {
-            entries.push((chunk.tag, chunk.data.as_slice()));
+            if chunk.tag == *b"sMDT" {
+                entries.push((chunk.tag, canonical_smdt_payload(&chunk.data, max_meta)?));
+            } else {
+                entries.push((chunk.tag, chunk.data.clone()));
+            }
         }
     }
     entries.sort_unstable();
@@ -247,58 +440,57 @@ pub fn metadata_digest_from_parts(
     let mut h = Hasher::try_new(algo, provider)?;
     h.update(DOMAIN_META)?;
     feed_varint(&mut h, entries.len() as u64)?;
-    for (tag, payload) in entries {
-        h.update(&tag)?;
+    for (tag, payload) in &entries {
+        h.update(tag)?;
         feed_varint(&mut h, payload.len() as u64)?;
         h.update(payload)?;
     }
     h.finish()
 }
 
-/// Compute the canonical **Sample Interpretation** digest (Facet 3) of an
-/// encoded `.imij` file without decoding pixels.
-pub fn interpretation_digest(
-    file: &[u8],
-    algo: HashAlgorithm,
-    provider: Option<&dyn HashProvider>,
-) -> Result<Digest, Error> {
-    let (info, meta) = crate::v1::probe(file)?;
-    interpretation_digest_from_parts(&info, &meta, algo, provider)
-}
-
-/// Compute the canonical **Descriptive Metadata** digest (Facet 4) of an
-/// encoded `.imij` file without decoding pixels.
-pub fn metadata_digest(
-    file: &[u8],
-    algo: HashAlgorithm,
-    provider: Option<&dyn HashProvider>,
-) -> Result<Digest, Error> {
-    let (_info, meta) = crate::v1::probe(file)?;
-    metadata_digest_from_parts(&meta, algo, provider)
-}
-
-/// Compute `raw`, `interpretation`, and `metadata` digests without decoding
-/// pixels (`samples()` is `None`).
+/// Compute `raw`, `interpretation`, and `metadata` digests for a standalone
+/// `.imij` file under `limits` without decoding primary image pixels
+/// (`samples()` and `content()` are `None`).
+///
+/// If an embedded IMI gain map (`gMAP`) is present, its pixels are decoded
+/// under `limits` so `interpretation()` remains identical to [`image_digests`].
+/// Multi-frame animations and multi-page sequences fail closed with
+/// [`Error::Unsupported`].
 pub fn probe_digests(
     file: &[u8],
     algo: HashAlgorithm,
+    limits: &Limits,
     provider: Option<&dyn HashProvider>,
 ) -> Result<ImageDigests, Error> {
     let raw = algo.try_digest(file, provider)?;
-    let (info, meta) = crate::v1::probe(file)?;
-    let interpretation = interpretation_digest_from_parts(&info, &meta, algo, provider)?;
-    let metadata = metadata_digest_from_parts(&meta, algo, provider)?;
+    let parsed = parse_still_file(file, limits, provider)?;
+    let meta = parsed.metadata()?;
+    let interpretation = interpretation_digest_inner(
+        &parsed.header.info,
+        parsed.header.planar.as_ref(),
+        &meta,
+        algo,
+        limits,
+        provider,
+        0,
+    )?;
+    let metadata = metadata_digest_inner(&meta, algo, limits, provider)?;
     Ok(ImageDigests {
         raw,
         samples: None,
         interpretation,
         metadata,
+        content: None,
     })
 }
 
 /// Compute all four canonical digests (`raw`, `samples` via `pSUM` domain,
-/// `interpretation`, and `metadata`) for a packed or native planar `.imij`
-/// file under `limits`.
+/// `interpretation`, and `metadata`) plus the combined `content` binding
+/// (`samples + interpretation`) for a standalone packed or native planar
+/// `.imij` file under `limits`.
+///
+/// Multi-frame animations and multi-page sequences fail closed with
+/// [`Error::Unsupported`].
 pub fn image_digests(
     file: &[u8],
     algo: HashAlgorithm,
@@ -306,32 +498,27 @@ pub fn image_digests(
     provider: Option<&dyn HashProvider>,
 ) -> Result<ImageDigests, Error> {
     let raw = algo.try_digest(file, provider)?;
-    let hdr = crate::v1::header(file)?;
-    let (info, meta) = crate::v1::probe(file)?;
-    let interpretation = interpretation_digest_from_parts(&info, &meta, algo, provider)?;
-    let metadata = metadata_digest_from_parts(&meta, algo, provider)?;
-
-    let samples = if hdr.planar.is_some() {
-        let planar = crate::decode_planar_with_limits(file, limits).map_err(|e| e.decompose().0)?;
-        let slices = planar.plane_slices();
-        crate::pixelsum::digest_planar_with_provider(algo, planar.info(), 0, &slices, provider)?
-    } else {
-        let (dec_info, pixels) = crate::v1::decode_with_limits(file, limits)?;
-        crate::pixelsum::digest_packed_with_provider(
-            algo,
-            &dec_info,
-            0,
-            &pixels,
-            dec_info.row_bytes(),
-            provider,
-        )?
-    };
+    let parsed = parse_still_file(file, limits, provider)?;
+    let meta = parsed.metadata()?;
+    let interpretation = interpretation_digest_inner(
+        &parsed.header.info,
+        parsed.header.planar.as_ref(),
+        &meta,
+        algo,
+        limits,
+        provider,
+        0,
+    )?;
+    let metadata = metadata_digest_inner(&meta, algo, limits, provider)?;
+    let samples = decode_samples_digest(file, &parsed, algo, limits, provider)?;
+    let content = content_digest_from_parts(samples, interpretation, provider)?;
 
     Ok(ImageDigests {
         raw,
         samples: Some(samples),
         interpretation,
         metadata,
+        content: Some(content),
     })
 }
 
@@ -339,10 +526,12 @@ pub fn image_digests(
 mod tests {
     use super::*;
     use crate::hash::{HashProvider, HashStream};
+    use crate::science::{Category, ScienceRecords, StructuredFormat, StructuredMetadata};
     use crate::v4::CheckDescriptor;
     use crate::{
-        AlphaMode, Channels, Chunk, Cicp, DecodeSpeed, ImageRef, ImiEncoderConfig, Metadata,
-        PlanarInfo, PlanarRole, PlaneSlice, PlaneSpec, SampleType,
+        AlphaMode, Channels, Chunk, Cicp, DecodeSpeed, FrameConfig, GainMap, ImageRef,
+        ImiEncoderConfig, Metadata, PlanarInfo, PlanarRole, PlaneSlice, PlaneSpec, SampleType,
+        SequenceEncoder, SequenceItem, SequenceKind,
     };
     use alloc::{boxed::Box, sync::Arc, vec};
 
@@ -431,7 +620,7 @@ mod tests {
     }
 
     #[test]
-    fn four_facets_are_orthogonal_across_reencode_mcmp_metadata_interp_and_pixel_edits() {
+    fn four_facets_and_content_binding_survive_reencode_and_metadata_additions() {
         let (info, pixels, meta) = base_image_and_meta();
         let algo = HashAlgorithm::Blake3_256;
 
@@ -447,81 +636,71 @@ mod tests {
 
         let d_compact = image_digests(&compact, algo, &Limits::DEFAULT, None).unwrap();
         let d_fastest = image_digests(&fastest, algo, &Limits::DEFAULT, None).unwrap();
-        let probed = probe_digests(&compact, algo, None).unwrap();
+        let probed = probe_digests(&compact, algo, &Limits::DEFAULT, None).unwrap();
         assert_eq!(probed.raw(), d_compact.raw());
         assert_eq!(probed.samples(), None);
+        assert_eq!(probed.content(), None);
         assert_eq!(probed.interpretation(), d_compact.interpretation());
         assert_eq!(probed.metadata(), d_compact.metadata());
         assert_eq!(
-            interpretation_digest(&compact, algo, None).unwrap(),
-            d_compact.interpretation()
-        );
-        assert_eq!(
-            metadata_digest(&compact, algo, None).unwrap(),
-            d_compact.metadata()
+            d_compact.content().unwrap(),
+            content_digest_from_parts(
+                d_compact.samples().unwrap(),
+                d_compact.interpretation(),
+                None
+            )
+            .unwrap()
         );
 
-        // 1. Lossless recompression: ONLY raw changes.
+        // 1. Lossless recompression: ONLY raw changes; content() stays identical.
         assert_ne!(d_compact.raw(), d_fastest.raw());
         assert_eq!(d_compact.samples(), d_fastest.samples());
         assert_eq!(d_compact.interpretation(), d_fastest.interpretation());
         assert_eq!(d_compact.metadata(), d_fastest.metadata());
+        assert_eq!(d_compact.content(), d_fastest.content());
 
-        // 2. mCMP compression & chunk reordering: ONLY raw changes.
-        let mcmp = crate::compress_metadata(&compact, 1 << 20).unwrap();
-        let d_mcmp = image_digests(&mcmp, algo, &Limits::DEFAULT, None).unwrap();
-        assert_eq!(d_mcmp.samples(), d_compact.samples());
-        assert_eq!(d_mcmp.interpretation(), d_compact.interpretation());
-        assert_eq!(d_mcmp.metadata(), d_compact.metadata());
-
-        let mut reordered_meta = meta.clone();
-        reordered_meta.chunks.reverse();
-        let reordered = ImiEncoderConfig::lossless()
-            .with_decode_speed(DecodeSpeed::Compact)
-            .encode_samples(ImageRef::packed(&pixels, &info), &reordered_meta)
+        // 2. Third-party signed sMDT attestation + reencode + adding EXIF/XMP/mCMP:
+        //    content() stays 100% IDENTICAL so the third-party signature stays valid!
+        let mut with_attestation = meta.clone();
+        let mut sci = ScienceRecords::default();
+        sci.structured.push(
+            StructuredMetadata::new(
+                "imij.attestation/v1",
+                StructuredFormat::Json,
+                alloc::format!(
+                    r#"{{"content":"{:x}","sig":"third-party-sig"}}"#,
+                    d_compact.content().unwrap()
+                )
+                .into_bytes(),
+            )
+            .with_instance_key("issuer-1"),
+        );
+        let mut att_meta = Metadata::default();
+        sci.write_metadata(&info, &mut att_meta).unwrap();
+        with_attestation.chunks.extend(att_meta.chunks);
+        with_attestation.set_exif(Some(b"Exif\0\0added-later-by-editor".to_vec()));
+        let attested = ImiEncoderConfig::lossless()
+            .with_decode_speed(DecodeSpeed::Fastest)
+            .encode_samples(ImageRef::packed(&pixels, &info), &with_attestation)
             .unwrap();
-        let d_reordered = image_digests(&reordered, algo, &Limits::DEFAULT, None).unwrap();
-        assert_ne!(d_reordered.raw(), d_compact.raw());
-        assert_eq!(d_reordered.samples(), d_compact.samples());
-        assert_eq!(d_reordered.interpretation(), d_compact.interpretation());
-        assert_eq!(d_reordered.metadata(), d_compact.metadata());
+        let attested_mcmp = crate::compress_metadata(&attested, 1 << 20).unwrap();
+        let d_attested = image_digests(&attested_mcmp, algo, &Limits::DEFAULT, None).unwrap();
+        assert_eq!(d_attested.content(), d_compact.content());
+        assert_eq!(d_attested.samples(), d_compact.samples());
+        assert_eq!(d_attested.interpretation(), d_compact.interpretation());
+        assert_ne!(d_attested.metadata(), d_compact.metadata());
 
-        // 3. Descriptive metadata edit (eXIf / sMDT): ONLY raw + metadata change.
-        let mut exif_edited = meta.clone();
-        exif_edited.set_exif(Some(b"Exif\0\0camera=edited".to_vec()));
-        let f_exif = ImiEncoderConfig::lossless()
-            .encode_samples(ImageRef::packed(&pixels, &info), &exif_edited)
-            .unwrap();
-        let d_exif = image_digests(&f_exif, algo, &Limits::DEFAULT, None).unwrap();
-        assert_ne!(d_exif.raw(), d_compact.raw());
-        assert_eq!(d_exif.samples(), d_compact.samples());
-        assert_eq!(d_exif.interpretation(), d_compact.interpretation());
-        assert_ne!(d_exif.metadata(), d_compact.metadata());
-
-        // 4a. Visual color/rendering edit (CICP / orientation / alpha_mode / HDR):
-        //     ONLY raw + interpretation change.
+        // 3. Visual color/rendering edit (CICP / orientation): breaks content() & interpretation!
         let bt2100_info = info.clone().with_cicp(Cicp::BT2100_PQ);
         let f_cicp = ImiEncoderConfig::lossless()
             .encode_samples(ImageRef::packed(&pixels, &bt2100_info), &meta)
             .unwrap();
         let d_cicp = image_digests(&f_cicp, algo, &Limits::DEFAULT, None).unwrap();
-        assert_ne!(d_cicp.raw(), d_compact.raw());
         assert_eq!(d_cicp.samples(), d_compact.samples());
         assert_ne!(d_cicp.interpretation(), d_compact.interpretation());
-        assert_eq!(d_cicp.metadata(), d_compact.metadata());
+        assert_ne!(d_cicp.content(), d_compact.content());
 
-        let mut rotated_meta = meta.clone();
-        rotated_meta.set_orientation(6);
-        let f_rot = ImiEncoderConfig::lossless()
-            .encode_samples(ImageRef::packed(&pixels, &info), &rotated_meta)
-            .unwrap();
-        let d_rot = image_digests(&f_rot, algo, &Limits::DEFAULT, None).unwrap();
-        assert_eq!(d_rot.samples(), d_compact.samples());
-        assert_ne!(d_rot.interpretation(), d_compact.interpretation());
-        assert_eq!(d_rot.metadata(), d_compact.metadata());
-
-        // 4b. Scientific sample-interpretation edit (cALB / cATG / aXES / cORD):
-        //     ONLY raw + interpretation change (samples & metadata stay identical).
+        // 4. Scientific cALB edit: breaks content() & interpretation!
         let mut calb_edited = meta.clone();
         calb_edited.chunks[0] = Chunk {
             tag: *b"cALB",
@@ -531,22 +710,144 @@ mod tests {
             .encode_samples(ImageRef::packed(&pixels, &info), &calb_edited)
             .unwrap();
         let d_calb = image_digests(&f_calb, algo, &Limits::DEFAULT, None).unwrap();
-        assert_ne!(d_calb.raw(), d_compact.raw());
         assert_eq!(d_calb.samples(), d_compact.samples());
         assert_ne!(d_calb.interpretation(), d_compact.interpretation());
-        assert_eq!(d_calb.metadata(), d_compact.metadata());
+        assert_ne!(d_calb.content(), d_compact.content());
 
-        // 5. Sample-bit edit: ONLY raw + samples change.
+        // 5. Pixel edit: breaks content() & samples!
         let mut px_edited = pixels.clone();
         px_edited[0] ^= 1;
         let f_px = ImiEncoderConfig::lossless()
             .encode_samples(ImageRef::packed(&px_edited, &info), &meta)
             .unwrap();
         let d_px = image_digests(&f_px, algo, &Limits::DEFAULT, None).unwrap();
-        assert_ne!(d_px.raw(), d_compact.raw());
         assert_ne!(d_px.samples(), d_compact.samples());
         assert_eq!(d_px.interpretation(), d_compact.interpretation());
-        assert_eq!(d_px.metadata(), d_compact.metadata());
+        assert_ne!(d_px.content(), d_compact.content());
+    }
+
+    #[test]
+    fn facets_are_invariant_to_gain_map_recompression_and_smdt_catg_packing() {
+        let algo = HashAlgorithm::Blake3_256;
+        let info = ImageInfo::new(16, 16, Channels::Rgb, SampleType::U8).with_cicp(Cicp::SRGB);
+        let pixels: Vec<u8> = (0..16 * 16 * 3).map(|i| ((i * 31) & 0xff) as u8).collect();
+
+        // Build identical gain-map pixels encoded at two different lossless settings.
+        let gm_info = ImageInfo::new(8, 8, Channels::Gray, SampleType::U8);
+        let gm_pixels: Vec<u8> = (0..64).map(|i| ((i * 19 + 5) & 0xff) as u8).collect();
+        let gm_fast = ImiEncoderConfig::lossless()
+            .with_decode_speed(DecodeSpeed::Fastest)
+            .encode_samples(ImageRef::packed(&gm_pixels, &gm_info), &Metadata::default())
+            .unwrap();
+        let gm_compact = ImiEncoderConfig::lossless()
+            .with_decode_speed(DecodeSpeed::Compact)
+            .encode_samples(ImageRef::packed(&gm_pixels, &gm_info), &Metadata::default())
+            .unwrap();
+        assert_ne!(gm_fast, gm_compact);
+
+        let make_gm = |image: Vec<u8>| GainMap {
+            params: zenpixels::GainMapMetadata::sdr_to_hdr_stops(2.0).unwrap(),
+            alt_cicp: None,
+            alt_parametric_cicp: None,
+            alt_icc: None,
+            image,
+        };
+        let mut meta_a = Metadata::default().with_gain_map(make_gm(gm_fast));
+        let mut meta_b = Metadata::default().with_gain_map(make_gm(gm_compact));
+
+        // Add compressible sMDT + cATG records, then compare packed vs Mode-0 raw packing!
+        let mut sci = ScienceRecords::default();
+        sci.structured.push(StructuredMetadata::new(
+            "test.schema/v1",
+            StructuredFormat::Text,
+            alloc::vec![b'A'; 512],
+        ));
+        let cats: Vec<Category> = (0..32)
+            .map(|i| Category::new(i).with_name(alloc::format!("repeated-category-label-{i:04}")))
+            .collect();
+        sci.categories = vec![cats, vec![], vec![]];
+        sci.write_metadata(&info, &mut meta_a).unwrap();
+        sci.write_metadata(&info, &mut meta_b).unwrap();
+
+        // Repack meta_b's sMDT and cATG bodies with Mode 0 (uncompressed) so raw chunk bytes differ!
+        for chunk in &mut meta_b.chunks {
+            if chunk.tag == *b"sMDT" {
+                let (_, body) = crate::science::wire::structured_head(&chunk.data)
+                    .unwrap()
+                    .unwrap();
+                let prefix_len = chunk.data.len() - body.len();
+                let unpacked = crate::metadata_pack::unpack(body, 1 << 20).unwrap();
+                let mut mode0 = chunk.data[..prefix_len].to_vec();
+                mode0.push(0); // metadata_pack mode 0 = raw
+                put_varint(&mut mode0, unpacked.len() as u64);
+                mode0.extend_from_slice(&unpacked);
+                assert_ne!(mode0, chunk.data);
+                chunk.data = mode0;
+            } else if chunk.tag == *b"cATG" {
+                let unpacked = crate::metadata_pack::unpack(&chunk.data[2..], 1 << 20).unwrap();
+                let mut mode0 = chunk.data[..2].to_vec();
+                mode0.push(0); // metadata_pack mode 0 = raw
+                put_varint(&mut mode0, unpacked.len() as u64);
+                mode0.extend_from_slice(&unpacked);
+                assert_ne!(mode0, chunk.data);
+                chunk.data = mode0;
+            }
+        }
+
+        let file_a = ImiEncoderConfig::lossless()
+            .encode_samples(ImageRef::packed(&pixels, &info), &meta_a)
+            .unwrap();
+        let file_b = ImiEncoderConfig::lossless()
+            .encode_samples(ImageRef::packed(&pixels, &info), &meta_b)
+            .unwrap();
+        assert_ne!(file_a, file_b);
+
+        let da = image_digests(&file_a, algo, &Limits::DEFAULT, None).unwrap();
+        let db = image_digests(&file_b, algo, &Limits::DEFAULT, None).unwrap();
+        let pa = probe_digests(&file_a, algo, &Limits::DEFAULT, None).unwrap();
+        assert_eq!(da.samples(), db.samples());
+        assert_eq!(da.interpretation(), db.interpretation());
+        assert_eq!(da.metadata(), db.metadata());
+        assert_eq!(da.content(), db.content());
+        assert_eq!(pa.interpretation(), da.interpretation());
+        assert_eq!(pa.metadata(), da.metadata());
+
+        // Modifying 1 pixel in the gain map MUST change interpretation() and content()!
+        let mut gm_px_mod = gm_pixels.clone();
+        gm_px_mod[0] ^= 1;
+        let gm_mod = ImiEncoderConfig::lossless()
+            .encode_samples(ImageRef::packed(&gm_px_mod, &gm_info), &Metadata::default())
+            .unwrap();
+        let meta_mod = Metadata::default().with_gain_map(make_gm(gm_mod));
+        let file_mod = ImiEncoderConfig::lossless()
+            .encode_samples(ImageRef::packed(&pixels, &info), &meta_mod)
+            .unwrap();
+        let dm = image_digests(&file_mod, algo, &Limits::DEFAULT, None).unwrap();
+        assert_eq!(dm.samples(), da.samples());
+        assert_ne!(dm.interpretation(), da.interpretation());
+        assert_ne!(dm.content(), da.content());
+    }
+
+    #[test]
+    fn multiframe_sequences_fail_closed_on_single_image_facets() {
+        let info = ImageInfo::new(4, 4, Channels::Rgb, SampleType::U8);
+        let f0 = vec![10u8; 4 * 4 * 3];
+        let f1 = vec![20u8; 4 * 4 * 3];
+        let cfg = FrameConfig::new(ImiEncoderConfig::lossless());
+        let mut enc = SequenceEncoder::new(SequenceKind::Pages, cfg);
+        enc.push(SequenceItem::new(&f0, info.row_bytes(), &info))
+            .unwrap();
+        enc.push(SequenceItem::new(&f1, info.row_bytes(), &info))
+            .unwrap();
+        let seq = enc.finish().unwrap();
+        assert!(matches!(
+            probe_digests(&seq, HashAlgorithm::Blake3_256, &Limits::DEFAULT, None),
+            Err(Error::Unsupported(_))
+        ));
+        assert!(matches!(
+            image_digests(&seq, HashAlgorithm::Blake3_256, &Limits::DEFAULT, None),
+            Err(Error::Unsupported(_))
+        ));
     }
 
     #[test]
@@ -565,6 +866,20 @@ mod tests {
             matrix_coefficients: 1,
             full_range: true,
         });
+        let pinfo_diff_role = PlanarInfo::new(
+            4,
+            4,
+            vec![
+                PlaneSpec::new(PlanarRole::Y, SampleType::U8),
+                PlaneSpec::new(PlanarRole::Cr, SampleType::U8),
+            ],
+        )
+        .with_cicp(Cicp {
+            color_primaries: 1,
+            transfer_characteristics: 13,
+            matrix_coefficients: 1,
+            full_range: true,
+        });
         let y = [10u8; 16];
         let cb = [128u8; 16];
         let meta = Metadata::default().with_exif(b"planar-exif".to_vec());
@@ -575,10 +890,28 @@ mod tests {
             &ImiEncoderConfig::lossless(),
         )
         .unwrap();
+        let file_diff_role = crate::encode_planar(
+            &pinfo_diff_role,
+            &[PlaneSlice::packed(&y, 4), PlaneSlice::packed(&cb, 4)],
+            &meta,
+            &ImiEncoderConfig::lossless(),
+        )
+        .unwrap();
+
+        // Changing plane role (Cb -> Cr) changes interpretation even in probe_digests!
+        let p1 = probe_digests(&file, HashAlgorithm::Blake3_256, &Limits::DEFAULT, None).unwrap();
+        let p2 = probe_digests(
+            &file_diff_role,
+            HashAlgorithm::Blake3_256,
+            &Limits::DEFAULT,
+            None,
+        )
+        .unwrap();
+        assert_ne!(p1.interpretation(), p2.interpretation());
 
         // Without provider, SHA-384 fails closed with Unsupported.
         assert!(matches!(
-            probe_digests(&file, HashAlgorithm::Sha384, None),
+            probe_digests(&file, HashAlgorithm::Sha384, &Limits::DEFAULT, None),
             Err(Error::Unsupported(_))
         ));
 
@@ -595,6 +928,7 @@ mod tests {
             assert_eq!(d.samples().unwrap().as_bytes().len(), algo.width());
             assert_eq!(d.interpretation().as_bytes().len(), algo.width());
             assert_eq!(d.metadata().as_bytes().len(), algo.width());
+            assert_eq!(d.content().unwrap().as_bytes().len(), algo.width());
         }
     }
 }

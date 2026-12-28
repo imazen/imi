@@ -234,9 +234,11 @@ A 32-byte prefix of SHA-384 or SHA-512 is distinct from SHA-256.
 ### 1.4.3 Four-facet canonical image identity
 
 Applications and datasets often need to distinguish lossless recompression,
-color/calibration edits, metadata edits, and pixel changes independently.
-IMI defines four orthogonal content digests under any registered algorithm
-(via `imij::facets`):
+color/calibration edits, metadata edits, and pixel changes independently — or
+sign decoded content + interpretation so third-party attestations survive
+lossless reencoding and metadata additions. IMI defines four orthogonal content
+digests plus a combined content binding under any registered algorithm (via
+`imij::facets`):
 
 1. **Raw bytes** — digest of the exact encoded `.imij` byte stream (changes on
    any re-encode, compression level, tiling, `mCMP` change, chunk reorder, or edit).
@@ -248,12 +250,28 @@ IMI defines four orthogonal content digests under any registered algorithm
    governs how stored samples render or map to physical values: visual color
    management (`CICP`, `ParametricCicp`, `alpha_mode`, normalized effective
    `sig_bits`, normalized `orientation`, uncompressed `iCCP`, HDR `cLLI`/`dWHI`/
-   `mDCv`, `gMAP`) **and** scientific/tabular numeric interpretation chunks
-   (`aXES`, `cALB`, `cATG`, `cORD`, canonically sorted within each tag).
-   Invariant across lossless recompression, `mCMP` compression, chunk
-   reordering, and descriptive metadata edits.
+   `mDCv`, `gMAP` decoded pixels & interpretation), native planar layout roles
+   and per-plane precision (`PlanarInfo`), **and** scientific/tabular numeric
+   interpretation chunks (`aXES`, `cALB`, unpacked `cATG`, `cORD`, canonically
+   sorted within each tag). Invariant across lossless recompression (including
+   gain-map and `cATG` packing changes), `mCMP` compression, chunk reordering,
+   and descriptive metadata edits.
 4. **Descriptive & structured metadata** (`"IMI/v1/meta\0\0\0\0\0"`) —
-   uncompressed `eXIf`, `xMPp`, `sMDT`, and custom non-interpretation ancillary
-   chunks in canonical sorted `(tag, payload)` order. Invariant across lossless
-   recompression, `mCMP` compression, chunk reordering, pixel edits, and
-   sample-interpretation edits.
+   uncompressed `eXIf`, `xMPp`, unpacked `sMDT`, and custom non-interpretation
+   ancillary chunks in canonical sorted `(tag, payload)` order. Invariant across
+   lossless recompression, `mCMP` / `sMDT` packing changes, chunk reordering,
+   pixel edits, and sample-interpretation edits.
+
+**Combined content binding (`"IMI/v1/content\0\0"`):**
+`H_algo("IMI/v1/content\0\0" || algo_wire || samples_digest || interpretation_digest)`
+(returned as `ImageDigests::content()` / `content_digest_from_parts`). A third
+party can sign this digest (plus any issuer-bound claims inside the signed
+envelope) and store the detached envelope in an `sMDT` chunk (Facet 4). Because
+`sMDT`, `eXIf`, `xMPp`, and lossless coding choices sit outside Facets 2 and 3,
+downstream tools can losslessly reencode the image and add descriptive metadata
+without breaking the third-party signature, while any pixel, color-management,
+gain-map, or scientific-calibration edit invalidates it.
+
+Single-image scope: multi-frame animations and multi-page sequences
+(`aNIM`/`fRAM`) fail closed with `Error::Unsupported` rather than hashing only
+frame 0.

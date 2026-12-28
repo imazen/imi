@@ -139,8 +139,8 @@ pub use config::LossyLab;
 #[cfg(feature = "encode")]
 pub use config::{Coder, ImiEncoderConfig, LosslessTuning, LossyTuning, RowGroups};
 pub use facets::{
-    ImageDigests, image_digests, interpretation_digest, interpretation_digest_from_parts,
-    metadata_digest, metadata_digest_from_parts, probe_digests,
+    ImageDigests, content_digest_from_parts, image_digests, interpretation_digest_from_parts,
+    metadata_digest_from_parts, probe_digests,
 };
 pub use hash::{Digest, HashAlgorithm, HashProvider, HashStream, Hasher, StreamHasher};
 #[cfg(feature = "encode")]
@@ -226,8 +226,6 @@ mod recon;
 ))]
 #[allow(dead_code)]
 mod recon_portable;
-/// Region decoding of the primary image through its unit table hint (SPEC 2.7)
-/// and the DATA locator.
 pub mod region;
 /// Calibration, missing data, units, axes, coordinates, categories and
 /// structured metadata records (SPEC.md 1.5). Ignorable: they never change

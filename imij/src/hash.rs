@@ -109,6 +109,23 @@ impl HashAlgorithm {
         matches!(self, Self::Xxh3_128 | Self::Blake3_256)
     }
 
+    /// Whether this algorithm is a cryptographic (collision-resistant) hash,
+    /// as opposed to a non-cryptographic accidental-corruption checksum (`XXH3-128`).
+    pub const fn is_cryptographic(self) -> bool {
+        !matches!(self, Self::Xxh3_128)
+    }
+
+    /// Canonical lowercase ASCII identifier for this algorithm.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Xxh3_128 => "xxh3-128",
+            Self::Blake3_256 => "blake3-256",
+            Self::Sha256 => "sha256",
+            Self::Sha384 => "sha384",
+            Self::Sha512 => "sha512",
+        }
+    }
+
     /// Canonical [`CheckDescriptor`] for this algorithm (`parameters = &[]`).
     pub const fn descriptor(self) -> CheckDescriptor<'static> {
         CheckDescriptor {
@@ -655,6 +672,18 @@ mod tests {
         assert!(!HashAlgorithm::Sha256.is_builtin());
         assert!(!HashAlgorithm::Sha384.is_builtin());
         assert!(!HashAlgorithm::Sha512.is_builtin());
+
+        assert!(!HashAlgorithm::Xxh3_128.is_cryptographic());
+        assert!(HashAlgorithm::Blake3_256.is_cryptographic());
+        assert!(HashAlgorithm::Sha256.is_cryptographic());
+        assert!(HashAlgorithm::Sha384.is_cryptographic());
+        assert!(HashAlgorithm::Sha512.is_cryptographic());
+
+        assert_eq!(HashAlgorithm::Xxh3_128.name(), "xxh3-128");
+        assert_eq!(HashAlgorithm::Blake3_256.name(), "blake3-256");
+        assert_eq!(HashAlgorithm::Sha256.name(), "sha256");
+        assert_eq!(HashAlgorithm::Sha384.name(), "sha384");
+        assert_eq!(HashAlgorithm::Sha512.name(), "sha512");
     }
 
     #[test]
