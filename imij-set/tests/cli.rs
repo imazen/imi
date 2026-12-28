@@ -1,14 +1,18 @@
 #![cfg(feature = "cli")]
 
 use imij_set::HashAlgorithm;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, path::PathBuf, process::Command, time::SystemTime};
+
+static NEXT_SCRATCH_ID: AtomicU64 = AtomicU64::new(0);
 
 struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
+        let seq = NEXT_SCRATCH_ID.fetch_add(1, Ordering::Relaxed);
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
-            "archive-cli-{}-{}",
+            "archive-cli-{}-{}-{seq}",
             std::process::id(),
             SystemTime::now()
                 .duration_since(SystemTime::UNIX_EPOCH)

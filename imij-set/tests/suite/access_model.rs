@@ -1,5 +1,4 @@
-#[path = "../examples/access_model/transport.rs"]
-mod transport;
+use super::{source, transport};
 use imij::{
     Channels, ImageInfo, SampleType,
     planes::{ReadAt, Rect, SliceReader},
@@ -272,12 +271,10 @@ fn payload_batcher_and_reader_share_cache_without_duplicate_download() {
     assert_eq!(l.borrow().cache_hit_bytes, 256);
 }
 
-#[path = "../examples/access_model/input.rs"]
+#[path = "../../examples/access_model/input.rs"]
 mod input;
-#[path = "../examples/access_model/layout.rs"]
+#[path = "../../examples/access_model/layout.rs"]
 mod layout;
-#[path = "../examples/access_model/source.rs"]
-mod source;
 
 fn test_dir() -> std::path::PathBuf {
     static ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

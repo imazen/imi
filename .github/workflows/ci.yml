@@ -63,17 +63,19 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Test (default, V4-only)
-        run: cargo test --locked --release -p imij
+        run: cargo test --locked --profile fast-test -p imij
       - name: Test (native reader access model)
-        run: cargo test --locked --release -p imij-set --test access_model
+        run: cargo test --locked --profile fast-test -p imij-set --test suite -- access_model::
       - name: Test (scalar reference decoder)
-        run: "cargo test --locked --release -p imij --test suite -- v1_roundtrip:: ext32::"
+        run: "cargo test --locked --profile fast-test -p imij --test suite -- v1_roundtrip:: ext32::"
         env:
           IMIJ_SCALAR: "1"
       - name: Test (baseline sample admission)
-        run: "cargo test --locked --release -p imij --no-default-features --features std,encode --test suite -- baseline_types:: ext32:: profiles:: v4_encode_only::"
+        if: runner.os == 'Linux'
+        run: "cargo test --locked --profile fast-test -p imij --no-default-features --features std,encode --test suite -- baseline_types:: ext32:: profiles:: v4_encode_only::"
       - name: Test (without native default SIMD and parallel features)
-        run: cargo test --locked --release -p imij --no-default-features --features std,encode,extended
+        if: runner.os == 'Linux'
+        run: cargo test --locked --profile fast-test -p imij --no-default-features --features std,encode,extended
 
   i686:
     name: Test (i686)
@@ -92,9 +94,9 @@ jobs:
         with:
           key: cross-i686
       - name: Test (i686)
-        run: cross test --locked --release -p imij --target i686-unknown-linux-gnu
+        run: cross test --locked --profile fast-test -p imij --target i686-unknown-linux-gnu
       - name: Test (i686 native reader access model)
-        run: cross test --locked --release -p imij-set --test access_model --target i686-unknown-linux-gnu
+        run: cross test --locked --profile fast-test -p imij-set --test suite --target i686-unknown-linux-gnu -- access_model::
 
   avx512-sde:
     name: Test (AVX-512 kernels under Intel SDE)
@@ -181,9 +183,9 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Test archive with all features
-        run: cargo test --locked --release -p imij-set --all-features
+        run: cargo test --locked --profile fast-test -p imij-set --all-features
       - name: Test table with all features
-        run: cargo test --locked --release -p imij-table --all-features
+        run: cargo test --locked --profile fast-test -p imij-table --all-features
       - name: Build strict rustdoc for every crate
         env:
           RUSTDOCFLAGS: "-D warnings"

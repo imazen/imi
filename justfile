@@ -2074,25 +2074,26 @@ web-independent-download-check web url output:
 
 # Deterministic transport costs around real native archive/region decoding.
 test-access-model:
-    cargo test -p imij-set --test access_model
+    cargo test -p imij-set --test suite -- access_model::
     cargo test -p imij-set --example access_dense
-    cargo clippy -p imij-set --test access_model --example access_model --example access_layout --example access_fixture --example access_index --example access_dense -- -D warnings
+    cargo clippy -p imij-set --test suite --example access_model --example access_layout --example access_fixture --example access_index --example access_dense -- -D warnings
 
 # Executing spatial-selection candidate, reusing the native transport simulator.
 test-spatial-selection:
-    cargo test -p imij-set --test spatial_selection --locked -- --nocapture --test-threads=1
-    cargo clippy -p imij-set --test spatial_selection --example access_model --locked -- -D warnings
+    cargo test -p imij-set --test suite --locked spatial_selection:: -- --nocapture --test-threads=1
+    cargo clippy -p imij-set --test suite --example access_model --locked -- -D warnings
 
 test-spatial-ordinals:
-    cargo test -p imij-set --test spatial_selection --locked ordinal_enabled_regions -- --nocapture
-    cargo clippy -p imij-set --test spatial_selection --example access_model --locked -- -D warnings
+    cargo test -p imij-set --test suite --locked spatial_selection::ordinal_enabled_regions -- --nocapture
+    cargo clippy -p imij-set --test suite --example access_model --locked -- -D warnings
 
 spatial-selection-sync export:
     test ! -e "{{export}}/.git"
     test ! -e "{{export}}/.jj"
     cp imij-set/examples/access_model.rs "{{export}}/imij-set/examples/"
     cp imij-set/examples/access_model/selection.rs "{{export}}/imij-set/examples/access_model/"
-    cp imij-set/tests/spatial_selection.rs "{{export}}/imij-set/tests/"
+    mkdir -p "{{export}}/imij-set/tests/suite"
+    cp imij-set/tests/suite/spatial_selection.rs "{{export}}/imij-set/tests/suite/"
     cp justfile "{{export}}/justfile"
 
 build-access-fixture:
@@ -2381,11 +2382,11 @@ web-http-contract-test:
 # Native IO/region/media behavior; export-only patches can qualify newer zencodec.
 test-io-contracts:
     cargo test -p imij --test suite -- region:: codec_stream_output:: codec_row_decode:: codec_bounded:: codec_animation:: codec_animation_encode::
-    cargo test -p imij-set --test access_model
+    cargo test -p imij-set --test suite -- access_model::
 
 # Mixed archive versions/hash algorithms across append generations.
 test-imij-set-evolution:
-    cargo test -p imij-set --test archive --test sequence
+    cargo test -p imij-set --test suite -- archive:: sequence::
 
 # Inter-frame row decoding against caller-supplied reference rows.
 test-reference-rows:
