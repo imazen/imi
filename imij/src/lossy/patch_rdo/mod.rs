@@ -28,7 +28,7 @@ use super::superblock::select::coder::{Coder, Refs, nonzero, unit_bits_m};
 use super::superblock::select::transform::{Enc as SbEnc, new_spectra};
 use super::superblock::{ROLE_8X16, ROLE_16X8, ROLE_16X16, Shape};
 use super::trellis::{
-    Cands, LossyTrellis, lane_neighbors, support, trellis_unit_rl, trellis_unit_sh,
+    Cands, LossyTrellis, lane_neighbors, support, trellis_unit_rl, trellis_unit_sh, trellis_unit_th,
 };
 use super::{
     Geom, LossyColor, LossyConfig, LossyEntropy, NCH, RowPlanes, StripeCoefs, dct, qybr, small,
@@ -452,7 +452,7 @@ fn local_channel_bits(sc: &StripeCoefs, coder: &Coder, b: usize, ch: usize) -> f
                     bits += unit_bits_m(coder, 0, nq, sc.nz[nbc] & !1, block_refs(sc, nb, 0));
                 }
             }
-            Coder::SplitHuf(_) => {
+            Coder::SplitHuf(_) | Coder::TernaryHuf(_) => {
                 let nb = b + 1;
                 if nb < sc.nby * sc.bw && sc.bypass.get(nb) != Some(&1) {
                     let nbc = nb * NCH;
@@ -534,8 +534,7 @@ fn optimize_stripes<P: PreparePatchSession>(
         .unwrap_or_else(|| default_lambda(direction, cur_score));
     let passes = config.passes.clamp(1, 4);
     let max_probes = config.max_probes_per_block.clamp(1, 12) as usize;
-    let split_coder = ctx.entropy == LossyEntropy::SplitHuf;
-    let coder = Coder::of_stripes(stripes, 0, ctx.cfg, ctx.effort, split_coder);
+    let coder = Coder::of_stripes(stripes, 0, ctx.cfg, ctx.effort, ctx.entropy);
     let mut cur_bytes = (ctx.base_overhead_bytes + total_ac_bits(stripes, &coder) / 8.0).max(64.0);
 
     let trellis_set = LossyTrellis::default();
@@ -668,6 +667,20 @@ fn optimize_stripes<P: PreparePatchSession>(
                                                     ch,
                                                     refs.count,
                                                     hp,
+                                                    &trellis_set,
+                                                    None,
+                                                    1.0,
+                                                    &mut q8,
+                                                    &mut nz8,
+                                                );
+                                            }
+                                            Coder::TernaryHuf(tp) => {
+                                                trellis_unit_th(
+                                                    &dct_c,
+                                                    &ctx.steps[ch],
+                                                    ch,
+                                                    refs.count,
+                                                    tp,
                                                     &trellis_set,
                                                     None,
                                                     1.0,
@@ -857,6 +870,20 @@ fn optimize_stripes<P: PreparePatchSession>(
                                                 ch,
                                                 refs.count,
                                                 hp,
+                                                &trellis_set,
+                                                None,
+                                                lmul,
+                                                &mut cq,
+                                                &mut cnz,
+                                            );
+                                        }
+                                        Coder::TernaryHuf(tp) => {
+                                            trellis_unit_th(
+                                                &dct_c,
+                                                &unit_steps,
+                                                ch,
+                                                refs.count,
+                                                tp,
                                                 &trellis_set,
                                                 None,
                                                 lmul,
@@ -1428,6 +1455,30 @@ mod tests {
                 ImiEncoderConfig::lossy(70.0)
                     .with_effort(9.0)
                     .with_decode_speed(Some(DecodeSpeed::Compact)),
+            ),
+            (
+                "RGB8-QYbr-TernaryHuf-8x8",
+                ImageInfo::new(w, h, Channels::Rgb, SampleType::U8),
+                &rgb,
+                ImiEncoderConfig::lossy(60.0)
+                    .with_effort(7.5)
+                    .with_decode_speed(Some(DecodeSpeed::Fastest))
+                    .with_lossy_tuning(
+                        LossyTuning::default().with_entropy(LossyEntropy::TernaryHuf),
+                    ),
+            ),
+            (
+                "RGB8-XYB-TernaryHuf-SB-4x4",
+                ImageInfo::new(w, h, Channels::Rgb, SampleType::U8),
+                &rgb,
+                ImiEncoderConfig::lossy(60.0)
+                    .with_effort(7.5)
+                    .with_decode_speed(Some(DecodeSpeed::Compact))
+                    .with_lossy_tuning(
+                        LossyTuning::default()
+                            .with_entropy(LossyEntropy::TernaryHuf)
+                            .with_small_transforms(true),
+                    ),
             ),
         ];
 

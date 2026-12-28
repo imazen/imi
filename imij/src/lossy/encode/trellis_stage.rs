@@ -12,8 +12,8 @@ use crate::lossy::prof;
 use crate::lossy::rdoq_lab;
 use crate::lossy::{
     Coded, Geom, LossyColor, LossyConfig, LossyEntropy, RowPlanes, SMALL_IMAGE, StripeCoefs,
-    encode_ans_stripes, encode_huffman_stripes, huf_max_ratio, predicted_huf_ratio, side_stats,
-    side_stats_lanes, split_units, trellis,
+    encode_ans_stripes, encode_huffman_stripes, encode_ternary_stripes, huf_max_ratio,
+    predicted_huf_ratio, side_stats, side_stats_lanes, split_units, trellis,
 };
 use crate::{Error, ImageInfo};
 
@@ -77,7 +77,10 @@ pub(super) fn resolve_trellis_mode(
         Some((t, false)) if xyb => match cfg.decode_speed {
             None => (
                 (cfg.entropy == LossyEntropy::RunLevel
-                    || (cfg.entropy == LossyEntropy::SplitHuf && trellis::huf_rate(cfg)))
+                    || (matches!(
+                        cfg.entropy,
+                        LossyEntropy::SplitHuf | LossyEntropy::TernaryHuf
+                    ) && trellis::huf_rate(cfg)))
                 .then_some(t),
                 false,
                 false,
@@ -165,6 +168,13 @@ pub(super) fn run_trellis_and_rdoq(
 
     // The AC trellis re-decides the AC coefficients from each stripe's
     // recomputed transform.
+    let trellis_entropy = if resolved.tier_huf {
+        LossyEntropy::SplitHuf
+    } else if cfg.decode_speed.is_none() && trellis::huf_rate(cfg) {
+        cfg.entropy
+    } else {
+        LossyEntropy::RunLevel
+    };
     let stripes = match &resolved.trellis {
         Some(t) => trellis::optimize(
             stripes,
@@ -178,10 +188,7 @@ pub(super) fn run_trellis_and_rdoq(
             t,
             trellis_aq,
             open_lambda_map,
-            resolved.tier_huf
-                || (cfg.decode_speed.is_none()
-                    && cfg.entropy == LossyEntropy::SplitHuf
-                    && trellis::huf_rate(cfg)),
+            trellis_entropy,
             pulse,
         )?,
         None => stripes,
@@ -201,7 +208,7 @@ pub(super) fn run_trellis_and_rdoq(
             t,
             trellis_aq,
             open_lambda_map,
-            true,
+            LossyEntropy::SplitHuf,
             pulse,
         )?),
         (p, _) => p,
@@ -230,11 +237,13 @@ pub(super) fn select_ac_coding(
     pulse: &dyn Pulse,
 ) -> Result<(Vec<AcCoding>, usize, usize), Error> {
     let code_units = |units: &[StripeCoefs], entropy, uses_alt| -> Result<AcCoding, Error> {
-        let (tb, records, explicit) = if entropy == LossyEntropy::SplitHuf {
-            encode_huffman_stripes(units, cfg, effort, pulse)?
-        } else {
-            let (tb, sb, _, explicit) = encode_ans_stripes(units, cfg, effort, pulse)?;
-            (tb, sb, explicit)
+        let (tb, records, explicit) = match entropy {
+            LossyEntropy::SplitHuf => encode_huffman_stripes(units, cfg, effort, pulse)?,
+            LossyEntropy::TernaryHuf => encode_ternary_stripes(units, cfg, effort, pulse)?,
+            LossyEntropy::RunLevel => {
+                let (tb, sb, _, explicit) = encode_ans_stripes(units, cfg, effort, pulse)?;
+                (tb, sb, explicit)
+            }
         };
         Ok(AcCoding {
             entropy,

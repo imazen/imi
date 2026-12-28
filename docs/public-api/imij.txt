@@ -1756,6 +1756,7 @@ pub imij::LossyColor::Xyb = 0
 #[non_exhaustive] pub enum imij::LossyEntropy
 pub imij::LossyEntropy::RunLevel = 0
 pub imij::LossyEntropy::SplitHuf = 1
+pub imij::LossyEntropy::TernaryHuf = 2
 #[non_exhaustive] pub enum imij::LossyQuality
 pub imij::LossyQuality::Butteraugli
 pub imij::LossyQuality::Butteraugli::distance: f32

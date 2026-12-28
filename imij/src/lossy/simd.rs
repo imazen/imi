@@ -563,7 +563,7 @@ pub(crate) fn recon_block_row_with_mode(
 ) {
     let eob_4x4_max = match mode {
         super::LossyEntropy::RunLevel => 9,
-        super::LossyEntropy::SplitHuf => 2,
+        super::LossyEntropy::SplitHuf | super::LossyEntropy::TernaryHuf => 2,
     };
     recon_block_row_inner(
         q,

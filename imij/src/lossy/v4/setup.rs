@@ -376,6 +376,7 @@ impl LossySetup {
         let coder = match crate::trace::tf!("AC coder", r, r.varint()?) {
             0 => LossyEntropy::RunLevel,
             1 => LossyEntropy::SplitHuf,
+            2 => LossyEntropy::TernaryHuf,
             _ => return Err(Error::Unsupported("V4 AC coder")),
         };
         let quantizer = blob(&mut r, "V4:2.2", "quantizer parameters")?;

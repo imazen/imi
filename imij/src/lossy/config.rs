@@ -528,8 +528,8 @@ impl LossyConfig {
         }
         match (self.entropy, self.color) {
             (LossyEntropy::RunLevel, _) => D::Compact,
-            (LossyEntropy::SplitHuf, LossyColor::Xyb) => D::Fast,
-            (LossyEntropy::SplitHuf, LossyColor::QYbr) => D::Fastest,
+            (LossyEntropy::SplitHuf | LossyEntropy::TernaryHuf, LossyColor::Xyb) => D::Fast,
+            (LossyEntropy::SplitHuf | LossyEntropy::TernaryHuf, LossyColor::QYbr) => D::Fastest,
         }
     }
 }

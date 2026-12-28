@@ -413,7 +413,7 @@ pub(super) fn validate(roles: &[u8], skip: &[u8], cols: usize) -> Result<(), Err
 fn unit_extent(t: &Tables, mode: LossyEntropy, e: u8) -> (u8, u8) {
     match mode {
         LossyEntropy::RunLevel => t.zz_ext[e as usize & 63],
-        LossyEntropy::SplitHuf => t.zz_ext[(e as usize * 4).min(63)],
+        LossyEntropy::SplitHuf | LossyEntropy::TernaryHuf => t.zz_ext[(e as usize * 4).min(63)],
     }
 }
 
@@ -424,7 +424,7 @@ fn unit_extent(t: &Tables, mode: LossyEntropy, e: u8) -> (u8, u8) {
 fn unit_extent_halves(t: &Tables, mode: LossyEntropy, e: u8) -> (u8, u8, u8) {
     let idx = match mode {
         LossyEntropy::RunLevel => e as usize & 63,
-        LossyEntropy::SplitHuf => (e as usize * 4).min(63),
+        LossyEntropy::SplitHuf | LossyEntropy::TernaryHuf => (e as usize * 4).min(63),
     };
     (t.zz_er_lo[idx], t.zz_er_hi[idx], t.zz_ext[idx].1)
 }

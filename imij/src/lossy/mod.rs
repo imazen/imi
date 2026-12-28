@@ -93,6 +93,15 @@ mod recon_v4;
 mod small;
 #[cfg(feature = "lab")]
 pub(crate) mod small_lab;
+pub(crate) mod ternary;
+#[cfg(target_arch = "x86_64")]
+mod ternary_avx2;
+#[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+mod ternary_avx512;
+#[cfg(target_arch = "aarch64")]
+mod ternary_neon;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+mod ternary_wasm;
 #[cfg(feature = "encode")]
 pub(crate) mod trellis;
 #[cfg(all(test, feature = "encode"))]
@@ -144,8 +153,8 @@ use entropy_encode::stripe_tokens;
 #[cfg(feature = "encode")]
 use entropy_encode::{
     Coded, HuffmanStripe, TokenHistogram, ans_tables_for_decisions, encode_ans_stripes,
-    encode_huffman_stripes, huffman_tables, seed_bank, seed_exact, split_units,
-    stripe_counts_widths, stripe_raw_split, stripe_symbols,
+    encode_huffman_stripes, encode_ternary_stripes, huffman_tables, seed_bank, seed_exact,
+    split_units, stripe_counts_widths, stripe_raw_split, stripe_symbols,
 };
 #[cfg(feature = "encode")]
 use partition::{small_on, superblocks_on};
@@ -1170,8 +1179,8 @@ pub(crate) use decode::kernel_choice_str;
 use decode::parse::RansTables;
 use decode::recon::{
     RECON_CHUNK, color_chunk_block_rows, color_chunk_row, dc_values, decode_coefficient_unit,
-    decode_split_side, fill_dc, flat_run, pack_rows, recon_chunk_blocks, recon_stripe,
-    recon_stripe_split_fused, split_unpack,
+    decode_split_side, decode_ternary_side, fill_dc, flat_run, pack_rows, recon_chunk_blocks,
+    recon_stripe, recon_stripe_split_fused, recon_stripe_ternary_fused, split_unpack,
 };
 #[cfg(all(test, feature = "encode", feature = "lab", feature = "std"))]
 pub(crate) use decode::scoped_recon_chunk_override;

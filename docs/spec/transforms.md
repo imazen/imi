@@ -9,7 +9,7 @@ are specified in [Lossy setup and settings](settings.md#22-lossy-setup) and
 [SPEC_V1.md](../../SPEC_V1.md#4-one-model-definition-and-one-model-id-at-use).
 The shared lossy semantics below apply to all IMI v1 lossy payloads:
 
-- **Entropy modes (`ac_coder`):** `0` = RunLevel rANS (§2.8.2 below), `1` = SplitHuf (§2.8.3 below). Other values are `Unsupported`.
+- **Entropy modes (`ac_coder`):** `0` = RunLevel rANS (§2.8.2 below), `1` = SplitHuf (§2.8.3 below), `2` = TernaryHuf (§2.8.4 below). Other values are `Unsupported`.
 - **Base matrices:** `0` = jpegli XYB with half-strength nonlinear distance law (`XYB` default, §2.8.1 below), `1` = chroma-capped jpegli YCbCr with full nonlinear distance law (`QYbr` default, §2.8.1 below). Other values are `Unsupported`. Matrix ID and color space (`XYB`/`QYbr`) may be combined independently; default channel multipliers and DC step multipliers depend on the color space (`settings.md`), not on `matrix`.
 - **Quantizer parameter validity (reject violations as `Corrupt`):**
   - `scale` finite in `[0.0, 65536.0)` (`scale == 0.0` is valid and floors every base step at `floor * mul[c]`).
@@ -385,6 +385,65 @@ entry's length; consuming more bits than `stream.len() * 8` is `Corrupt`
      (`os += 1`), set `val = -i32(m[j])` if `s == 1` else `i32(m[j])`, and write
      `q[b][ch][ZIGZAG[1 + 4*gi + j]] = val`.
    - Reject `om > mag.len() * 8` or `os > sgn.len() * 8` as `Corrupt`.
+
+#### 2.8.4 TernaryHuf AC entropy (`ac_coder = 2`)
+
+**Model definition blob (record 63, `plane_role = 1`):**
+LSB-first bit stream (`1..=65,536` bytes; exact `ceil(bits / 8) == definition_len`,
+zero trailing padding bits):
+
+```text
+n_cnt         8 bits       1..=8  count tables (17 symbols, LOG = 9)
+n_tri         8 bits       1..=24 ternary mask tables (81 symbols, LOG_TRI = 10)
+n_wid         8 bits       1..=8  residual-width tables (23 symbols, LOG = 9)
+cnt_tables    n_cnt tables, each 17 symbols (0..=16):
+                if bank_id != 0: 1-bit seed selector + optional seed index (bank kind 4)
+                else (or selector == 0): 17 x 4-bit code lengths (0..=9)
+tri_tables    n_tri tables, each 81 x 4-bit code lengths (0..=10, explicit)
+wid_tables    n_wid tables, each 23 x 4-bit code lengths (0..=9, explicit)
+luma_map      6   x 5 bits each < n_cnt
+chroma_map    12  x 5 bits each < n_cnt (6 entries for ch 1, then 6 for ch 2)
+tri_map       108 x 5 bits each < n_tri
+wid_map       18  x 5 bits each < n_wid (ch * 6 + PK_BAND[gi])
+```
+
+Canonical table construction follows §2.8.3 with `LOG = 9` (`TSIZE = 512`) for
+`cnt_tables` and `wid_tables`, and `LOG_TRI = 10` (`TSIZE_TRI = 1024`) for
+`tri_tables` (unreached holes decode `(sym = 0, len = max_log)`).
+
+**Unit entropy payload (kind 55 `entropy_bytes`):**
+
+```text
+sec0_len: varint, sec0: bytes[sec0_len]     # luma counts (nblocks symbols, 9-bit Huf4)
+sec1_len: varint, sec1: bytes[sec1_len]     # chroma counts (2 * nblocks symbols, 9-bit Huf4)
+sec2_len: varint, sec2: bytes[sec2_len]     # ternary masks tri (sum(counts) symbols, 10-bit Huf4)
+sec3_len: varint, sec3: bytes[sec3_len]     # residual widths w2 (one per group with any |v| >= 2, 9-bit Huf4)
+mag_len:  varint, mag:  bytes[mag_len]      # LSB-first (|v| - 2) residual magnitudes (w2 bits per |v| >= 2 lane)
+sgn:      remaining bytes                   # LSB-first sign bits (1 = negative, one per nonzero lane)
+```
+
+Sections `sec0` and `sec1` use the exact same 4-stream framing and contexts as
+§2.8.3. Section `sec2` codes one base-3 ternary mask `tri ∈ 0..81` per coded
+group (`tri = d_0 + 3*d_1 + 9*d_2 + 27*d_3`, `d_j ∈ {0, 1, 2}`) using the same
+108 contexts as §2.8.3 (`tri_map[(ch * 6 + PK_BAND[gi]) * 6 + min(5, max(0, L - gi))]`).
+For group `gi == 15` (3 coefficients, zigzag `61, 62, 63`), lane 3 is forced to
+state `0` (`tri = tri % 27`) before counting `d_j == 2` lanes or reading widths,
+magnitudes, or signs.
+
+Section `sec3` contains one residual width `w2 ∈ 0..=22` for every group (in
+block, channel, `gi` order) that has at least one lane with `d_j == 2`, using
+table `wid_map[ch * 6 + PK_BAND[gi]]`.
+
+**Magnitudes and signs:** Walk `(block, ch, gi = 0..count)` in order with
+independent bit cursors `om = 0` in `mag` and `os = 0` in `sgn`:
+- Decode `d_j ∈ {0, 1, 2}` from sanitized `tri` (`len = 3` for `gi == 15`, else `4`).
+- If any lane has `d_j == 2`, consume the next residual width `w2` from `sec3`.
+- For each lane `j = 0..len` in order:
+  - `d_j == 0`: coefficient remains `0` (consume 0 bits).
+  - `d_j == 1`: `mag = 1` (consume 0 bits from `mag`); read 1 sign bit `s` from `sgn` (`os += 1`).
+  - `d_j == 2`: read `w2`-bit unsigned integer `rem` LSB-first from `mag` (`om += w2`; `rem = 0` when `w2 == 0`), set `mag = rem + 2`; read 1 sign bit `s` from `sgn` (`os += 1`).
+  - For `d_j != 0`, write `q[b][ch][ZIGZAG[1 + 4*gi + j]] = -i32(mag)` if `s == 1` else `i32(mag)`.
+- Reject `om > mag.len() * 8` or `os > sgn.len() * 8` as `Corrupt`.
 
 ### 2.9 Superblocks (feature `superblocks`)
 

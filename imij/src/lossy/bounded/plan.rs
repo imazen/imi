@@ -207,7 +207,10 @@ pub(super) fn prepare_plan(
     let effort_trellis =
         trellis::for_effort_plan(effort_plan).filter(|t| quantizer_scale >= t.min_quality);
     let entropy_allows = cfg.decode_speed.is_some()
-        || matches!(cfg.entropy, LossyEntropy::RunLevel | LossyEntropy::SplitHuf);
+        || matches!(
+            cfg.entropy,
+            LossyEntropy::RunLevel | LossyEntropy::SplitHuf | LossyEntropy::TernaryHuf
+        );
     let sb_eligible = (effort_trellis.is_none() || adaptive_enabled(cfg)) && entropy_allows;
     // Small transforms: chosen by the same selector, as in `encode_lossy_frame`.
     let sb_on = superblocks_on(cfg, info, sb_eligible);
@@ -383,7 +386,10 @@ impl Plan {
             // `pass1` skips the trellis on split-Huffman files without the
             // split-Huffman rate model; `None`: pass 1 measures the coding.
             let split_huf = match cfg.decode_speed {
-                None => Some(cfg.entropy == LossyEntropy::SplitHuf),
+                None => Some(matches!(
+                    cfg.entropy,
+                    LossyEntropy::SplitHuf | LossyEntropy::TernaryHuf
+                )),
                 Some(speed) => huf_max_ratio(speed).is_none().then_some(false),
             };
             match split_huf {

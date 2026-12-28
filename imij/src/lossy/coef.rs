@@ -59,10 +59,7 @@ pub(crate) const MAG_CLASSES: u32 = 27;
 pub(crate) const ZRL: u32 = 127;
 const _: () = assert!(MAX_RUN * 32 + MAG_CLASSES <= ZRL);
 
-/// Entropy coding of the AC coefficients (header byte after the matrix id).
-/// Wire value 1 (packed rANS) is retired 2026-10-10 and wire value 2 (split
-/// rANS) 2026-10-11; both are reserved: decoders reject them as
-/// `Error::Unsupported`.
+/// Entropy coding of the AC coefficients (`ac_coder` in V4 lossy setup).
 ///
 /// The lossy `entropy` field is open (SPEC 0.3), so the enum is
 /// `#[non_exhaustive]`.
@@ -75,6 +72,10 @@ pub enum LossyEntropy {
     /// that follow from the counts alone; see `huf`): no per-symbol state
     /// machine; faster to decode on one thread.
     SplitHuf = 1,
+    /// Ternary (`0` / `±1` / `>=2`) 4-coefficient group masks with 4-stream
+    /// static Huffman codes and residual widths (`w2` only for `|v| >= 2`
+    /// lanes): 5–7% smaller than `SplitHuf` with near-`SplitHuf` decode speed.
+    TernaryHuf = 2,
 }
 
 impl LossyEntropy {
@@ -82,6 +83,7 @@ impl LossyEntropy {
         match v {
             0 => Some(LossyEntropy::RunLevel),
             1 => Some(LossyEntropy::SplitHuf),
+            2 => Some(LossyEntropy::TernaryHuf),
             _ => None,
         }
     }
@@ -90,7 +92,7 @@ impl LossyEntropy {
     pub(crate) fn nraw(self) -> usize {
         match self {
             LossyEntropy::RunLevel => NRAW,
-            LossyEntropy::SplitHuf => PK_NRAW,
+            LossyEntropy::SplitHuf | LossyEntropy::TernaryHuf => PK_NRAW,
         }
     }
 
@@ -98,7 +100,7 @@ impl LossyEntropy {
     fn first_ok(self, s: usize) -> bool {
         match self {
             LossyEntropy::RunLevel => s < 64,
-            LossyEntropy::SplitHuf => s <= PK_GROUPS,
+            LossyEntropy::SplitHuf | LossyEntropy::TernaryHuf => s <= PK_GROUPS,
         }
     }
 
@@ -106,7 +108,7 @@ impl LossyEntropy {
     fn second_ok(self, s: usize) -> bool {
         match self {
             LossyEntropy::RunLevel => valid_ac_symbol(s),
-            LossyEntropy::SplitHuf => s < PK_WIDTHS,
+            LossyEntropy::SplitHuf | LossyEntropy::TernaryHuf => s < PK_WIDTHS,
         }
     }
 }

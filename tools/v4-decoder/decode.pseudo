@@ -75,8 +75,10 @@ decode_image(file, output):
 
             if setup.ac_coder == ANS:
                 coefficients = V3.decode_run_level_ANS(model, prefix.restart, bytes)
-            else:
+            elif setup.ac_coder == SPLIT_HUF:
                 coefficients = V3.decode_split_Huffman(model, bytes)
+            else:
+                coefficients = V3.decode_ternary_Huffman(model, bytes)
             require_AC_entropy_consumed_exactly(bytes)
             # Bypassed parents may still carry normative EOB symbols. Skipping
             # reconstruction is not permission to skip their encoded symbols.

@@ -2,7 +2,9 @@
 
 use alloc::vec::Vec;
 
-use super::{Geom, Group, LossyEntropy, NCH, RansTables, Tables, decode_coefficient_unit, huf};
+use super::{
+    Geom, Group, LossyEntropy, NCH, RansTables, Tables, decode_coefficient_unit, huf, ternary,
+};
 use crate::Error;
 use crate::bits::BitReader;
 use crate::decode_resources::DecodeSession;
@@ -14,6 +16,11 @@ const MAX_TABLE_BYTES: usize = 64 * 1024;
 pub(in crate::lossy) enum DecodedAc {
     RunLevel(Tables, RansTables),
     SplitHuf(huf::HufTables, huf::Dec, huf::WidRows),
+    TernaryHuf(
+        ternary::TernaryTables,
+        ternary::TernaryDec,
+        ternary::TernaryRows,
+    ),
 }
 
 impl DecodedAc {
@@ -26,15 +33,24 @@ impl DecodedAc {
             return Err(Error::TooLarge);
         }
         let mut bits = BitReader::new(bytes);
-        let model = if mode == LossyEntropy::RunLevel {
-            let tables = Tables::read(&mut bits, mode, bank)?;
-            let rans = RansTables::new(&tables);
-            Self::RunLevel(tables, rans)
-        } else {
-            let ht = huf::HufTables::read(&mut bits, bank)?;
-            let dec = ht.dec();
-            let rows = huf::WidRows::new(&ht);
-            Self::SplitHuf(ht, dec, rows)
+        let model = match mode {
+            LossyEntropy::RunLevel => {
+                let tables = Tables::read(&mut bits, mode, bank)?;
+                let rans = RansTables::new(&tables);
+                Self::RunLevel(tables, rans)
+            }
+            LossyEntropy::SplitHuf => {
+                let ht = huf::HufTables::read(&mut bits, bank)?;
+                let dec = ht.dec();
+                let rows = huf::WidRows::new(&ht);
+                Self::SplitHuf(ht, dec, rows)
+            }
+            LossyEntropy::TernaryHuf => {
+                let tt = ternary::TernaryTables::read(&mut bits, bank)?;
+                let dec = tt.dec();
+                let rows = ternary::TernaryRows::new(&tt);
+                Self::TernaryHuf(tt, dec, rows)
+            }
         };
         let used = bits.bits_read() as usize;
         if used.div_ceil(8) != bytes.len()
@@ -182,7 +198,16 @@ impl AcModel {
         );
         let mut wid = Vec::new();
         let mut huf = super::huf::Scratch::default();
-        self.decode_quantized(&g, entropy, &mut q, &mut eobs, &mut wid, &mut huf)?;
+        let mut ternary_sc = super::ternary::Scratch::default();
+        self.decode_quantized(
+            &g,
+            entropy,
+            &mut q,
+            &mut eobs,
+            &mut wid,
+            &mut huf,
+            &mut ternary_sc,
+        )?;
         for y in 0..rows {
             session.adapter_work(1)?;
             output[y * row_stride..y * row_stride + row]
@@ -202,6 +227,7 @@ impl AcModel {
         eobs: &mut Vec<u8>,
         wid: &mut Vec<u8>,
         huf: &mut super::huf::Scratch,
+        ternary_sc: &mut super::ternary::Scratch,
     ) -> Result<(), Error> {
         let (consumed, available) = decode_coefficient_unit(
             g,
@@ -214,6 +240,7 @@ impl AcModel {
             eobs,
             wid,
             huf,
+            ternary_sc,
         )?;
         if consumed > available {
             return Err(Error::Corrupt("V4 coefficient lane overrun"));
@@ -236,6 +263,22 @@ impl AcModel {
             return Ok(None);
         };
         super::decode_split_side(g, 0, entropy, (ht, d, rows), eobs, wid, huf).map(Some)
+    }
+
+    /// Decodes only the Ternary-Huffman side streams (`eobs`, `tris`, and `w2`),
+    /// returning the raw `(mag, sgn)` bitstreams for fused reconstruction.
+    fn decode_ternary_side<'a>(
+        &self,
+        g: &Geom,
+        entropy: &'a [u8],
+        eobs: &mut Vec<u8>,
+        w2: &mut Vec<u8>,
+        ternary_sc: &mut super::ternary::Scratch,
+    ) -> Result<Option<(&'a [u8], &'a [u8])>, Error> {
+        let DecodedAc::TernaryHuf(tt, d, rows) = &self.model else {
+            return Ok(None);
+        };
+        super::decode_ternary_side(g, 0, entropy, (tt, d, rows), eobs, w2, ternary_sc).map(Some)
     }
 }
 
@@ -325,7 +368,11 @@ mod ac_tests {
     #[test]
     fn v4_ac_definitions_decode_supplied_spectra_with_both_coders_banks_and_restarts() {
         for width in [41, 137, 265] {
-            for coder in [LossyEntropy::RunLevel, LossyEntropy::SplitHuf] {
+            for coder in [
+                LossyEntropy::RunLevel,
+                LossyEntropy::SplitHuf,
+                LossyEntropy::TernaryHuf,
+            ] {
                 for bank in [0, 1] {
                     for compact in [false, true] {
                         let (info, expected, file) = source(width, coder, bank, compact);

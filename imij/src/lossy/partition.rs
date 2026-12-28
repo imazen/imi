@@ -85,11 +85,11 @@ pub(in crate::lossy) fn build_selector_opts(
     small_on: bool,
     trellis_active: bool,
 ) -> superblock::select::Opts {
-    let split_huf = cfg.entropy == LossyEntropy::SplitHuf
-        || matches!(
-            cfg.decode_speed,
-            Some(crate::DecodeSpeed::Fast | crate::DecodeSpeed::Fastest)
-        );
+    let entropy = match cfg.decode_speed {
+        None => cfg.entropy,
+        Some(crate::DecodeSpeed::Fast | crate::DecodeSpeed::Fastest) => LossyEntropy::SplitHuf,
+        Some(_) => LossyEntropy::RunLevel,
+    };
     #[cfg(feature = "lab")]
     let (shapes, force, forward, kappa, edge) = (
         cfg.lab.superblock_shapes.unwrap_or(7),
@@ -123,7 +123,7 @@ pub(in crate::lossy) fn build_selector_opts(
         trellis: trellis_active,
         shapes,
         small: small_on.then_some(force),
-        split_huf,
+        entropy,
         forward,
         kappa,
         edge,
@@ -154,7 +154,10 @@ pub(super) fn select_partitions(
     stop: &dyn Stop,
 ) -> Result<(Vec<StripeCoefs>, bool, Vec<f32>), Error> {
     let entropy_allows = cfg.decode_speed.is_some()
-        || matches!(cfg.entropy, LossyEntropy::RunLevel | LossyEntropy::SplitHuf);
+        || matches!(
+            cfg.entropy,
+            LossyEntropy::RunLevel | LossyEntropy::SplitHuf | LossyEntropy::TernaryHuf
+        );
     let base_eligible = !skip_on && entropy_allows;
     #[cfg(feature = "lab")]
     let base_eligible = base_eligible && cfg.rdoq_lambda == 0.0 && cfg.lf_pred == 0;
@@ -250,7 +253,7 @@ fn run_two_pass_pilot(
     rows: RowPlanes<'_>,
     stop: &dyn Stop,
 ) -> Result<Vec<StripeCoefs>, Error> {
-    let split = sel_opts.split_huf;
+    let entropy = sel_opts.entropy;
     let mut pilot_opts = sel_opts;
     pilot_opts.rdo.trellis_select = false;
     let pilot_coder = superblock::select::Coder::of_stripes(
@@ -258,7 +261,7 @@ fn run_two_pass_pilot(
         gbw,
         cfg,
         superblock::select::price_effort(effort, pilot_opts),
-        split,
+        entropy,
     );
     let pilot_sel = superblock::select::Selector::new_learned(
         pilot_coder,
@@ -270,11 +273,15 @@ fn run_two_pass_pilot(
         None,
         None,
     );
-    let pilot_huf_model = split && trellis::huf_rate(cfg);
-    let want_pilot_huf = if sel_opts.trellis {
-        pilot_huf_model
+    let pilot_trellis_entropy = match entropy {
+        LossyEntropy::SplitHuf if trellis::huf_rate(cfg) => LossyEntropy::SplitHuf,
+        LossyEntropy::TernaryHuf if trellis::huf_rate(cfg) => LossyEntropy::TernaryHuf,
+        _ => LossyEntropy::RunLevel,
+    };
+    let pilot_hist_mode = if sel_opts.trellis {
+        pilot_trellis_entropy
     } else {
-        split
+        entropy
     };
 
     struct PilotA {
@@ -289,7 +296,7 @@ fn run_two_pass_pilot(
             Ok::<PilotA, Error>(PilotA {
                 map: adaptive_rdo::MapBitStats::default(),
                 flags: adaptive_rdo::FlagStats::default(),
-                hist: TokenHistogram::new(want_pilot_huf),
+                hist: TokenHistogram::for_mode(pilot_hist_mode),
             })
         },
         |acc, sc| {
@@ -315,7 +322,7 @@ fn run_two_pass_pilot(
 
     let mut map_stats = adaptive_rdo::MapBitStats::default();
     let mut flag_stats = adaptive_rdo::FlagStats::default();
-    let mut pilot_hist = TokenHistogram::new(want_pilot_huf);
+    let mut pilot_hist = TokenHistogram::for_mode(pilot_hist_mode);
     for p in parts_a {
         let p = p?;
         map_stats.merge(&p.map);
@@ -329,11 +336,11 @@ fn run_two_pass_pilot(
         && (forced || xyb)
     {
         t_set.passes = 1;
-        let pilot_pass = pilot_hist.trellis_pass(&t_set, cfg, effort, pilot_huf_model);
+        let pilot_pass = pilot_hist.trellis_pass(&t_set, cfg, effort, pilot_trellis_entropy);
         let parts_b = crate::par::par_fold(
             &stripes,
             cfg.threads,
-            || Ok::<TokenHistogram, Error>(TokenHistogram::new(split)),
+            || Ok::<TokenHistogram, Error>(TokenHistogram::for_mode(entropy)),
             |acc, sc| {
                 let Ok(hist) = acc else { return };
                 let selected = match pilot_sel.stripe_with_lambda(
@@ -383,13 +390,13 @@ fn run_two_pass_pilot(
                 }
             },
         );
-        let mut learned_hist = TokenHistogram::new(split);
+        let mut learned_hist = TokenHistogram::for_mode(entropy);
         for p in parts_b {
             learned_hist.merge(p?);
         }
-        learned_hist.selector_coder(cfg, effort, split)
+        learned_hist.selector_coder(cfg, effort, entropy)
     } else {
-        pilot_hist.selector_coder(cfg, effort, split)
+        pilot_hist.selector_coder(cfg, effort, entropy)
     };
 
     superblock::select::apply_with_learned(

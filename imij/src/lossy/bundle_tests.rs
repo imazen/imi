@@ -47,6 +47,10 @@ fn artifacts() -> Vec<(&'static str, Vec<u8>)> {
         ("`imij/src/bits.rs`", lf(include_bytes!("../bits.rs"))),
         ("`imij/src/lossy/coef.rs`", lf(include_bytes!("coef.rs"))),
         ("`imij/src/lossy/huf.rs`", lf(include_bytes!("huf.rs"))),
+        (
+            "`imij/src/lossy/ternary.rs`",
+            lf(include_bytes!("ternary.rs")),
+        ),
         ("`imij/src/lossy/dct.rs`", lf(include_bytes!("dct.rs"))),
         ("`imij/src/lossy/color.rs`", lf(include_bytes!("color.rs"))),
         ("`imij/src/lossy/qybr.rs`", lf(include_bytes!("qybr.rs"))),

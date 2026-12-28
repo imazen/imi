@@ -73,8 +73,8 @@ pub(in crate::lossy) struct Opts {
     /// plane, `Some(Some(m))` (lab) the planes of `m` in every eligible
     /// parent, `None` never.
     pub small: Option<Option<u8>>,
-    /// Price split-Huffman coding instead of run-level.
-    pub split_huf: bool,
+    /// Entropy coder priced during partition selection.
+    pub entropy: LossyEntropy,
     /// The 4x4 forward transform ([`small::forward_cfg`]).
     pub forward: fn(&[f32; 64]) -> [f32; 64],
     /// The split choice's distortion weight, relative to the merge
@@ -144,7 +144,7 @@ pub(in crate::lossy) fn apply_with_lambda(
         group_bw,
         cfg,
         price_effort(effort, opts),
-        opts.split_huf,
+        opts.entropy,
     );
     apply_with_learned(
         stripes, rows, pw, group_bw, steps, round, cfg, coder, None, None, lambda_map, opts, stop,
@@ -242,32 +242,11 @@ impl Selector {
     }
 
     /// The selector under prices from the units' run-level token counts
-    /// `hist` (`nraw * ALPHA`, context-major) or split-Huffman frequencies
-    /// `freqs` (pass-1 coefficients, codes 0 for parents that may not merge
-    /// or split), as [`apply`] prices them from the units.
+    /// Builds a selector from a full [`TokenHistogram`] (supports
+    /// `RunLevel`, `SplitHuf`, and `TernaryHuf`).
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::lossy) fn from_counts(
-        hist: &[u64],
-        freqs: &crate::lossy::trellis::Freqs,
-        pw: usize,
-        group_bw: usize,
-        steps: &[[f32; 64]; NCH],
-        round: f32,
-        cfg: &LossyConfig,
-        effort: crate::effort::Effort,
-        opts: Opts,
-    ) -> Self {
-        Self::from_counts_learned(
-            hist, freqs, pw, group_bw, steps, round, cfg, effort, opts, None, None,
-        )
-    }
-
-    /// [`Self::from_counts`] with empirical partition-map and 4x4-flag tables
-    /// learned from a streaming or parallel pilot pass.
-    #[allow(clippy::too_many_arguments)]
-    pub(in crate::lossy) fn from_counts_learned(
-        hist: &[u64],
-        freqs: &crate::lossy::trellis::Freqs,
+    pub(in crate::lossy) fn from_histogram_learned(
+        hist: &TokenHistogram,
         pw: usize,
         group_bw: usize,
         steps: &[[f32; 64]; NCH],
@@ -278,7 +257,7 @@ impl Selector {
         learned_map: Option<crate::lossy::adaptive_rdo::MapBitTable>,
         learned_flags: Option<crate::lossy::adaptive_rdo::LearnedFlags>,
     ) -> Self {
-        let coder = Coder::of_counts(hist, freqs, cfg, price_effort(effort, opts), opts.split_huf);
+        let coder = hist.selector_coder(cfg, price_effort(effort, opts), opts.entropy);
         Self::new_learned(
             coder,
             pw,
