@@ -37,12 +37,17 @@ pub(crate) fn front_payload(
     Ok(payload)
 }
 
-pub(crate) fn front_directory(file: &[u8], max_encoded_bytes: usize) -> Result<Vec<u8>, Error> {
+pub(crate) fn front_directory_with_provider(
+    file: &[u8],
+    max_encoded_bytes: usize,
+    provider: Option<alloc::sync::Arc<dyn crate::HashProvider>>,
+) -> Result<Vec<u8>, Error> {
     if file.len() > max_encoded_bytes {
         return Err(Error::TooLarge);
     }
     let session =
-        DecodeSession::new(DecodePolicy::default().with_output_limits(crate::Limits::NONE));
+        DecodeSession::new(DecodePolicy::default().with_output_limits(crate::Limits::NONE))
+            .with_optional_hash_provider(provider.clone());
     let parsed = super::file::parse_file(file, &session)?;
     let mut setup = ByteReader::new(parsed.data);
     let length = setup.var_usize()?;
@@ -81,7 +86,7 @@ pub(crate) fn front_directory(file: &[u8], max_encoded_bytes: usize) -> Result<V
         }
     }
     if summed {
-        output = crate::checksum::refinish(output)?;
+        output = crate::checksum::refinish_with_provider(output, provider.as_deref())?;
     }
     if output.len() > max_encoded_bytes {
         return Err(Error::TooLarge);

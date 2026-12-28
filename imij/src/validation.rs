@@ -120,7 +120,7 @@ struct ImageContext<'a> {
     inherited: Option<&'a ImageInfo>,
     single: bool,
     retain: bool,
-    checksum: Option<(usize, Digest)>,
+    checksum: Option<(usize, Digest, crate::pixelsum::Version)>,
 }
 #[derive(Clone)]
 struct Reference {
@@ -231,12 +231,14 @@ impl<S: Read + Write + Seek> Validator<'_, S> {
         raster: &Raster,
         ordinal: u64,
         algo: HashAlgorithm,
+        version: crate::pixelsum::Version,
     ) -> Result<Digest, Error> {
         let rb = raster.info.row_bytes();
         let mut row = Vec::new();
         row.try_reserve_exact(rb).map_err(|_| Error::TooLarge)?;
         row.resize(rb, 0);
-        let mut hash = crate::pixelsum::Raster::new(algo, &raster.info, ordinal)?;
+        let mut hash =
+            crate::pixelsum::Raster::new_with_version(version, algo, &raster.info, ordinal, None)?;
         self.scratch
             .seek(SeekFrom::Start(raster.offset()?))
             .map_err(|_| Error::Read)?;
@@ -252,8 +254,11 @@ impl<S: Read + Write + Seek> Validator<'_, S> {
         raster: &Raster,
         ordinal: usize,
     ) -> Result<(), Error> {
+        let Some(version) = table.version() else {
+            return Ok(());
+        };
         if let Some(expected) = table.expected(ordinal)? {
-            if self.digest(raster, ordinal as u64, expected.algorithm())? != expected {
+            if self.digest(raster, ordinal as u64, expected.algorithm(), version)? != expected {
                 return Err(crate::pixelsum::MISMATCH);
             }
             self.report.pixel_checksums += 1;
@@ -320,7 +325,21 @@ impl<S: Read + Write + Seek> Validator<'_, S> {
         let pixel_table = if pixel_bytes.is_empty() {
             crate::pixelsum::Table::Absent
         } else {
-            crate::pixelsum::parse(&pixel_bytes)?
+            let parsed = crate::pixelsum::parse(&pixel_bytes)?;
+            match parsed {
+                crate::pixelsum::Table::Absent | crate::pixelsum::Table::Skipped => {}
+                crate::pixelsum::Table::Unknown => {
+                    return Err(Error::Unsupported("unsupported pixel checksum"));
+                }
+                crate::pixelsum::Table::Known(_, algo, _) => {
+                    if !algo.is_supported(None)? {
+                        return Err(Error::Unsupported(
+                            "pixel checksum algorithm requires a HashProvider",
+                        ));
+                    }
+                }
+            }
+            parsed
         };
         let anim = if let Some(c) = scan.chunk(&chunks::ANIM) {
             Some(scan.bytes(source, c, self.limits.max_header_bytes)?)
@@ -347,8 +366,14 @@ impl<S: Read + Write + Seek> Validator<'_, S> {
         };
         let own_check = crate::pixelsum::RowCheck::new(pixel_table, &info)?;
         let parent_check = checksum
-            .map(|(ordinal, digest)| {
-                crate::pixelsum::RowCheck::for_digest(digest, &info, ordinal as u64)
+            .map(|(ordinal, digest, version)| {
+                crate::pixelsum::RowCheck::for_digest_with_version(
+                    version,
+                    digest,
+                    &info,
+                    ordinal as u64,
+                    None,
+                )
             })
             .transpose()?;
         let check_count = u64::from(own_check.is_some()) + u64::from(parent_check.is_some());
@@ -484,7 +509,13 @@ impl<S: Read + Write + Seek> Validator<'_, S> {
                             if &earlier.info != child_info {
                                 return Err(Error::Corrupt("reference pixel description differs"));
                             }
-                            if self.digest(earlier, index, expected.algorithm())? != expected {
+                            if self.digest(
+                                earlier,
+                                index,
+                                expected.algorithm(),
+                                crate::pixelsum::Version::V2,
+                            )? != expected
+                            {
                                 return Err(Error::Corrupt("reference checksum mismatch"));
                             }
                             self.report.reference_checksums += 1;
@@ -541,8 +572,12 @@ impl<S: Read + Write + Seek> Validator<'_, S> {
                                 || child_info.height != primary.info.height);
                         let checksum = if compose {
                             None
+                        } else if let Some(version) = table.version() {
+                            table
+                                .expected(ordinal)?
+                                .map(|digest| (ordinal, digest, version))
                         } else {
-                            table.expected(ordinal)?.map(|digest| (ordinal, digest))
+                            None
                         };
                         let decoded = self.image(
                             &mut child,

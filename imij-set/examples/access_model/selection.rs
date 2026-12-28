@@ -159,7 +159,13 @@ impl<S: ReadAt + Clone> PyramidReader<S> {
                 .read_many_at(&mut reads)
                 .map_err(io::Error::other)?;
             for (entry, bytes) in entries.iter().zip(&encoded) {
-                if entry.checksum().algorithm().digest(bytes) != entry.checksum() {
+                if entry
+                    .checksum()
+                    .algorithm()
+                    .try_digest(bytes, None)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?
+                    != entry.checksum()
+                {
                     return Err(invalid("pyramid entry checksum"));
                 }
             }

@@ -1211,6 +1211,14 @@ impl PlanarImage {
     pub fn plane_slices(&self) -> Vec<PlaneSlice<'_>> {
         self.planes.iter().map(PlaneBuffer::as_slice).collect()
     }
+
+    pub(crate) fn try_clone(&self) -> Result<Self, Error> {
+        let mut dst = Self::zeroed(self.info.clone())?;
+        for (d, s) in dst.planes.iter_mut().zip(&self.planes) {
+            d.data.copy_from_slice(&s.data);
+        }
+        Ok(dst)
+    }
 }
 
 /// Parsed Option A planar `DATA` framing.
@@ -1668,11 +1676,12 @@ pub(crate) fn encode_planar_with_configs_raw(
     } else {
         crate::container::put_data(&mut out, &data);
     }
-    crate::checksum::finish_file(
+    crate::checksum::finish_file_with_provider(
         out,
         plane_configs[0]
             .checksum()
             .then_some(plane_configs[0].hash_algorithm()),
+        plane_configs[0].hash_provider(),
     )
 }
 
@@ -1746,18 +1755,16 @@ pub(crate) fn decode_planar_with_session_raw<C: Fn() -> bool + Sync>(
             session,
         )?;
     }
-    if let Some(expected) = file.pixelsum.expected(0)? {
+    if matches!(file.pixelsum, crate::pixelsum::Table::Known(..)) {
         let slices = image.plane_slices();
-        let got = crate::pixelsum::digest_planar_checked(
-            expected.algorithm(),
-            &planar,
+        file.pixelsum.verify_planar_checked_with_provider(
             0,
+            &planar,
             &slices,
-            &mut || session.adapter_work(64 * 1024),
+            1,
+            session.hash_provider(),
+            || session.adapter_work(64 * 1024),
         )?;
-        if got != expected {
-            return Err(crate::pixelsum::MISMATCH);
-        }
     }
     Ok(image)
 }
@@ -1821,12 +1828,16 @@ pub(crate) fn decode_planar_threads_raw(
         }
         Ok(())
     })?;
-    if let Some(expected) = file.pixelsum.expected(0)? {
+    if matches!(file.pixelsum, crate::pixelsum::Table::Known(..)) {
         let slices = image.plane_slices();
-        let got = crate::pixelsum::digest_planar(expected.algorithm(), &planar, 0, &slices)?;
-        if got != expected {
-            return Err(crate::pixelsum::MISMATCH);
-        }
+        file.pixelsum.verify_planar_checked_with_provider(
+            0,
+            &planar,
+            &slices,
+            threads,
+            session.hash_provider(),
+            || Ok(()),
+        )?;
     }
     Ok(image)
 }

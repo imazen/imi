@@ -34,15 +34,7 @@ fn results<C: Fn() -> bool + Sync>(
     if list.is_empty() {
         return Ok(Vec::new());
     }
-    let known = list.iter().filter(|d| d.algorithm().is_some()).count();
-    session.adapter_work(
-        u128::from(local.width)
-            * u128::from(local.height)
-            * local.bytes_per_pixel() as u128
-            * known as u128,
-    )?;
-    let _hash_scratch = session.v4_working(PixelChecks::working_bytes(list) as u128)?;
-    let mut hash = PixelChecks::new(
+    let mut hash = PixelChecks::new_with_provider(
         list,
         scope,
         PixelCheckIdentity {
@@ -52,7 +44,15 @@ fn results<C: Fn() -> bool + Sync>(
             y: rect.y(),
         },
         &local,
+        session.hash_provider(),
     )?;
+    session.adapter_work(
+        u128::from(local.width)
+            * u128::from(local.height)
+            * local.bytes_per_pixel() as u128
+            * hash.active_count() as u128,
+    )?;
+    let _hash_scratch = session.v4_working(PixelChecks::working_bytes(list) as u128)?;
     use crate::parse::limits::Admission;
     hash.rows_checked(
         ImageRef::new(&pixels[at..], info.row_bytes(), &local),
@@ -86,8 +86,10 @@ pub fn add_scoped_checks<C: Fn() -> bool + Sync>(
         CheckScope::EncodedObject,
         CheckScope::EncodedTile,
     ] {
-        if checks.list(scope).iter().any(|d| d.algorithm().is_none()) {
-            return Err(Error::Unsupported("V4 encoder integrity suite"));
+        for d in checks.list(scope).iter() {
+            if !crate::StreamHasher::is_supported(d, session.hash_provider(), true)? {
+                return Err(Error::Unsupported("V4 encoder integrity suite"));
+            }
         }
     }
     if checks.owned()?.is_none() {
@@ -200,7 +202,14 @@ pub fn add_scoped_checks<C: Fn() -> bool + Sync>(
     let mut r = ByteReader::new(data);
     let setup_bytes = r.var_usize()?;
     let old_setup = r.bytes(setup_bytes)?;
-    let old_context = SetupContext::from_image_declaration(&info, coding, color, old_setup)?;
+    let old_context = SetupContext::from_image_declaration_for_checks(
+        &info,
+        coding,
+        color,
+        old_setup,
+        old_checks.as_deref(),
+        session.hash_provider(),
+    )?;
     let old_checks_len = old_checks.as_ref().map_or(0, |c| c.bytes().len());
     let base_setup = old_setup
         .get(..old_setup.len().saturating_sub(old_checks_len))
@@ -208,7 +217,14 @@ pub fn add_scoped_checks<C: Fn() -> bool + Sync>(
     let mut setup = Vec::new();
     extend(&mut setup, base_setup, max_encoded_bytes)?;
     extend(&mut setup, checks.bytes(), max_encoded_bytes)?;
-    let context = SetupContext::from_image_declaration(&info, coding, color, &setup)?;
+    let context = SetupContext::from_image_declaration_for_checks(
+        &info,
+        coding,
+        color,
+        &setup,
+        Some(&checks),
+        session.hash_provider(),
+    )?;
     let group_kind = if coding == Coding::Lossless {
         crate::registry::UNIT_STRIPE
     } else {
@@ -221,7 +237,8 @@ pub fn add_scoped_checks<C: Fn() -> bool + Sync>(
         &setup,
         max_encoded_bytes,
     )?
-    .with_checks(checks.clone(), group_kind);
+    .with_checks(checks.clone(), group_kind)
+    .with_hash_provider(session.shared_hash_provider());
     let objects = &data[objects_at..];
     let mut reader = TileReader::new(layout, ObjectIntegrity::None, old_context, limits, session)
         .with_checks(old_checks);
@@ -322,7 +339,7 @@ pub fn add_scoped_checks<C: Fn() -> bool + Sync>(
     }
     super::emit::extend_chunk(&mut output, b"uIDX", &converted.index, max_encoded_bytes)?;
     if summed {
-        output = crate::checksum::refinish(output)?;
+        output = crate::checksum::refinish_with_provider(output, session.hash_provider())?;
     }
     if output.len() > max_encoded_bytes {
         return Err(Error::TooLarge);

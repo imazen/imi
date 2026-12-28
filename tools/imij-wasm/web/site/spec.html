@@ -565,7 +565,7 @@
       <nav class="paths" aria-label="Start reading">
         <a href="#guide-reading-imi-images-and-archives">Guide</a>
         <a href="#v4-overview">Image layout</a>
-        <a href="#set-imij-set-version-2-experimental-not-frozen">Find an archive entry</a>
+        <a href="#set-imij-set-version-3-tamper-evident-versioned-archive">Find an archive entry</a>
         <a href="#diag-examples">See example bytes</a>
         <a href="#imi-metadata-and-attachments">Blob metadata</a>
         <a href="#glossary">Glossary</a>
@@ -581,14 +581,18 @@
 <a href="#guide-decode-a-group" data-terms="" class="level-2">Decode a group</a>
 <a href="#guide-find-a-file-or-measurement-in-an-archive" data-terms="" class="level-2">Find a file or measurement in an archive</a>
 <a href="#guide-implement-the-format" data-terms="" class="level-2">Implement the format</a>
-<a href="#set-imij-set-version-2-experimental-not-frozen" data-terms="" class="level-1">IMIJ-set version 2 — experimental, not frozen</a>
+<a href="#set-imij-set-version-3-tamper-evident-versioned-archive" data-terms="" class="level-1">IMIJ-set version 3 — tamper-evident versioned archive</a>
 <a href="#set-metadata-for-any-blob" data-terms="" class="level-2">Metadata for any blob</a>
+<a href="#set-four-facet-image-digest-attributes-imij-digest" data-terms="" class="level-3">Four-facet image digest attributes (imij.digest.*)</a>
 <a href="#set-commit-footer" data-terms="IMIJSET" class="level-2">Commit footer</a>
+<a href="#set-version-3-self-describing-full-width-footer-imijset-x03" data-terms="" class="level-3">Version 3 self-describing full-width footer (IMIJSET\x03)</a>
+<a href="#set-optional-commit-meta-cbor-blob-and-detached-di-signatures" data-terms="" class="level-3">Optional commit_meta CBOR blob and detached DI signatures</a>
+<a href="#set-retired-versions-imijset-x01-and-imijset-x02" data-terms="" class="level-3">Retired versions (IMIJSET\x01 and IMIJSET\x02)</a>
 <a href="#set-index-pages" data-terms="" class="level-2">Index pages</a>
 <a href="#set-branch-child-descriptors" data-terms="" class="level-3">Branch child descriptors</a>
 <a href="#set-leaf-columns" data-terms="" class="level-3">Leaf columns</a>
 <a href="#set-packed-index-pages" data-terms="" class="level-3">Packed index pages</a>
-<a href="#set-appending-and-scale" data-terms="" class="level-2">Appending and scale</a>
+<a href="#set-appending-time-travel-and-scale" data-terms="" class="level-2">Appending, time-travel, and scale</a>
 <a href="#set-retired-leaf-kind-3" data-terms="" class="level-2">Retired leaf kind 3</a>
 <a href="#imi-metadata-and-attachments" data-terms="BlobMetadata" class="level-1">Metadata and attachments</a>
 <a href="#imi-choosing-a-field" data-terms="" class="level-2">Choosing a field</a>
@@ -742,7 +746,10 @@
 <a href="#imi-file-and-pixel-checksums" data-terms="" class="level-1">File and pixel checksums</a>
 <a href="#imi-1-4-file-checksum-csum" data-terms="cSUM" class="level-3">1.4 File checksum (cSUM)</a>
 <a href="#imi-1-4-1-decoded-bitmap-checksum-psum" data-terms="pSUM" class="level-3">1.4.1 Decoded bitmap checksum (pSUM)</a>
+<a href="#imi-version-2-canonical-tree-digest-normative-for-all-writers" data-terms="" class="level-4">Version 2 canonical tree digest (normative for all writers)</a>
+<a href="#imi-legacy-version-1-linear-digest-read-only-compatibility" data-terms="" class="level-4">Legacy version 1 linear digest (read-only compatibility)</a>
 <a href="#imi-1-4-2-digest-algorithms" data-terms="" class="level-3">1.4.2 Digest algorithms</a>
+<a href="#imi-1-4-3-four-facet-canonical-image-identity" data-terms="" class="level-3">1.4.3 Four-facet canonical image identity</a>
 <a href="#v4-group-and-tile-checks" data-terms="" class="level-1">Group and tile checks</a>
 <a href="#v4-6-1-counted-scoped-checks" data-terms="scoped_checks" class="level-3">6.1 Counted scoped checks</a>
 <a href="#imi-conformance-artifacts" data-terms="" class="level-1">Conformance artifacts</a>
@@ -959,15 +966,15 @@
 </tbody>
 </table></div>
 <h3 id="guide-find-a-file-or-measurement-in-an-archive">Find a file or measurement in an archive <a class="permalink" aria-label="Link to this section" href="#guide-find-a-file-or-measurement-in-an-archive">#</a></h3>
-<p>Start with the last 136 bytes of an <code>.imijset</code> file. The footer locates the root <a class="term" href="#term-index-page" title="One independently addressable part of an archive index. A page can be a branch or a leaf.">index page</a> that maps numeric keys to <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> offsets, lengths, <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digests</a>, and metadata.</p>
+<p>Start with the trailing 16-byte EOF trailer of an <code>.imijset</code> file (<code><a class="term" href="#set-commit-footer" title="Commit footer">IMIJSET</a>\x03</code>), which names the exact commit footer length (<code>68..=1024</code> bytes). The footer locates the root <a class="term" href="#term-index-page" title="One independently addressable part of an archive index. A page can be a branch or a leaf.">index page</a> that maps numeric keys to <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> offsets, lengths, full-width <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digests</a>, and metadata, and hash-chains previous generations.</p>
 <ul>
-<li><a href="#set-imij-set-version-2-experimental-not-frozen">Archive index (<code>IMIJSET\x02</code>)</a> — commit footer, kind-6 <a class="term" href="#term-branch" title="An index page that routes a lookup to a child using each child’s largest key.">branches</a>, <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> columns, and kind-8 <a class="term" href="#pack-minlz-block" title="MinLZ block">MinLZ</a> packed pages.</li>
+<li><a href="#set-imij-set-version-3-tamper-evident-versioned-archive">Archive index (<code>IMIJSET\x03</code>)</a> — hash-chained commit footer, tombstones (kind 9), <code>commit_meta</code> + detached signatures, kind-6 <a class="term" href="#term-branch" title="An index page that routes a lookup to a child using each child’s largest key.">branches</a>, <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> columns, and kind-8 <a class="term" href="#pack-minlz-block" title="MinLZ block">MinLZ</a> packed pages.</li>
 <li><a href="#imi-metadata-and-attachments">Metadata &amp; attachments</a> — shared typed maps, <code><a class="term" href="#imi-image-attributes" title="Image attributes">kVAL</a></code>, <code><a class="term" href="#imi-smdt-structured-metadata" title="sMDT: structured metadata">sMDT</a></code>, <code><a class="term" href="#v4-metadata-limits-and-compression" title="Metadata limits and compression">mCMP</a></code>, and <code><a class="term" href="#imi-sequence-defaults-sdef" title="Sequence defaults (sDEF)">sDEF</a></code>.</li>
 <li><a href="#set-archive-extensions-and-profiles">Archive extensions</a> — governed scopes, sequence seek <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a> (<code><a class="term" href="#set-optional-sequence-seek-blob" title="Optional sequence seek blob">IMIJSEQ</a>\x05</code>), flat pyramids (<code>IMIJPAT\x01</code>), and IQA catalogs.</li>
 </ul>
 <h3 id="guide-implement-the-format">Implement the format <a class="permalink" aria-label="Link to this section" href="#guide-implement-the-format">#</a></h3>
 <p>Use <a href="#imi-primitive-encodings-and-registries">primitive encodings and registries</a> for <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">varints</a>, feature bits, and <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> IDs. The <a href="#imi-conformance-artifacts">normative bundle</a> pins exact XXH3-128 <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digests</a> for <code>bank1.bin</code> and the reference tables. <a href="#imi-encoder-guidance">Encoder guidance</a> describes optional encoder heuristics.</p>
-</article><article data-source="imij-set/FORMAT.md"><h2 id="set-imij-set-version-2-experimental-not-frozen">IMIJ-set version 2 — experimental, not frozen <a class="permalink" aria-label="Link to this section" href="#set-imij-set-version-2-experimental-not-frozen">#</a></h2>
+</article><article data-source="imij-set/FORMAT.md"><h2 id="set-imij-set-version-3-tamper-evident-versioned-archive">IMIJ-set version 3 — tamper-evident versioned archive <a class="permalink" aria-label="Link to this section" href="#set-imij-set-version-3-tamper-evident-versioned-archive">#</a></h2>
 
 <div class="wire-box b-archive" style="margin:16px 0 16px">
   <div class="wire-label">.imijset File</div>
@@ -984,16 +991,16 @@
         </div>
       </div>
     </div>
-    <div class="wire-field b-commit" style="flex:0 0 140px">
-      <span class="f-label">Tail Commit</span>
-      <span class="f-size">136 bytes @ commit end</span>
-      <span class="f-val">root, count, gen</span>
-      <span class="f-label" style="color:#4ade80;font-weight:700">XXH3-128</span>
+    <div class="wire-field b-commit" style="flex:0 0 160px">
+      <span class="f-label">Tail Commit (v3)</span>
+      <span class="f-size">self-len + 16 B trailer</span>
+      <span class="f-val">root, prev hash, gen</span>
+      <span class="f-label" style="color:#4ade80;font-weight:700">full-width <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a></span>
     </div>
   </div>
 </div>
 <div class="detail-box" style="margin:0 0 16px;padding:10px 16px">
-  <strong style="color:#4ade80">XXH3-128</strong> integrity: the footer checks its own fields with an accidental-corruption checksum and names the root page <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a>. Pages and <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a> are checked as they are read; opening the archive does not verify every descendant. Version 2 footers (<code><a class="term" href="#set-commit-footer" title="Commit footer">IMIJSET</a>\x02</code>, 136 bytes) are the active format; historical version 1 footers (<code>IMIJSET\x01</code>, 80 bytes) are retired and fail closed.
+  <strong style="color:#4ade80">Tamper-evident v3</strong> integrity: each variable-length footer (<code><a class="term" href="#set-commit-footer" title="Commit footer">IMIJSET</a>\x03</code>, 68–1024 B including its 16 B EOF trailer) stores full-width digests (<code>XXH3-128</code>, <code>BLAKE3-256</code>, or DI <code>SHA-256/384/512</code>), names the root page digest, and hash-chains the previous generation's footer. Pages and <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a> are checked as they are read; opening does not verify every descendant. Historical <code>IMIJSET\x01</code> (80 B) and retired <code>IMIJSET\x02</code> (136 B) footers fail closed; rewrite v2 archives to v3 with <code>imij-set upgrade-v2</code>.
 </div>
 <div class="wire-box b-morton" style="margin:0 0 24px">
   <div class="wire-label">Key 0: Pyramid Catalog (IMIJPAT\x01)</div>
@@ -1010,10 +1017,10 @@
   <p class="atlas-note" style="margin:8px 0 0;padding:0 8px">Spatial access: <code>base_key + morton_2d(tx, ty)</code> clusters 2D viewports into contiguous <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> ranges for O(log n) lookups.</p>
 </div>
 <p><a href="#guide-reading-imi-images-and-archives">Format guide</a></p>
-<p>An IMIJ-set stores whole images and other byte sequences, called <strong><a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a></strong>. The index maps numeric keys to blobs. To find one image, start at the end of the archive.</p>
-<p><figure class="spec-svg-diagram" aria-label="IMIJ-Set v2 archive layout, B-tree index, and extensions"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 350" role="img" aria-labelledby="svg-imijset-layout-2-title svg-imijset-layout-2-desc">
-  <title id="svg-imijset-layout-2-title">IMIJ-Set v2 Archive Layout, B-Tree Index, and Pyramid/Sequence Extensions</title>
-  <desc>Append-only IMIJ-set v2 file layout with kind-6 <a class="term" href="#term-branch" title="An index page that routes a lookup to a child using each child’s largest key.">branches</a>, kind-8 MinLZ-packed <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> pages, 136-byte <a class="term" href="#set-commit-footer" title="Commit footer">IMIJSET</a>\x02 tail commit footer, and pyramid/sequence <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a>.</desc>
+<p>An IMIJ-set stores whole images and other byte sequences, called <strong><a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a></strong>. The index maps numeric keys to blobs across append-only, cryptographically hash-chained generations. To find one image, start at the end of the archive.</p>
+<p><figure class="spec-svg-diagram" aria-label="IMIJ-Set v3 archive layout, B-tree index, and extensions"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 350" role="img" aria-labelledby="svg-imijset-layout-2-title svg-imijset-layout-2-desc">
+  <title id="svg-imijset-layout-2-title">IMIJ-Set v3 Archive Layout, B-Tree Index, and Pyramid/Sequence Extensions</title>
+  <desc>Append-only tamper-evident IMIJ-set v3 file layout with kind-6 <a class="term" href="#term-branch" title="An index page that routes a lookup to a child using each child’s largest key.">branches</a>, kind-9 tombstone <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaves</a>, kind-8 MinLZ-packed pages, optional signed commit_meta <a class="term" href="#imi-smdt-structured-metadata" title="sMDT: structured metadata">CBOR</a>, hash-chained full-width <a class="term" href="#set-commit-footer" title="Commit footer">IMIJSET</a>\x03 tail commit footer, and pyramid/sequence <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a>.</desc>
   <defs>
     <style>
       .bg { fill: #0f172a; }
@@ -1033,36 +1040,36 @@
     </marker>
   </defs>
   <rect class="bg" width="960" height="350" rx="12"/>
-  <text x="24" y="34" class="title">IMIJ-Set v2 (.imijset): Append-Only Keyed Archive &amp; Pyramid/Sequence Extensions</text>
-  <text x="24" y="53" class="sub">Start at EOF − 136 bytes · footer verifies itself + root page <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> · keys map directly to .imi blobs or catalogs</text>
+  <text x="24" y="34" class="title">IMIJ-Set v3 (.imijset): Tamper-Evident Versioned Archive &amp; Extensions</text>
+  <text x="24" y="53" class="sub">Start at EOF − 16 B trailer ("IMIJSET\x03", len, flags) · full-width root + prev_footer_digest hash chain + optional signed commit_meta</text>
 
   <!-- Main archive file -->
   <rect class="panel" x="20" y="68" width="920" height="130" rx="10"/>
-  <text x="34" y="88" class="sub">APPEND-ONLY ARCHIVE STREAM (<a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segments</a> chain via prev_end; earlier generations remain intact)</text>
+  <text x="34" y="88" class="sub">APPEND-ONLY HASH-CHAINED STREAM (generations chain via prev_end + prev_footer_digest; time-travel intact)</text>
 
-  <rect class="blob" x="34" y="100" width="232" height="84" rx="6"/>
-  <text x="150" y="122" text-anchor="middle" class="lbl">Blob Payloads</text>
-  <text x="150" y="140" text-anchor="middle" class="sz">Key 0: optional catalog</text>
-  <text x="150" y="156" text-anchor="middle" class="sz">Keys 1..N: .imi files /</text>
-  <text x="150" y="172" text-anchor="middle" class="sz">sidecars / attachments</text>
+  <rect class="blob" x="34" y="100" width="222" height="84" rx="6"/>
+  <text x="145" y="122" text-anchor="middle" class="lbl">Blob Payloads</text>
+  <text x="145" y="140" text-anchor="middle" class="sz">Key 0: optional catalog</text>
+  <text x="145" y="156" text-anchor="middle" class="sz">Keys 1..N: .imi files /</text>
+  <text x="145" y="172" text-anchor="middle" class="sz">4-facet indexed / sidecars</text>
 
-  <rect class="idx" x="276" y="100" width="218" height="84" rx="6"/>
-  <text x="385" y="122" text-anchor="middle" class="lbl">Leaf Pages (kind 0/2/7/8)</text>
-  <text x="385" y="140" text-anchor="middle" class="sz">Columnar: keys, offsets,</text>
-  <text x="385" y="156" text-anchor="middle" class="sz">lengths, prefixes, digests,</text>
-  <text x="385" y="172" text-anchor="middle" class="sz">summaries (kind 8 = <a class="term" href="#pack-minlz-block" title="MinLZ block">MinLZ</a>)</text>
+  <rect class="idx" x="266" y="100" width="218" height="84" rx="6"/>
+  <text x="375" y="122" text-anchor="middle" class="lbl">Leaves (kind 0/2/7/9/8)</text>
+  <text x="375" y="140" text-anchor="middle" class="sz">Columnar + imij.<a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a>.*</text>
+  <text x="375" y="156" text-anchor="middle" class="sz">kind 9 = tombstones</text>
+  <text x="375" y="172" text-anchor="middle" class="sz">kind 8 = <a class="term" href="#pack-minlz-block" title="MinLZ block">MinLZ</a> packed</text>
 
-  <rect class="idx" x="504" y="100" width="210" height="84" rx="6"/>
-  <text x="609" y="122" text-anchor="middle" class="lbl">Branch Pages (kind 6/8)</text>
-  <text x="609" y="140" text-anchor="middle" class="sz">Max key, offset, length,</text>
-  <text x="609" y="156" text-anchor="middle" class="sz">child digest + W/H, <a class="term" href="#term-cicp" title="Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range.">CICP</a>,</text>
-  <text x="609" y="172" text-anchor="middle" class="sz">filename range pruning</text>
+  <rect class="idx" x="494" y="100" width="206" height="84" rx="6"/>
+  <text x="597" y="122" text-anchor="middle" class="lbl">Branches (kind 6/8)</text>
+  <text x="597" y="140" text-anchor="middle" class="sz">Max key, offset, length,</text>
+  <text x="597" y="156" text-anchor="middle" class="sz">full child digest + W/H,</text>
+  <text x="597" y="172" text-anchor="middle" class="sz"><a class="term" href="#term-cicp" title="Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range.">CICP</a> &amp; filename pruning</text>
 
-  <rect class="ftr" x="724" y="100" width="202" height="84" rx="6"/>
-  <text x="825" y="120" text-anchor="middle" class="lbl">Tail Footer (136 B)</text>
-  <text x="825" y="138" text-anchor="middle" class="sz">magic: "IMIJSET\x02"</text>
-  <text x="825" y="154" text-anchor="middle" class="sz">root_off/len + root_digest</text>
-  <text x="825" y="170" text-anchor="middle" class="sz">entries, gen, algo, ftr_digest</text>
+  <rect class="ftr" x="710" y="100" width="216" height="84" rx="6"/>
+  <text x="818" y="118" text-anchor="middle" class="lbl">Tail Footer (v3, self-len)</text>
+  <text x="818" y="135" text-anchor="middle" class="sz">root + prev_footer digest</text>
+  <text x="818" y="151" text-anchor="middle" class="sz">optional commit_meta + sigs</text>
+  <text x="818" y="167" text-anchor="middle" class="sz">trailer: "IMIJSET\x03"+len+flags</text>
 
   <!-- Extensions -->
   <rect class="panel" x="20" y="212" width="920" height="122" rx="10"/>
@@ -1077,93 +1084,211 @@
   <text x="706" y="264" text-anchor="middle" class="lbl">Sidecar · Sequence Seek Index ("<a class="term" href="#set-optional-sequence-seek-blob" title="Optional sequence seek blob">IMIJSEQ</a>\x05")</text>
   <text x="706" y="282" text-anchor="middle" class="sz">96-byte header + fixed-stride <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">records</a> (<a class="term" href="#imi-1-3-frames-and-pages-anim-fram" title="1.3 Frames and pages (aNIM, fRAM)">fRAM</a> off/len, prior ordinal)</text>
   <text x="706" y="299" text-anchor="middle" class="sz">O(1) seek into multi-frame .imi with ordinal-bound record digests</text>
-</svg><figcaption>IMIJ-Set v2 archive layout, B-tree index, and extensions</figcaption></figure></p>
+</svg><figcaption>IMIJ-Set v3 archive layout, B-tree index, and extensions</figcaption></figure></p>
 <ol>
-<li>Read the last 136 bytes. The <a href="#set-commit-footer">commit footer</a> locates the root <a href="#set-index-pages">index page</a> of the newest <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a>.</li>
+<li>Read the trailing bytes (<code><a class="term" href="#set-commit-footer" title="Commit footer">IMIJSET</a>\x03</code> 16-byte EOF trailer names the exact <code>footer_len</code>). The <a href="#set-commit-footer">commit footer</a> authenticates itself, locates the root <a href="#set-index-pages">index page</a> of the newest <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a>, and hash-chains the previous generation's footer.</li>
 <li>At each <a href="#set-branch-child-descriptors">branch</a>, choose the first child whose maximum key is at least the requested key. For example, with maxima 20, 50 and 90, look for key 37 in the second child.</li>
-<li>Check the <a href="#set-leaf-columns">leaf</a> for an exact match. If the <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a> lacks the key, follow the footer chain to the preceding segment.</li>
-<li>Use the matching entry's offset and length to read just the <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a>. Verify each stored page before unpacking it and check the blob against its <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a>.</li>
+<li>Check the <a href="#set-leaf-columns">leaf</a> for an exact match. A tombstone <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> (<a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> kind 9) stops resolution and hides any older entry for that key. Otherwise, if the <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a> lacks the key, follow the hash-chained footer pointer to the preceding segment.</li>
+<li>Use the matching entry's offset and length to read just the <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a>. Verify each stored page before unpacking it and check the blob against its full-width <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a>.</li>
 </ol>
-<p>This is an outer format. It allocates no IMIJ feature bit or image <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> ID. Every current entry is an independent, byte-identical <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a>. Absolute offsets are u64; integers below are little-endian unless called unsigned <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">LEB128</a>. There is no leading header or per-blob framing. <a class="term" href="#term-index-page" title="One independently addressable part of an archive index. A page can be a branch or a leaf.">Index pages</a> may occur between blobs. Never concatenate or decode index bytes as part of an image.</p>
+<p>This is an outer format. It allocates no IMIJ feature bit or image <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> ID. Every current entry is an independent, byte-identical <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a>. Absolute offsets are u64; integers below are little-endian unless called unsigned <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">LEB128</a>. There is no leading header or per-blob framing. <a class="term" href="#term-index-page" title="One independently addressable part of an archive index. A page can be a branch or a leaf.">Index pages</a> and optional <code>commit_meta</code> blobs may occur between blobs. Never concatenate or decode index or commit-metadata bytes as part of an image.</p>
 <p>The archive is one logical byte stream. Its footer and page/<a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> offsets do not describe physical transport splitting; neither a part size nor a part count is stored in the archive. A separate transport manifest must map logical ranges to physical objects. Repartitioning identical archive bytes <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaves</a> the archive grammar, offsets and <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digests</a> unchanged. Part count and total logical length may be published after a forward writer commits its footer. Loose part files alone do not provide the mapping required by a random-access reader.</p>
-<p>Each append <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a> has an algorithm for its <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a>, <a class="term" href="#term-index-page" title="One independently addressable part of an archive index. A page can be a branch or a leaf.">index pages</a>, and footer. The footer names its IMIJ <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> algorithm ID (IMIJ SPEC 1.4.2). IDs 0 and 1 are XXH3-64 and XXH3-128 in upstream xxHash canonical big-endian wire order (<code>XXH64_canonicalFromHash</code> / <code>XXH128_canonicalFromHash</code>), with XXH3-128 as the writer default. The optional BLAKE3 and SHA-2 implementations enable IDs 2–6. A reader refuses algorithms its build does not support.</p>
-<p>Index <a class="term" href="#term-branch" title="An index page that routes a lookup to a child using each child’s largest key.">branches</a> and <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaves</a> store the algorithm's complete <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a>. A 32-byte fixed checksum slot stores the first <code>min(width, 32)</code> bytes in wire order. Unused bytes are zero and readers enforce that padding. A slot containing a prefix verifies those bytes of the declared algorithm's digest. This rule preserves existing files. Older readers reject <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segments</a> using the newly admitted algorithms wider than 32 bytes.</p>
+<p>Each append <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a> has an algorithm for its <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a>, <a class="term" href="#term-index-page" title="One independently addressable part of an archive index. A page can be a branch or a leaf.">index pages</a>, optional <code>commit_meta</code>, <code>prev_footer_digest</code>, and footer using the registered IMI <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> IDs (IMIJ SPEC 1.4.2):</p>
+<ul>
+<li><code>1</code> (<code>XXH3-128</code>, 16 B, canonical big-endian <code>XXH128_canonicalFromHash</code>, default for <code>Writer::new</code>) and <code>2</code> (<code>BLAKE3-256</code>, 32 B) are built in as Pure safe-Rust.</li>
+<li><code>3</code> (<code>SHA-256</code>, 32 B), <code>4</code> (<code>SHA-384</code>, 48 B), and <code>5</code> (<code>SHA-512</code>, 64 B) are supported via an application-supplied <code>HashProvider</code> (<code>Writer::with_hash_provider</code>, <code>OpenOptions::new().hash_provider(...)</code>).</li>
+<li>ID <code>0</code> (pre-freeze <code>XXH3-64</code>) is retired; <code>6..=255</code> are reserved for future registered algorithms.</li>
+<li><code>Writer::append</code> inherits the previous generation's algorithm by default so appending onto a cryptographic archive never silently downgrades to <code>XXH3-128</code>.</li>
+<li>A reader refuses any algorithm it has no built-in implementation or provider for.</li>
+</ul>
+<p>Every <code><a class="term" href="#set-commit-footer" title="Commit footer">IMIJSET</a>\x03</code> footer, <a class="term" href="#term-branch" title="An index page that routes a lookup to a child using each child’s largest key.">branch</a>, and <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> stores <strong>complete, untruncated <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digests</a></strong> at full <code>digest_width</code> (<code>16..=64</code> bytes — including full 48-byte <code>SHA-384</code> and 64-byte <code>SHA-512</code>). Retired <code>IMIJSET\x02</code> archives (whose 136-byte footers truncated root and footer digests wider than 32 bytes) fail closed on <code>Reader</code> and can be rewritten into <code>IMIJSET\x03</code> with <code>rewrite_v2_to_v3</code> or <code>imij-set upgrade-v2</code>.</p>
 <p>A split can be packaged as a <a href="#set-governed-held-out-scopes">governed scope</a>. The outer archive indexes the scope as a <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a>. The scope has its own directory for images, scores, and other associated data.</p>
 <h3 id="set-metadata-for-any-blob">Metadata for any blob <a class="permalink" aria-label="Link to this section" href="#set-metadata-for-any-blob">#</a></h3>
-<p>Each entry has <a href="#imi-metadata-and-attachments">one set of metadata</a>. Width and height, filename, scores, <a class="term" href="#imi-smdt-structured-metadata" title="sMDT: structured metadata">CBOR</a> documents and attachment bindings can all be read without fetching the <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a>. The <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> columns below describe how the writer encodes these fields. See <a href="#set-archive-extensions-and-profiles">archive extensions</a> for datasets and sequence seeking.</p>
+<p>Each entry has <a href="#imi-metadata-and-attachments">one set of metadata</a>. Width and height, filename, scores, <a class="term" href="#imi-smdt-structured-metadata" title="sMDT: structured metadata">CBOR</a> documents, attachment bindings, and four-facet image identity <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digests</a> can all be read without fetching the <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a>.</p>
+<h4 id="set-four-facet-image-digest-attributes-imij-digest">Four-facet image digest attributes (<code>imij.digest.*</code>) <a class="permalink" aria-label="Link to this section" href="#set-four-facet-image-digest-attributes-imij-digest">#</a></h4>
+<p>Writers can index canonical semantic image <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digests</a> (<a href="#imi-file-and-pixel-checksums">SPEC 1.4.3</a>) in <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> metadata via <code><a class="term" href="#imi-metadata-and-attachments" title="Metadata and attachments">BlobMetadata</a>::with_image_digests(&amp;ImageDigests)</code>:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Reserved attribute</th>
+<th>Value</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>imij.<a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a>.samples</code></td>
+<td><code>Bytes([algo_wire: u8] || digest)</code></td>
+<td>Decoded pixel raster digest (<code><a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a></code>), optional</td>
+</tr>
+<tr>
+<td><code>imij.<a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a>.interp</code></td>
+<td><code>Bytes([algo_wire: u8] || digest)</code></td>
+<td>Canonical visual/scientific interpretation digest</td>
+</tr>
+<tr>
+<td><code>imij.<a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a>.meta</code></td>
+<td><code>Bytes([algo_wire: u8] || digest)</code></td>
+<td>Canonical descriptive metadata digest (<code><a class="term" href="#imi-1-1-chunks" title="1.1 Chunks">eXIf</a></code>/<code>xMPp</code>/<code><a class="term" href="#imi-smdt-structured-metadata" title="sMDT: structured metadata">sMDT</a></code>/ancillary)</td>
+</tr>
+</tbody>
+</table></div>
+<p>The fourth facet (<code>raw</code>) is the entry's own <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> checksum (<code>Entry::checksum()</code>). <code>Reader::diff_generations(from_gen, to_gen)</code> uses these <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> attributes to classify per-key changes across generations (added, deleted, recompression-only, metadata-only, interpretation-only, or sample-changed) in O(delta) time without reading or decoding any blobs.</p>
+<p>The <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> columns below describe how the writer encodes these fields. See <a href="#set-archive-extensions-and-profiles">archive extensions</a> for datasets and sequence seeking.</p>
 <h3 id="set-commit-footer">Commit footer <a class="permalink" aria-label="Link to this section" href="#set-commit-footer">#</a></h3>
-<figure class="wire-box b-file wire-layout" aria-label="Archive footer · 136 bytes">
-<figcaption class="wire-label">Archive footer · 136 bytes</figcaption>
+<figure class="wire-box b-file wire-layout" aria-label="Archive footer · IMIJSET 03 (variable full-width, 68..=1024 B)">
+<figcaption class="wire-label">Archive footer · IMIJSET 03 (variable full-width, 68..=1024 B)</figcaption>
 <div class="wire-row">
-<div class="wire-field b-sig"><span class="f-label">IMIJSET 02</span><span class="f-size">8 B</span></div>
-<div class="wire-field b-len"><span class="f-label">Commit and previous ends</span><span class="f-size">16 B</span></div>
+<div class="wire-field b-len"><span class="f-label">End + previous end</span><span class="f-size">16 B</span></div>
 <div class="wire-field b-len"><span class="f-label">Root offset + stored length</span><span class="f-size">16 B</span></div>
-<div class="wire-field b-meta"><span class="f-label">Root <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> slot</span><span class="f-size">32 B</span></div>
+<div class="wire-field b-geom"><span class="f-label">Entries + generation + level</span><span class="f-size">17 B</span></div>
+<div class="wire-field b-feat"><span class="f-label">Algo ID (1..=5)</span><span class="f-size">1 B</span></div>
 </div>
 <div class="wire-row">
-<div class="wire-field b-geom"><span class="f-label">Entries + level + generation</span><span class="f-size">24 B</span></div>
-<div class="wire-field b-feat"><span class="f-label">Algorithm + zero padding</span><span class="f-size">8 B</span></div>
-<div class="wire-field b-meta"><span class="f-label">Footer <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> slot</span><span class="f-size">32 B</span></div>
+<div class="wire-field b-meta"><span class="f-label">Full root_page_digest</span><span class="f-size">width B</span></div>
+<div class="wire-field b-meta"><span class="f-label">Full prev_footer_digest (gen &gt; 1)</span><span class="f-size">0 or width B</span></div>
+<div class="wire-field b-data"><span class="f-label">Optional commit_meta (off+len+<a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a>)</span><span class="f-size">0 or 16+width B</span></div>
 </div>
-</figure><p>The last 136 bytes of a complete generation contain:</p>
+<div class="wire-row">
+<div class="wire-field b-meta"><span class="f-label">Full footer_digest = H(body || trailer)</span><span class="f-size">width B</span></div>
+<div class="wire-field b-sig"><span class="f-label">IMIJSET 03 + footer_len + flags</span><span class="f-size">16 B EOF trailer</span></div>
+</div>
+</figure><h4 id="set-version-3-self-describing-full-width-footer-imijset-x03">Version 3 self-describing full-width footer (<code>IMIJSET\x03</code>) <a class="permalink" aria-label="Link to this section" href="#set-version-3-self-describing-full-width-footer-imijset-x03">#</a></h4>
+<p>Writers emit <code><a class="term" href="#set-commit-footer" title="Commit footer">IMIJSET</a>\x03</code> footers. Total footer length is bounded to <code>68..=1024</code> bytes and declared in the fixed 16-byte EOF trailer:</p>
+<pre><code>[body: variable]
+[footer_digest: digest_width <span class="syn-type">bytes</span>]     <span class="syn-comment">// H_algo(body || trailer)</span>
+[trailer: <span class="syn-number">16</span> <span class="syn-type">bytes</span>]                     <span class="syn-comment">// &quot;IMIJSET\x03&quot; (8) || footer_len (u32 LE) || flags (u32 LE)</span>
+</code></pre>
+<p>Fields of <code>body</code> in wire order:</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
 <th>Bytes</th>
 <th>Field</th>
+<th>Notes</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>8</td>
-<td><code>IMIJSET</code> followed by byte 2</td>
+<td><code>end</code></td>
+<td>Committed end offset, immediately after the 16-byte trailer</td>
 </tr>
 <tr>
 <td>8</td>
-<td>committed end offset, immediately after this footer</td>
-</tr>
-<tr>
-<td>8</td>
-<td>previous footer's committed end, or u64::MAX</td>
+<td><code>previous_end</code></td>
+<td>Previous footer's committed end, or <code>u64::MAX</code> at generation 1</td>
 </tr>
 <tr>
 <td>8 each</td>
-<td>root page offset, length</td>
-</tr>
-<tr>
-<td>32</td>
-<td>root page <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> slot</td>
+<td><code>root_offset</code>, <code>root_len</code></td>
+<td>Root <a class="term" href="#term-index-page" title="One independently addressable part of an archive index. A page can be a branch or a leaf.">index page</a> location (<code>4..=65536</code> bytes, <code>&lt; footer_start</code>)</td>
 </tr>
 <tr>
 <td>8</td>
-<td>number of entries in this append <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a></td>
+<td><code>entries</code></td>
+<td>Entry count in this <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a>, including replacements and tombstones</td>
 </tr>
 <tr>
 <td>8</td>
-<td>root level, 0..15</td>
+<td><code>generation</code></td>
+<td>1-based generation number (<code>(generation == 1) == (previous_end == u64::MAX)</code>)</td>
 </tr>
 <tr>
-<td>8</td>
-<td>generation, starting at 1</td>
+<td>1</td>
+<td><code>level</code></td>
+<td>Root <a class="term" href="#term-index-page" title="One independently addressable part of an archive index. A page can be a branch or a leaf.">index page</a> level (<code>0..=15</code>)</td>
 </tr>
 <tr>
-<td>1 + 7</td>
-<td><a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> algorithm id, then seven zero bytes</td>
+<td>1</td>
+<td><code>algo_id</code></td>
+<td>Registered IMI <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> algorithm ID (<code>1..=5</code>; <code>6..=255</code> reserved)</td>
 </tr>
 <tr>
-<td>32</td>
-<td><a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> slot of the preceding 104 bytes under that algorithm</td>
+<td><code>digest_width</code></td>
+<td><code>root_page_digest</code></td>
+<td>Complete, untruncated <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> of the root <a class="term" href="#term-index-page" title="One independently addressable part of an archive index. A page can be a branch or a leaf.">index page</a></td>
+</tr>
+<tr>
+<td><code>digest_width</code> <em>(if <code>previous_end != u64::MAX</code>)</em></td>
+<td><code>prev_footer_digest</code></td>
+<td>Complete <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> (under this <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a>'s algorithm) of the preceding footer's exact raw bytes</td>
+</tr>
+<tr>
+<td><code>8 + 8 + digest_width</code> <em>(if <code>flags &amp; 1 != 0</code>)</em></td>
+<td><code>commit_meta_offset</code>, <code>commit_meta_len</code>, <code>commit_meta_digest</code></td>
+<td>Authenticated location of optional <code>commit_meta</code> <a class="term" href="#imi-smdt-structured-metadata" title="sMDT: structured metadata">CBOR</a> <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> (<code>1..=1,048,576</code> bytes, <code>&lt; footer_start</code>)</td>
 </tr>
 </tbody>
 </table></div>
-<p>The archive runtime contract is the v2 footer (<code>IMIJSET\x02</code>, 136 bytes) with canonical big-endian XXH3 <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> bytes. Historical v1 archives (80-byte <code>IMIJSET\x01</code> footers) are retired and fail closed on open and recovery; use the standalone <code>imij-migrate</code> tooling to migrate them.</p>
-<p>A footer references only earlier bytes. Previous-generation end positions strictly decrease and generation numbers decrease by exactly one. A snapshot is valid independently of any later, incomplete append. A reader may find it by backward scanning with an explicit byte budget; bytes after its end are uncommitted. Recovery checks the root page, not every descendant. Checksums provide accidental-corruption detection, not authenticity.</p>
-<p>The writer flushes its supplied sink on successful <code>finish</code>. Flush passes bytes to that sink's next layer and provides no durability guarantee. For a durable file, the caller must sync the file after finishing. To publish a newly built or replaced archive atomically, stage it on the destination filesystem, finish and sync it, atomically rename it, then sync the containing directory where supported. Serialize in-place appenders and sync the resulting file before acknowledging a durable commit. The footer marks the recovery boundary and may be torn in a failed write.</p>
+<p>Trailer flags: bit 0 (<code>0x01</code>) = <code>FLAG_COMMIT_META</code>. Bits <code>1..=31</code> are reserved and must be zero.</p>
+<p><strong>Tamper-evident hash chaining:</strong> Every generation <code>G &gt; 1</code> binds the exact raw bytes of generation <code>G - 1</code>'s footer in <code>prev_footer_digest</code> under generation <code>G</code>'s own algorithm. Replacing or altering any earlier generation — even with a valid self-consistent footer at the same <code>previous_end</code> — breaks the chain and fails closed on traversal, <code>verify_generation_chain()</code>, <code>verify_commit_and_chain()</code>, time-travel opens (<code>OpenOptions::at_generation</code> / <code>at_commit</code>, <code>into_generation</code> / <code>into_commit</code>), and <code>diff_generations()</code>.</p>
+<h4 id="set-optional-commit-meta-cbor-blob-and-detached-di-signatures">Optional <code>commit_meta</code> CBOR blob and detached DI signatures <a class="permalink" aria-label="Link to this section" href="#set-optional-commit-meta-cbor-blob-and-detached-di-signatures">#</a></h4>
+<p>When <code>FLAG_COMMIT_META</code> is set, the footer points to a deterministic RFC 8949 §4.2.1 <a class="term" href="#imi-smdt-structured-metadata" title="sMDT: structured metadata">CBOR</a> map <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> (<code>&lt;= 1 MiB</code>) written before the footer and verified against <code>commit_meta_digest</code> before decoding:</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th><a class="term" href="#imi-smdt-structured-metadata" title="sMDT: structured metadata">CBOR</a> key</th>
+<th>Type</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>&quot;v&quot;</code></td>
+<td>unsigned (<code>1</code>)</td>
+<td>Required schema version</td>
+</tr>
+<tr>
+<td><code>&quot;ts&quot;</code></td>
+<td>integer</td>
+<td>Optional commit timestamp (Unix epoch milliseconds, <code>i64</code>)</td>
+</tr>
+<tr>
+<td><code>&quot;author&quot;</code></td>
+<td>text</td>
+<td>Optional author string (<code>&lt;= 1024</code> bytes, no NUL)</td>
+</tr>
+<tr>
+<td><code>&quot;message&quot;</code></td>
+<td>text</td>
+<td>Optional commit message (<code>&lt;= 64 KiB</code>, no NUL)</td>
+</tr>
+<tr>
+<td><code>&quot;attrs&quot;</code></td>
+<td>map</td>
+<td>Optional custom typed attributes (<code>String -&gt; Value</code>, up to 256 entries)</td>
+</tr>
+<tr>
+<td><code>&quot;signatures&quot;</code></td>
+<td>array of maps</td>
+<td>Optional 1..=16 detached signatures with distinct <code>(scheme, key_id)</code> pairs <code>{ &quot;key_id&quot;: text, &quot;scheme&quot;: text, &quot;sig&quot;: bytes (1..=65536 B) }</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Each detached signature (produced via <code>CommitSigner</code> and verified as a complete set via <code>CommitVerifier::verify(payload, signatures)</code>, zero signature crypto dependencies in <code>imij-set</code>, supporting 64-byte Ed25519 through ~50 KiB post-quantum <code>SLH-DSA</code> and hybrid classical + PQ policies resistant to single-signature stripping) signs the domain-separated canonical commit statement:</p>
+<pre><code><span class="syn-string">&quot;IMIJSET/v3/commit-sig\0&quot;</span>
+  || generation (<span class="syn-type">u64</span> LE)
+  || entries (<span class="syn-type">u64</span> LE)
+  || algo_id (<span class="syn-type">u8</span>)
+  || root_page_digest (digest_width <span class="syn-type">bytes</span>)
+  || prev_footer_digest_len (<span class="syn-type">u8</span>: <span class="syn-number">0</span> or digest_width) || prev_footer_digest
+  || unsigned_commit_meta_cbor_len (<span class="syn-type">u32</span> LE) || unsigned_commit_meta_cbor
+</code></pre>
+<p>where <code>unsigned_commit_meta_cbor</code> is the deterministic <a class="term" href="#imi-smdt-structured-metadata" title="sMDT: structured metadata">CBOR</a> encoding of <code>commit_meta</code> with the <code>&quot;signatures&quot;</code> key omitted.</p>
+<h4 id="set-retired-versions-imijset-x01-and-imijset-x02">Retired versions (<code>IMIJSET\x01</code> and <code>IMIJSET\x02</code>) <a class="permalink" aria-label="Link to this section" href="#set-retired-versions-imijset-x01-and-imijset-x02">#</a></h4>
+<p><code>Reader::open</code> and <code>Reader::recover</code> accept <code><a class="term" href="#set-commit-footer" title="Commit footer">IMIJSET</a>\x03</code> exclusively and fail closed on both historical v1 (80-byte <code>IMIJSET\x01</code>) and retired v2 (136-byte <code>IMIJSET\x02</code>) footers.</p>
+<ul>
+<li><strong>Rewriting v2 to v3:</strong> Use the isolated <code>imij_set::rewrite_v2_to_v3</code> / <code>rewrite_v2_to_v3_with_stop</code> helper or the <code>imij-set upgrade-v2 INPUT OUTPUT</code> CLI subcommand. It verifies every v2 footer, <a class="term" href="#term-index-page" title="One independently addressable part of an archive index. A page can be a branch or a leaf.">index page</a>, and <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> while streaming blobs unchanged into a pure hash-chained <code><a class="term" href="#set-commit-footer" title="Commit footer">IMIJSET</a>\x03</code> archive.</li>
+<li><strong>Migrating v1:</strong> Use the standalone <code>imij-migrate</code> tooling.</li>
+</ul>
+<p>A footer references only earlier bytes. Previous-generation end positions strictly decrease and generation numbers decrease by exactly one. A snapshot is valid independently of any later, incomplete append. A reader may find it by backward scanning with an explicit byte budget; bytes after its end are uncommitted. Recovery checks the root page, not every descendant. Unkeyed checksums alone provide accidental-corruption detection; pair a cryptographic <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> (<code>BLAKE3-256</code> or <code>SHA-256/384/512</code>) across the full generation chain with detached <code>CommitSigner</code> signatures and <code>Reader::verify_commit_and_chain(..., true)</code> for tamper-evident authenticity.</p>
+<p>The writer flushes its supplied sink on successful <code>finish</code>. Flush passes bytes to that sink's next layer and provides no durability guarantee. For a durable file, the caller must sync the file after finishing. To publish a newly built or replaced archive atomically, stage it on the destination filesystem, finish and sync it, close the file descriptor before renaming (so NFSv4 executes close-to-open <code>COMMIT</code> before the final path becomes visible), atomically rename it, then sync the containing directory where supported. <code>imij-set pack</code> implements this sequence internally with 4 MiB buffering (kept CLI-internal for now; can be promoted to a library API if requested). Serialize in-place appenders and sync the resulting file before acknowledging a durable commit. The footer marks the recovery boundary and may be torn in a failed write.</p>
 <h3 id="set-index-pages">Index pages <a class="permalink" aria-label="Link to this section" href="#set-index-pages">#</a></h3>
 <figure class="wire-box b-file wire-layout" aria-label="Direct page">
 <figcaption class="wire-label">Direct page</figcaption>
 <div class="wire-row">
-<div class="wire-field b-feat"><span class="f-label">Kind</span><span class="f-size">u8 · <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> 0/2/7 or <a class="term" href="#term-branch" title="An index page that routes a lookup to a child using each child’s largest key.">branch</a> 6</span></div>
+<div class="wire-field b-feat"><span class="f-label">Kind</span><span class="f-size">u8 · <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> 0/2/7/9 or <a class="term" href="#term-branch" title="An index page that routes a lookup to a child using each child’s largest key.">branch</a> 6</span></div>
 <div class="wire-field b-geom"><span class="f-label">Level</span><span class="f-size">u8</span></div>
 <div class="wire-field b-len"><span class="f-label">Count</span><span class="f-size">u16</span></div>
 <div class="wire-field b-data"><span class="f-label">Page body</span><span class="f-size"><a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> columns or kind-6 <a class="term" href="#term-branch" title="An index page that routes a lookup to a child using each child’s largest key.">branch</a> descriptors</span></div>
@@ -1196,7 +1321,7 @@
 </tr>
 <tr>
 <td>Child <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a></td>
-<td style="text-align:right"><code>algo.width()</code></td>
+<td style="text-align:right"><code>digest_width</code></td>
 <td>Complete digest of stored child bytes</td>
 </tr>
 <tr>
@@ -1223,28 +1348,33 @@
 <figure class="wire-box b-file wire-layout" aria-label="Leaf columns">
 <figcaption class="wire-label"><a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">Leaf</a> columns</figcaption>
 <div class="wire-row">
-<div class="wire-field b-len"><span class="f-label">Column lengths</span><span class="f-size">6 or 8 ULEB128s</span></div>
+<div class="wire-field b-len"><span class="f-label">Column lengths</span><span class="f-size">6, 8, or 9 ULEB128s</span></div>
 <div class="wire-field b-geom"><span class="f-label">Keys + offsets + lengths + prefixes</span><span class="f-size">four columns</span></div>
 <div class="wire-field b-meta"><span class="f-label"><a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">Digests</a> + summaries</span><span class="f-size">two columns</span></div>
-<div class="wire-field b-data"><span class="f-label"><a class="term" href="#term-cicp" title="Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range.">CICP</a> and metadata</span><span class="f-size">optional extra columns</span></div>
+<div class="wire-field b-data"><span class="f-label"><a class="term" href="#term-cicp" title="Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range.">CICP</a> + metadata + tombstone flags</span><span class="f-size">optional extra columns</span></div>
 </div>
-</figure><p>A basic <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> begins with six unsigned <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">LEB128</a> column lengths, followed by the six columns. Each column has exactly <code>count</code> values, with no trailing bytes:</p>
+</figure><p>A basic <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> (kind 0, level 0) begins with six unsigned <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">LEB128</a> column lengths, followed by the six columns. Each column has exactly <code>count</code> values, with no trailing bytes:</p>
 <ol>
 <li>key deltas, unsigned <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">LEB128</a> (first relative to zero);</li>
 <li>absolute blob-offset deltas, unsigned <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">LEB128</a> (first relative to zero);</li>
 <li><a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> lengths, unsigned <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">LEB128</a>;</li>
 <li>image prefix/head sizes, unsigned <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">LEB128</a> (zero unknown);</li>
-<li><a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digests</a>, each at the algorithm's width;</li>
+<li><a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digests</a>, each at full <code>digest_width</code>;</li>
 <li>summaries: width and height unsigned <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">LEB128</a> (u32), channels/sample/coding each u8, known feature-mask low 64 bits unsigned LEB128.</li>
 </ol>
-<p>A metadata <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> (kind 2, level 0) instead has eight column lengths. The first six columns retain exactly the basic layout, followed by:</p>
+<p>A metadata <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> (kind 2, level 0) or governed leaf (kind 7, level 0) instead has eight column lengths. The first six columns retain exactly the basic layout, followed by:</p>
 <ol start="7">
 <li>Per-entry <a class="term" href="#term-cicp" title="Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range.">CICP</a> presence byte (0/1), four code-point bytes when present (primaries, transfer, matrix, full-range 0/1), then image count unsigned <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">LEB128</a> (zero unknown, otherwise positive).</li>
 <li>One unsigned <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">LEB128</a> byte length and a <a href="#imi-typed-map">typed map</a> per entry. Zero length means no filename or attributes. The map has no version byte.</li>
 </ol>
-<p>Writers use basic <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaves</a> if all new fields are absent; metadata leaves can hold entries with absent fields. Page-size limits may close a leaf before 256 entries. Basic and metadata leaves may coexist within a <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a> and across appends; old experimental readers reject kind 2 rather than misinterpret it. All indexed metadata is covered by the page <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a>. Compaction preserves it.</p>
-<p>Keys increase strictly; <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a> in a <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a> are nonoverlapping and in write order. Each blob ends before its <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a>. A zero-length blob is allowed. A prefix hint cannot exceed its blob. Summaries are caller-supplied cached descriptions, not permission to bypass an image's header or feature admission. Zero dimensions represent opaque/unknown content. Future feature bits not expressible in the summary must be read from the standalone image; this cache is not authoritative.</p>
-<p><a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">LEB128</a> must be shortest-form, at most ten bytes, and fit u64. Checked arithmetic precedes range conversion/allocation. The page-size, level and count bounds apply before entry allocation. Full scans verify the <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a> entry count, key order and cross-leaf <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> order/nonoverlap. Each fetched child page must match its advertised maximum; point lookup verifies the pages it traverses.</p>
+<p>A <strong>tombstone <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> (kind 9, level 0)</strong> has nine column lengths: columns 1–8 identical to kind 2/7, plus:</p>
+<ol start="9">
+<li>Per-entry tombstone flag byte (<code>count</code> bytes: <code>0</code> = live entry, <code>1</code> = tombstone; any other byte fails closed).</li>
+</ol>
+<p>Kind 9 must contain at least one tombstone. Every tombstone entry must be canonical: offset delta 0, length 0, head size 0, all-zero <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a>, default zero summary, absent <a class="term" href="#term-cicp" title="Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range.">CICP</a>/image count, and empty metadata. Live entries inside a kind 9 <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> may carry governed-scope declarations, which readers enforce identically to kind 7.</p>
+<p>Writers choose the narrowest canonical <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> kind for each leaf (0, 2, 7, or 9). Page-size limits may close a leaf before 256 entries. Different leaf kinds may coexist within a <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a> and across appends. All indexed metadata and tombstones are covered by the page <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a>. Compaction removes superseded entries and tombstones; <code>upgrade_container</code> preserves generation history including tombstones.</p>
+<p>Keys increase strictly; live <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a> in a <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a> are nonoverlapping and in write order. Each live blob ends before its <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a>. A zero-length blob is allowed. A prefix hint cannot exceed its blob. Summaries are caller-supplied cached descriptions, not permission to bypass an image's header or feature admission. Zero dimensions represent opaque/unknown content. Future feature bits not expressible in the summary must be read from the standalone image; this cache is not authoritative.</p>
+<p><a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">LEB128</a> must be shortest-form, at most ten bytes, and fit u64. Checked arithmetic precedes range conversion/allocation. The page-size, level and count bounds apply before entry allocation. Full scans verify the <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a> entry count, key order and cross-leaf live-blob order/nonoverlap. Each fetched child page must match its advertised maximum; point lookup verifies the pages it traverses.</p>
 <h4 id="set-packed-index-pages">Packed index pages <a class="permalink" aria-label="Link to this section" href="#set-packed-index-pages">#</a></h4>
 <figure class="wire-box b-file wire-layout" aria-label="Packed page · kind 8">
 <figcaption class="wire-label">Packed page · kind 8</figcaption>
@@ -1258,22 +1388,26 @@
 <div class="wire-field b-meta"><span class="f-label">Verify stored range and <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a></span><span class="f-size">parent or root footer</span></div>
 <div class="wire-field b-data"><span class="f-label">Expand direct page</span><span class="f-size">validate original kind, level and bounds</span></div>
 </div>
-</figure><p>A packed page is byte <code>08</code> followed by one <a href="#pack-bounded-byte-packing">byte pack</a> using method 3. Its output is a complete direct page of kind 0, 2, 6, or 7, including its kind, level and count. Packed pages have no other header or trailer. Both stored length and decoded length are at most 65,536 bytes. The stored length includes byte <code>08</code>. Recursively packed pages are invalid.</p>
+</figure><p>A packed page is byte <code>08</code> followed by one <a href="#pack-bounded-byte-packing">byte pack</a> using method 3. Its output is a complete direct page of kind 0, 2, 6, 7, or 9, including its kind, level and count. Packed pages have no other header or trailer. Both stored length and decoded length are at most 65,536 bytes. The stored length includes byte <code>08</code>. Recursively packed pages are invalid.</p>
 <p>Use the stored range and <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> in the parent descriptor or footer. Check that range and digest before reading the pack header or expanding bytes. The decoded page must pass the same kind, level, count, bounds and ordering checks as a direct page. Child offsets and <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> offsets remain absolute from the start of the archive. Each packed page can be fetched and expanded independently, including at the root and across append generations.</p>
 <p>The writer's packed-index option only emits this form when it shrinks the whole stored page. Direct pages can coexist with packed pages. Readers that predate kind 8 reject it. Writers default to direct pages.</p>
-<h3 id="set-appending-and-scale">Appending and scale <a class="permalink" aria-label="Link to this section" href="#set-appending-and-scale">#</a></h3>
-<figure class="wire-box b-file wire-layout" aria-label="Append chain">
-<figcaption class="wire-label">Append chain</figcaption>
+<h3 id="set-appending-time-travel-and-scale">Appending, time-travel, and scale <a class="permalink" aria-label="Link to this section" href="#set-appending-time-travel-and-scale">#</a></h3>
+<figure class="wire-box b-file wire-layout" aria-label="Hash-chained append generations">
+<figcaption class="wire-label">Hash-chained append generations</figcaption>
 <div class="wire-row">
-<div class="wire-field b-data"><span class="f-label">First <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a></span><span class="f-size"><a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a> and pages</span></div>
-<div class="wire-field b-meta"><span class="f-label">Footer</span><span class="f-size">first committed end</span></div>
-<div class="wire-field b-data"><span class="f-label">Next <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a></span><span class="f-size">new or replacement keys</span></div>
-<div class="wire-field b-meta"><span class="f-label">New footer</span><span class="f-size">points back to prior end</span></div>
+<div class="wire-field b-data"><span class="f-label">Gen 1 <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a></span><span class="f-size"><a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a> and pages</span></div>
+<div class="wire-field b-meta"><span class="f-label">Footer 1</span><span class="f-size">root_digest_1</span></div>
+<div class="wire-field b-data"><span class="f-label">Gen 2 <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a></span><span class="f-size">inserts, updates, tombstones</span></div>
+<div class="wire-field b-meta"><span class="f-label">Footer 2</span><span class="f-size">prev_footer_digest = H(Footer 1)</span></div>
 </div>
-</figure><p>An append batch has a new sorted index and footer linked to the prior commit. Newer entries replace older entries with the same numeric key. Listing merges sorted <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a> cursors and filters only after resolving replacements. No rewritten directory proportional to the archive size is required for append. Lookup cost grows with segment count; compaction creates one new sorted segment. The format does not require a footer after every tiny <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a>: batch commits amortize footer and index overhead.</p>
-<p>Dimension, exact <a class="term" href="#term-cicp" title="Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range.">CICP</a>, and exact filename queries all prune disjoint kind 6 subtrees using their <a class="term" href="#term-branch" title="An index page that routes a lookup to a child using each child’s largest key.">branch</a> bounds; every filename candidate checks its full UTF-8 filename at the <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a>. A query for absent CICP uses key zero. Results are newest-segment first and ascending by key within each <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a>, not globally key-sorted. For older candidate entries, point lookup checks the latest generation before returning them; a newer nonmatching replacement hides an old match. Bounds filter cached declarations only. An image header remains the authority for dimensions and other semantics.</p>
-<p>Independent <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> requests may be batched. Root and footer usually fit in the same tail request.</p>
-<p>Page placement is the writer's choice; the grammar above holds either way. The default writer emits each page as soon as it fills, between <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a>. A writer may instead emit a <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a>'s pages after its last blob, in level order: every <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> in key order, then each <a class="term" href="#term-branch" title="An index page that routes a lookup to a child using each child’s largest key.">branch</a> level in key order, the root last, then the footer. The branch levels then sit together just before the footer (one tail read), and the leaves of a key range form one contiguous byte range. An IMIJ entry is fetched through an entry-relative bounded ReadAt adapter; its own <a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a> locator/unit index governs region requests. Archive head-size hints do not alter IMIJ offsets, framing, checksums or interpretation.</p>
+<div class="wire-row">
+<div class="wire-field b-meta"><span class="f-label">Time-travel open</span><span class="f-size">verify chain back to target gen/commit</span></div>
+<div class="wire-field b-data"><span class="f-label">O(delta) diff_generations</span><span class="f-size">compare <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> imij.<a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a>.* without decoding <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a></span></div>
+</div>
+</figure><p>An append batch has a new sorted index, optional <code>commit_meta</code>, and hash-chained v3 footer linked to the prior commit. Newer entries replace older entries with the same numeric key; tombstones delete keys from the latest <a class="term" href="#term-view" title="A named way to display an original, reduced image or preview backed by the primary image or a plane level.">view</a> without rewriting prior generations. <code>OpenOptions::at_generation</code>, <code>OpenOptions::at_commit</code>, <code>Reader::into_generation</code>, and <code>Reader::into_commit</code> open any historical generation after verifying the hash chain back to it. Listing merges sorted <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a> cursors and resolves replacements and tombstones before emitting live entries. No rewritten directory proportional to the archive size is required for append. Lookup cost grows with segment count; compaction creates one new sorted segment without tombstones. The format does not require a footer after every tiny <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a>: batch commits amortize footer and index overhead.</p>
+<p>Dimension, exact <a class="term" href="#term-cicp" title="Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range.">CICP</a>, and exact filename queries all prune disjoint kind 6 subtrees using their <a class="term" href="#term-branch" title="An index page that routes a lookup to a child using each child’s largest key.">branch</a> bounds; every filename candidate checks its full UTF-8 filename at the <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a>. A query for absent CICP uses key zero. Results are newest-segment first and ascending by key within each <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a>, not globally key-sorted. For older candidate entries, point lookup checks the latest generation before returning them; a newer replacement or tombstone hides an old match. Bounds filter cached declarations only. An image header remains the authority for dimensions and other semantics.</p>
+<p>Independent <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> requests may be batched. Root, optional <code>commit_meta</code>, and footer usually fit in the same tail request.</p>
+<p>Page placement is the writer's choice; the grammar above holds either way. The default writer emits each page as soon as it fills, between <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a>. A writer may instead emit a <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a>'s pages after its last blob, in level order: every <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> in key order, then each <a class="term" href="#term-branch" title="An index page that routes a lookup to a child using each child’s largest key.">branch</a> level in key order, the root last, then optional <code>commit_meta</code> and the footer. The branch levels then sit together just before the footer (one tail read), and the leaves of a key range form one contiguous byte range. An IMIJ entry is fetched through an entry-relative bounded ReadAt adapter; its own <a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a> locator/unit index governs region requests. Archive head-size hints do not alter IMIJ offsets, framing, checksums or interpretation.</p>
 <p>Object-store <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segments</a> can each use this format without append support. A future manifest API must publish immutable object identities through conditional replace; it must not emulate append by rewriting a multi-gigabyte object for each entry.</p>
 <p>Shared entropy/image seeds are an explicit opt-in dependency (<a href="#imi-seed-tables-2026-10-07">entropy.md</a>), not an implicit interpretation of archive entries.</p>
 <h3 id="set-retired-leaf-kind-3">Retired leaf kind 3 <a class="permalink" aria-label="Link to this section" href="#set-retired-leaf-kind-3">#</a></h3>
@@ -1542,17 +1676,17 @@ packed_body    rest      one byte-pack record using method <span class="syn-numb
 <figcaption class="wire-label">Sequence seek · independent fixed-stride <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">records</a></figcaption>
 <div class="wire-row">
 <div class="wire-field b-meta"><span class="f-label">Image metadata binding (BlobRef)</span><span class="f-size">algo (1 B) + key + length (16 B) + complete <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a></span></div>
-<div class="wire-field b-meta"><span class="f-label">IMIJSEQ 05 header</span><span class="f-size">96 B · image identity + count + suffix width (0/32/96)</span></div>
+<div class="wire-field b-meta"><span class="f-label">IMIJSEQ 05 header</span><span class="f-size">96 B · image identity + count + suffix width (0/16/32)</span></div>
 </div>
 <div class="wire-row">
 <div class="wire-field b-geom"><span class="f-label"><a class="term" href="#imi-1-3-frames-and-pages-anim-fram" title="1.3 Frames and pages (aNIM, fRAM)">fRAM</a> offset + length + prior ordinal</span><span class="f-size">24 B</span></div>
 <div class="wire-field b-meta"><span class="f-label">Reference <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> prefix</span><span class="f-size">32 B</span></div>
 <div class="wire-field b-feat"><span class="f-label">Flags and <a class="term" href="#imi-1-3-frames-and-pages-anim-fram" title="1.3 Frames and pages (aNIM, fRAM)">fRAM</a> prefix length</span><span class="f-size">8 B</span></div>
-<div class="wire-field b-meta"><span class="f-label">Reference <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> suffix</span><span class="f-size">0 / 32 / 96 B</span></div>
+<div class="wire-field b-meta"><span class="f-label">Reference <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> suffix</span><span class="f-size">0 / 16 / 32 B</span></div>
 <div class="wire-field b-feat"><span class="f-label">Ordinal-bound <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a></span><span class="f-size">32 B</span></div>
 </div>
 </figure><p>An image entry may carry the typed bytes attribute <code>imij.sequence-index</code>. It uses the same compact binary encoding as <code>BlobRef</code> (<code>17 + algo.width()</code> bytes): <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> algorithm ID (u8), index-entry key (u64), index-blob length (u64), and the complete index-blob digest (<code>algo.width()</code> bytes, no padding and no separate version tag). Unsupported algorithm IDs fail with <code>ErrorKind::Unsupported</code>. The index is an ordinary <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a>; it uses no special archive page, IMIJ <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> or feature bit. Entries without it keep their existing bytes. Replacing the index key with different length/digest makes the old reference fail. Compaction copies both entries and the reference unchanged.</p>
-<p>The 96-byte header contains <code>IMIJSEQ\x05</code>, image-file length (u64), index <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> algorithm ID (u8), image digest algorithm ID (u8), reference digest suffix capacity (u8: <code>0</code>, <code>32</code>, or <code>96</code>), five zero bytes, image digest in a 32-byte slot, positive image count (u64), and a 32-byte digest slot for the preceding 64 bytes. Check the image length and digest slot against the expected length and complete digest of the bound image entry.</p>
+<p>The 96-byte header contains <code>IMIJSEQ\x05</code>, image-file length (u64), index <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> algorithm ID (u8), image digest algorithm ID (u8), reference digest suffix capacity (u8: <code>0</code>, <code>16</code>, or <code>32</code>), five zero bytes, image digest in a 32-byte slot, positive image count (u64), and a 32-byte digest slot for the preceding 64 bytes. Check the image length and digest slot against the expected length and complete digest of the bound image entry.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
@@ -1564,18 +1698,18 @@ packed_body    rest      one byte-pack record using method <span class="syn-numb
 <tbody>
 <tr>
 <td style="text-align:right">0</td>
-<td>Up to 32 bytes (XXH3-64/128, SHA-256, BLAKE3-256)</td>
+<td>Up to 32 bytes (XXH3-128, BLAKE3-256, SHA-256)</td>
 <td style="text-align:right">96</td>
+</tr>
+<tr>
+<td style="text-align:right">16</td>
+<td>Up to 48 bytes (SHA-384)</td>
+<td style="text-align:right">112</td>
 </tr>
 <tr>
 <td style="text-align:right">32</td>
-<td>Up to 64 bytes (SHA-512, BLAKE3-512)</td>
+<td>Up to 64 bytes (SHA-512)</td>
 <td style="text-align:right">128</td>
-</tr>
-<tr>
-<td style="text-align:right">96</td>
-<td>Up to 128 bytes (BLAKE3-1024)</td>
-<td style="text-align:right">192</td>
 </tr>
 </tbody>
 </table></div>
@@ -1590,7 +1724,7 @@ packed_body    rest      one byte-pack record using method <span class="syn-numb
 <li>When <code>suffix_len &gt; 0</code>, the bytes of field 4's <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> beyond its first 32 bytes, followed by zero padding up to the header's suffix capacity. The entire suffix is zero when the reference digest is absent or fits in field 4.</li>
 <li>The index algorithm's <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a>, in a 32-byte slot, of the ordinal as eight little-endian bytes followed by all preceding <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> bytes.</li>
 </ol>
-<p>Writers emit <code>IMIJSEQ\x05</code> with the smallest suffix capacity (<code>0</code>, <code>32</code>, or <code>96</code>) that covers every reference <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> in the sequence. The primary <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> (ordinal 0) starts at offset <code>0</code>, covers the entire outer image file, has prefix length <code>0</code>, and is independent (<code>reference = u64::MAX</code>). Empty (<code>F_EMPTY</code>) updates also have prefix length <code>0</code>, offset <code>u64::MAX</code>, length <code>0</code>, and require an earlier reference. Every nonempty nested record has a positive prefix length, and its nested offset is computed with checked addition within the outer file. Reference hashes require a reference; every reference ordinal is strictly smaller than the item's ordinal. These conditions reject cycles but do not bound traversal length; applications set their own cache and work budgets. Hashes detect accidental corruption, not authenticity.</p>
+<p>Writers emit <code>IMIJSEQ\x05</code> with the smallest suffix capacity (<code>0</code>, <code>16</code>, or <code>32</code>) that covers every reference <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> in the sequence. The primary <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> (ordinal 0) starts at offset <code>0</code>, covers the entire outer image file, has prefix length <code>0</code>, and is independent (<code>reference = u64::MAX</code>). Empty (<code>F_EMPTY</code>) updates also have prefix length <code>0</code>, offset <code>u64::MAX</code>, length <code>0</code>, and require an earlier reference. Every nonempty nested record has a positive prefix length, and its nested offset is computed with checked addition within the outer file. Reference hashes require a reference; every reference ordinal is strictly smaller than the item's ordinal. These conditions reject cycles but do not bound traversal length; applications set their own cache and work budgets. Hashes detect accidental corruption, not authenticity.</p>
 <p>Opening reads the header, and a positional lookup reads one <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a>. Archive lookup additionally checks its ordinary <a class="term" href="#term-index-page" title="One independently addressable part of an archive index. A page can be a branch or a leaf.">index pages</a>. Partial reads do not verify the full <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a>; <code>Reader::copy_to</code> does. Cached coordinates do not replace outer IMIJ admission, item metadata, reference/canvas checks or the native renderer. The ordinary frame decoder takes a complete file. The <code>imij-set</code> selective decoder uses the index to fetch only the primary records and nested files on one dependency chain, checking each selected <code><a class="term" href="#imi-1-3-frames-and-pages-anim-fram" title="1.3 Frames and pages (aNIM, fRAM)">fRAM</a></code> control, nested checksum and reference-raster hash. Its caller must bind the source to an immutable object identity. It operates on frozen v1 sequences (<code>aNIM</code> version <code>1</code>, <code>flags &amp; 1</code> for animation), requires a nested span for selective decoding of any later item (so while <code>F_EMPTY</code> updates remain valid in the v1 sequence grammar and index, selective decoding refuses <code>F_EMPTY</code> targets and unverified later items when outer <code><a class="term" href="#imi-1-4-file-checksum-csum" title="1.4 File checksum (cSUM)">cSUM</a></code>/<code><a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a></code> is present without <code>decode_indexed_item_verified</code>). This is selective span fetching, not a general incremental compressed-input parser.</p>
 <p><code>decode_indexed_item_verified</code> also accepts declared outer checksums. The primary, selected <a class="term" href="#imi-1-3-frames-and-pages-anim-fram" title="1.3 Frames and pages (aNIM, fRAM)">fRAM</a> controls, nested bytes and <a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a> <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> reads use the same pinned region reader. It checks covering <a class="term" href="#imi-1-4-file-checksum-csum" title="1.4 File checksum (cSUM)">cSUM</a> pieces and compares the complete reconstructed raster to its pSUM when supported, including every decoded reference. It fails when the caller disables checksum verification or a declared cSUM cannot be verified. These checks cover the selected spans and rasters. Full archive <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> digest verification remains a separate operation. The selected nested file immediately follows its own <code>fRAM</code> controls. Their prefix is capped at 64 KiB by the selective reader. The explicit <code>fRAM</code> offset skips ancillary <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunks</a> between items in a single <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> read without fetching preceding records. The prefix length ends before the nested file. The reader can inspect its pre-DATA metadata separately, without fetching its whole head.</p>
 <h3 id="set-optional-flat-pyramid-catalog-imijpat-x01">Optional flat pyramid catalog (<code>IMIJPAT\x01</code>) <a class="permalink" aria-label="Link to this section" href="#set-optional-flat-pyramid-catalog-imijpat-x01">#</a></h3>
@@ -1624,7 +1758,7 @@ per level:
 </div>
 </figure><p><code>upgrade_container</code> rewrites committed generations oldest first using the current page/footer encodings. It retains the generation chain and each <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a>'s algorithm, so <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> identities and typed sequence-index references are stable. All referenced blobs are read and verified, including older replacements. Unreferenced gaps and torn tails are not copied; a torn source must first be opened explicitly with <code>Reader::recover</code>.</p>
 <p>This operation treats <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a> as opaque. Their IMI, nested archive and sequence index versions do not change. A container rewrite is not an image-format or sequence-index migration and does not make a previously unsupported blob readable. It also cannot update application-owned external offsets; callers must rebuild those from the new archive. The returned snapshot refers to the new output only. Source/sink aliasing is forbidden. A write or verification error <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaves</a> incomplete output; do not publish it even if an earlier rewritten generation can be opened. No filesystem rename or durability policy is implied.</p>
-<p>Validation includes mixed XXH3-64/128 append chains, snapshot and metadata preservation, sequence-index bindings, <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> and sink failures, and a 64 MiB virtual <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> with 64 KiB input/output request caps. The virtual-blob test checks streaming I/O and exact bytes; it does not measure process RSS.</p>
+<p>Validation includes mixed XXH3-128/BLAKE3-256 append chains, snapshot and metadata preservation, sequence-index bindings, <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> and sink failures, and a 64 MiB virtual <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blob</a> with 64 KiB input/output request caps. The virtual-blob test checks streaming I/O and exact bytes; it does not measure process RSS.</p>
 <p>Compaction differs: it keeps only the latest entry for each key in one <a class="term" href="#term-segment" title="The entries, index and footer written together by one archive commit.">segment</a>. It preflights index metadata, preserving a common source <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> algorithm or selecting the algorithm required by retained sequence bindings. With no such bindings, mixed sources use the default algorithm. Conflicting requirements cannot fit one segment without rewriting opaque index <a class="term" href="#term-blob" title="One sequence of bytes stored under a key in an archive. It can be a complete image.">blobs</a> and are refused before output. <code>upgrade_container</code> preserves separate algorithms instead.</p>
 <h3 id="set-iqa-browser-catalog-profile">IQA browser catalog profile <a class="permalink" aria-label="Link to this section" href="#set-iqa-browser-catalog-profile">#</a></h3>
 <figure class="wire-box b-file wire-layout" aria-label="Browser catalog">
@@ -3371,7 +3505,7 @@ record_len       <span class="syn-type">uvarint</span>   complete framed length,
 <blockquote>
 <p><strong>Two distinct multi-plane entry points — choose the right one first:</strong></p>
 <ul>
-<li><strong>Planar images (<code><a class="term" href="#v4-planar-images" title="Planar images">HEADER_PLANAR</a></code>, <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 33, below):</strong> replaces the primary packed raster with headerless per-plane subpayloads inside <code><a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a></code> (e.g., 4:2:0 YCbCr, subsampled chroma, or mixed-depth <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a>), forbids outer <code><a class="term" href="#v4-6-one-index-schema-including-model-definitions" title="6. One index schema, including model definitions">uIDX</a></code>, and uses the planar <code><a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a></code> domain <code>&quot;IMI/v1/pSUM/pl\0\0&quot;</code>.</li>
+<li><strong>Planar images (<code><a class="term" href="#v4-planar-images" title="Planar images">HEADER_PLANAR</a></code>, <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 33, below):</strong> replaces the primary packed raster with headerless per-plane subpayloads inside <code><a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a></code> (e.g., 4:2:0 YCbCr, subsampled chroma, or mixed-depth <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a>), forbids outer <code><a class="term" href="#v4-6-one-index-schema-including-model-definitions" title="6. One index schema, including model definitions">uIDX</a></code>, and uses the planar <code><a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a></code> v2 domain <code>&quot;IMI/v1/pSUM/pt\0\0&quot;</code>.</li>
 <li><strong><a class="term" href="#term-plane-set" title="A collection of named planes and levels stored alongside a primary image.">Plane sets</a> (<code><a class="term" href="#v4-1-3-paged-native-records-and-forward-publication" title="1.3 Paged native records and forward publication">pREC</a></code> / <code>pIPG</code> / <code><a class="term" href="#imi-named-planes-and-compressed-metadata-2026-10-04" title="Named planes and compressed metadata">pIDX</a></code> / <code>sLOC</code>, <a href="#v4-1-1-plane-set-composition">§1.1</a>):</strong> keeps an ordinary packed primary image (with front or no unit directory) and appends independently addressable named auxiliary <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a> / pyramid <a class="term" href="#term-view" title="A named way to display an original, reduced image or preview backed by the primary image or a plane level.">views</a> as complete v1 <code>.imi</code> tile <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">records</a> (<code>pREC</code>), indexed by a 37-byte trailing <code>sLOC</code> locator.</li>
 </ul>
 </blockquote>
@@ -3462,11 +3596,13 @@ plane_ref_x0 <span class="syn-op">=</span> floor((canvas_ox + x0) / hx) - floor(
 plane_ref_y0 <span class="syn-op">=</span> floor((canvas_oy + y0) / vy) - floor(canvas_oy / vy)
 </code></pre>
 <p>Use the reference <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a>'s cropped span at <code>(plane_ref_x0, plane_ref_y0, pw, ph)</code> for both <code>Skip</code> copying and <code>Inter</code> prediction input.</p>
-<p><strong>Planar pixel <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> preimage (<code><a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a></code> and <code>FRAME_REFERENCE</code>):</strong></p>
-<pre><code class="language-text">domain        <span class="syn-number">16</span> <span class="syn-type">bytes</span>   ASCII <span class="syn-string">&quot;IMI/v1/pSUM/pl\0\0&quot;</span> (<span class="syn-number">14</span> ASCII <span class="syn-type">bytes</span> + <span class="syn-number">2</span> NULs)
+<p><strong>Planar pixel <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> preimage (<code><a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a></code> v2 and <code>FRAME_REFERENCE</code>):</strong></p>
+<p>Version 2 cuts each <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a>'s canonical tightly packed little-endian sample rows into frozen 64 KiB (<code>65_536</code>-byte, <code>chunk_log2 = 16</code>) unprefixed slices <code>C_{k,0}, ..., C_{k,m_k-1}</code> (<code>m_k = ceil(plane_bytes_k / 65_536)</code>), hashes each <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> <code>L_{k,i} = H_algo(C_{k,i})</code>, and hashes the planar root:</p>
+<pre><code class="language-text">domain        <span class="syn-number">16</span> <span class="syn-type">bytes</span>   ASCII <span class="syn-string">&quot;IMI/v1/pSUM/pt\0\0&quot;</span> (<span class="syn-number">14</span> ASCII <span class="syn-type">bytes</span> + <span class="syn-number">2</span> NULs)
 W, H, ox, oy  <span class="syn-number">4</span> x <span class="syn-type">u32</span> LE canvas dimensions and crop origin
 plane_count   <span class="syn-type">u8</span>
 ordinal       <span class="syn-type">u64</span> LE     zero-based item ordinal
+chunk_log2    <span class="syn-type">u8</span>         <span class="syn-number">16</span> (frozen <span class="syn-number">64</span> KiB leaf size)
 <span class="syn-keyword">for</span> each plane <span class="syn-keyword">in</span> plane order:
   role_kind   <span class="syn-type">u8</span>         <span class="syn-number">0</span>..<span class="syn-op">=</span><span class="syn-number">11</span>
   generic_id  <span class="syn-type">u16</span> LE     always written (<span class="syn-number">0</span> <span class="syn-keyword">for</span> named roles <span class="syn-number">0</span>..<span class="syn-op">=</span><span class="syn-number">10</span>)
@@ -3474,9 +3610,10 @@ ordinal       <span class="syn-type">u64</span> LE     zero-based item ordinal
   raw_sig     <span class="syn-type">u8</span>         raw sig_bits byte from record <span class="syn-number">33</span> (<span class="syn-number">0</span> <span class="syn-op">=</span> full depth)
   hx, vy      <span class="syn-number">2</span> x <span class="syn-type">u8</span>
   pw, ph      <span class="syn-number">2</span> x <span class="syn-type">u32</span> LE plane dimensions
-  rows        <span class="syn-type">bytes</span>      tightly packed little-endian sample rows (all storage bits)
+  chunk_count <span class="syn-type">u64</span> LE     m_k <span class="syn-op">=</span> ceil(pw * ph * sample_bytes / 65_536)
+  leaves      m_k x W    L_{k,<span class="syn-number">0</span>} || ... || L_{k,m_k-<span class="syn-number">1</span>}
 </code></pre>
-<p>Preserve all storage bits, including signaling NaNs.</p>
+<p>Legacy <code><a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a></code> version <code>1</code> planar files (read-only compatibility) omit <code>chunk_log2</code> / <code>chunk_count</code>, use domain <code>&quot;IMI/v1/pSUM/pl\0\0&quot;</code>, and feed each <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a>'s little-endian sample rows directly into the root hasher. All writers emit version 2. Preserve all storage bits, including signaling NaNs.</p>
 <h4 id="v4-1-1-plane-set-composition">1.1 Plane-set composition <a class="permalink" aria-label="Link to this section" href="#v4-1-1-plane-set-composition">#</a></h4>
 <figure class="wire-box b-file wire-layout" aria-label="Plane composition">
 <figcaption class="wire-label"><a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">Plane</a> composition</figcaption>
@@ -3704,7 +3841,7 @@ image        rest      a complete nested IMI file (absent when empty)
 </ul>
 <p><strong>Pages (<code>flags &amp; 1 == 0</code>).</strong> Each page is a complete self-describing nested IMI file with its own dimensions, pixel format, significant bits, color, orientation, metadata, and coding (so one document can hold bilevel, gray, color, lossless, and lossy pages like multi-page TIFF). <code>x0 = y0 = 0</code>, <code>F_PREVIOUS = 0</code>, and <code>F_EMPTY = 0</code> are required; any page after page 0 may optionally carry <code>FRAME_REFERENCE</code> (<a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 111) to predict from an earlier page with matching <code>ImageInfo</code> (enabling lossless predictors 7..=9, byte filters 21..=24, and lossy keep blocks).</p>
 <h5 id="imi-explicit-item-references-record-111-frame-reference">Explicit item references (record 111, <code>FRAME_REFERENCE</code>) <a class="permalink" aria-label="Link to this section" href="#imi-explicit-item-references-record-111-frame-reference">#</a></h5>
-<p><code>F_PREVIOUS</code>/<code>F_EMPTY</code> and <code>FRAME_REFERENCE</code> are mutually exclusive (<code>Corrupt</code> if combined, or if <code>x0 != 0</code> or <code>y0 != 0</code>). Critical frame <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 111 contains a minimal <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">varint</a> zero-based earlier-item ordinal followed by that item's canonical decoded-raster <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> defined by <code><a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a></code> (1.4.1), hashed with <strong>that referenced item's own ordinal</strong>: a one-byte digest algorithm id (1.4.2) and that algorithm's result bytes. An unknown algorithm id is <code>Unsupported</code>. <strong>Eligible targets (packed items):</strong> the referenced earlier item MUST NOT be an <code>F_EMPTY</code> frame, and its own nested image header's <code>ImageInfo</code> (dimensions, channels, sample type, significant bits) must match the referencing item's <code>ImageInfo</code> — in particular, an earlier cropped <code>F_PREVIOUS</code> update whose nested header is smaller than the full canvas is rejected even though its canvas is full-size. Forward/self references, incompatible <code>ImageInfo</code>, malformed controls and undeclared features are <code>Corrupt</code> at constructor admission. The reference is a complete reconstructed raster, not the original source before lossy or <a class="term" href="#term-near-lossless" title="Numeric coding that allows a declared maximum reconstruction error in the sample domain.">near-lossless</a> coding. Its hash is verified before overwriting any output.</p>
+<p><code>F_PREVIOUS</code>/<code>F_EMPTY</code> and <code>FRAME_REFERENCE</code> are mutually exclusive (<code>Corrupt</code> if combined, or if <code>x0 != 0</code> or <code>y0 != 0</code>). Critical frame <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 111 contains a minimal <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">varint</a> zero-based earlier-item ordinal followed by that item's canonical decoded-raster <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> defined by <code><a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a></code> version 2 (1.4.1), hashed with <strong>that referenced item's own ordinal</strong>: a one-byte digest algorithm id (1.4.2) and that algorithm's result bytes. An unknown algorithm id is <code>Unsupported</code>. <strong>Eligible targets (packed items):</strong> the referenced earlier item MUST NOT be an <code>F_EMPTY</code> frame, and its own nested image header's <code>ImageInfo</code> (dimensions, channels, sample type, significant bits) must match the referencing item's <code>ImageInfo</code> — in particular, an earlier cropped <code>F_PREVIOUS</code> update whose nested header is smaller than the full canvas is rejected even though its canvas is full-size. Forward/self references, incompatible <code>ImageInfo</code>, malformed controls and undeclared features are <code>Corrupt</code> at constructor admission. The reference is a complete reconstructed raster, not the original source before lossy or <a class="term" href="#term-near-lossless" title="Numeric coding that allows a declared maximum reconstruction error in the sample domain.">near-lossless</a> coding. Its hash is verified before overwriting any output.</p>
 <p>For item attributes and sequence defaults (<code><a class="term" href="#imi-sequence-defaults-sdef" title="Sequence defaults (sDEF)">sDEF</a></code>), see <a href="#imi-metadata-and-attachments">metadata</a>.</p>
 </article><article data-source="docs/spec/science.md"><h2 id="imi-calibration-axes-and-scientific-samples">Calibration, axes and scientific samples <a class="permalink" aria-label="Link to this section" href="#imi-calibration-axes-and-scientific-samples">#</a></h2>
 <p><a href="#guide-reading-imi-images-and-archives">Format guide</a></p>
@@ -7538,15 +7675,36 @@ digests      ceil(covered_len / <span class="syn-number">2</span>^k) x width <sp
 <div class="wire-field b-feat"><span class="f-label"><a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">Digest</a></span><span class="f-size">compare after reconstruction</span></div>
 </div>
 </figure><p><code>pSUM</code> is optional, ancillary, public and unsafe to copy after pixels change. It needs no feature bit or numeric <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a>. It occurs at most once, bounded, before <code><a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a></code>; an open, duplicate or after-<code>DATA</code> table is <code>Corrupt</code>. It attests native reconstructed pixels independently of <code><a class="term" href="#imi-1-4-file-checksum-csum" title="1.4 File checksum (cSUM)">cSUM</a></code> encoded bytes.</p>
-<pre><code>version      <span class="syn-type">u8</span>        <span class="syn-number">1</span>
+<pre><code>version      <span class="syn-type">u8</span>        <span class="syn-number">2</span> (writers always emit <span class="syn-number">2</span>; readers also accept legacy <span class="syn-number">1</span>)
 algorithm    <span class="syn-type">u8</span>        digest algorithm id (<span class="syn-number">1.4</span>.<span class="syn-number">2</span>); writers default to <span class="syn-number">1</span>
 width        <span class="syn-type">u8</span>        the algorithm&#x27;s digest width
 reserved     <span class="syn-type">varint</span>    <span class="syn-number">0</span> (canonical zero; no options defined)
 count        <span class="syn-type">varint</span>    images, frames or pages; <span class="syn-number">1</span> ..<span class="syn-op">=</span> <span class="syn-number">1</span>,<span class="syn-number">000</span>,<span class="syn-number">000</span>
 digests      count x width <span class="syn-type">bytes</span>; ordinal order and algorithm byte order (<span class="syn-number">1.4</span>.<span class="syn-number">2</span>)
 </code></pre>
-<p>For version 1 and a known algorithm, count must equal the announced <code><a class="term" href="#imi-1-3-frames-and-pages-anim-fram" title="1.3 Frames and pages (aNIM, fRAM)">aNIM</a></code> count (or 1 without <code>aNIM</code>) and the actual <code>fRAM</code> count plus 1. Payload length must be exactly the table header length plus <code>width * count</code>. Readers check bounds and length before allocating; primary-only readers may consume the table while retaining only <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> 0. Unknown versions or algorithms are skipped and never reported as verified; placement, uniqueness and the 128,000,014-byte payload cap (the widest algorithm) still apply. Known malformed syntax and mismatching digests are <code>Corrupt</code>.</p>
-<p>Each <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> hashes this fixed 34-byte descriptor followed by the raster:</p>
+<p>For version 1 or 2 and a known algorithm, count must equal the announced <code><a class="term" href="#imi-1-3-frames-and-pages-anim-fram" title="1.3 Frames and pages (aNIM, fRAM)">aNIM</a></code> count (or 1 without <code>aNIM</code>) and the actual <code>fRAM</code> count plus 1. Payload length must be exactly the table header length plus <code>width * count</code>. Readers check bounds and length before allocating; primary-only readers may consume the table while retaining only <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> 0. Unknown versions (<code>0</code> or <code>&gt;= 3</code>) or algorithms (or DI-only algorithms without a supplied <code>HashProvider</code>) are skipped and never reported as verified; placement, uniqueness and the 64,000,014-byte payload cap (the widest registered algorithm, 64 bytes) still apply. Known malformed syntax and mismatching digests are <code>Corrupt</code>.</p>
+<h5 id="imi-version-2-canonical-tree-digest-normative-for-all-writers">Version 2 canonical tree digest (normative for all writers) <a class="permalink" aria-label="Link to this section" href="#imi-version-2-canonical-tree-digest-normative-for-all-writers">#</a></h5>
+<p>Version 2 hashes the canonical little-endian row-major raster as a fixed-depth 2-level ParallelHash-style flat tree over frozen 64 KiB (<code>65_536</code>-byte, <code>chunk_log2 = 16</code>) unprefixed <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaves</a>:</p>
+<ol>
+<li>Cut the contiguous canonical raster byte stream (rows top-to-bottom, pixels left-to-right, every sample little-endian, row padding excluded) into <code>m = ceil(total_bytes / 65_536)</code> slices <code>C_0, ..., C_{m-1}</code> (the last slice may be shorter than 65,536 bytes; for an empty raster <code>m = 0</code>).</li>
+<li>Compute each unprefixed <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> independently with the selected algorithm: <code>L_i = H_algo(C_i)</code> (<code>width</code> raw digest bytes).</li>
+<li>Compute the root <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> over the fixed 43-byte root header followed by the concatenated <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> digests:</li>
+</ol>
+<pre><code>domain       <span class="syn-number">16</span> <span class="syn-type">bytes</span>  ASCII <span class="syn-string">&quot;IMI/v1/pSUM/t&quot;</span> followed by three zero <span class="syn-type">bytes</span>
+                       (<span class="syn-number">49</span> 4D <span class="syn-number">49</span> 2F <span class="syn-number">76</span> <span class="syn-number">31</span> 2F <span class="syn-number">70</span> <span class="syn-number">53</span> <span class="syn-number">55</span> 4D 2F <span class="syn-number">74</span> <span class="syn-number">00</span> <span class="syn-number">00</span> <span class="syn-number">00</span>)
+width        <span class="syn-type">u32</span> LE    complete image/canvas width
+height       <span class="syn-type">u32</span> LE    complete image/canvas height
+channels     <span class="syn-type">u8</span>        header channel-layout wire identity (<span class="syn-number">1.0</span>), not channel count
+sample       <span class="syn-type">u8</span>        header sample wire value
+ordinal      <span class="syn-type">u64</span> LE    zero-based image/frame/page ordinal
+chunk_log2   <span class="syn-type">u8</span>        <span class="syn-number">16</span> (frozen <span class="syn-number">64</span> KiB leaf size; <span class="syn-number">65</span>,<span class="syn-number">536</span> <span class="syn-type">bytes</span>)
+chunk_count  <span class="syn-type">u64</span> LE    m <span class="syn-op">=</span> ceil(total_bytes / 65_536)
+leaves       m x width L_0 || L_1 || ... || L_{m-<span class="syn-number">1</span>}
+</code></pre>
+<p>Because depth (2), <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaf</a> size (64 KiB), <code>chunk_log2</code>, <code>chunk_count</code>, and image geometry are bound under a unique root domain separator, collision resistance reduces directly to the underlying <code>H_algo</code> (matching NIST SP 800-185 <code>ParallelHash</code> and composite SHA-256) while staying 100% FIPS 180-4 compliant through <code>HashProvider</code>. Unprefixed leaves avoid extra copies in multi-core, multi-buffer SIMD (<code>digest_many_into</code>), and browser <code>crypto.subtle.<a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a></code> verifiers, while row-by-row decoders stream <code><a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a></code> v2 in O(1) RAM (one root hasher + one leaf hasher + byte counter, with no 64 KiB pixel buffer).</p>
+<p>All writers (<code>add_pixel_checksum*</code>, <code>add_planar_pixel_checksum*</code>), <code>ImageDigests::samples</code>, and <code>FRAME_REFERENCE</code> (<a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> 111) emit version 2.</p>
+<h5 id="imi-legacy-version-1-linear-digest-read-only-compatibility">Legacy version 1 linear digest (read-only compatibility) <a class="permalink" aria-label="Link to this section" href="#imi-legacy-version-1-linear-digest-read-only-compatibility">#</a></h5>
+<p>Existing files with <code><a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a></code> version <code>1</code> hash a 34-byte descriptor linearly followed by the canonical raster bytes:</p>
 <pre><code>domain       <span class="syn-number">16</span> <span class="syn-type">bytes</span>  ASCII <span class="syn-string">&quot;IMI/v1/pSUM&quot;</span> followed by five zero <span class="syn-type">bytes</span>
                        (<span class="syn-number">49</span> 4D <span class="syn-number">49</span> 2F <span class="syn-number">76</span> <span class="syn-number">31</span> 2F <span class="syn-number">70</span> <span class="syn-number">53</span> <span class="syn-number">55</span> 4D <span class="syn-number">00</span> <span class="syn-number">00</span> <span class="syn-number">00</span> <span class="syn-number">00</span> <span class="syn-number">00</span>)
 width        <span class="syn-type">u32</span> LE    complete image/canvas width
@@ -7556,60 +7714,116 @@ sample       <span class="syn-type">u8</span>        header sample wire value
 ordinal      <span class="syn-type">u64</span> LE    zero-based image/frame/page ordinal
 raster       <span class="syn-type">bytes</span>     rows top-to-bottom; pixels left-to-right
 </code></pre>
+<p>Readers retain version 1 verification for compatibility with existing files; writers always emit version 2.</p>
 <p>Raster channels follow the stored channel layout (1.0), including C/M/Y/K and L/a/b with optional alpha. Every storage bit of every sample is serialized little-endian; row padding is excluded. Integer bits and float NaN payloads, infinities and signed zeros are preserved exactly, without floating arithmetic. Hash before display color management, orientation, alpha conversion or gain-map display application. Color labels, significant-bit labels and display metadata are excluded; geometry and storage layout are included. Lossy and <a class="term" href="#term-near-lossless" title="Numeric coding that allows a declared maximum reconstruction error in the sample domain.">near-lossless</a> <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digests</a> describe normative reconstructed output, never original source pixels.</p>
 <p>Animation ordinal <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digests</a> attest the entire codec canvas after each frame, including unchanged pixels outside cropped updates and every empty frame. An internal cropped-frame file's own digest, if supplied with the appropriate reference context, attests only its rectangle; it cannot replace the outer full-canvas table. Uniform and mixed pages each attest their own entire image with that page's dimensions and storage format. Preview and gain-map complete files carry independent tables when their writer explicitly opts in. A primary table in a <a class="term" href="#term-plane-set" title="A collection of named planes and levels stored alongside a primary image.">plane set</a> attests only the primary; named auxiliary <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">planes</a> and DATA-only tiles have no whole-image attestation from that table.</p>
 <p>The reference decoder verifies supported tables by default, independently of <code>Limits::verify_checksum</code> (which remains <code><a class="term" href="#imi-1-4-file-checksum-csum" title="1.4 File checksum (cSUM)">cSUM</a></code>-only). Allocating, strided and threaded decoding checks actual final output. <code>StreamDecoder</code> checks the final row before returning it successfully; failure is sticky on retry, and stopping early <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaves</a> coverage <code>Pending</code>. Row callback decoders may already have delivered rows when a later mismatch occurs; only a successful whole call establishes primary verification. Primary-only decoders verify ordinal 0, not later frames. <code>FrameDecoder</code> verifies the caller's whole canvas/page after every current frame, even empty frames. Partial <a class="term" href="#term-roi" title="Region of interest. A crop reader needs only the groups covering that region and their dependencies.">ROI</a> reads remain <code>Pending</code>; a full-primary read may be <code>Verified</code> without force-decoding anything beyond the requested rectangle. Checking compressed pieces alone never establishes decoded bitmap verification.</p>
-<p><code>add_pixel_checksum</code> is an explicit encoder finalizer, off by default: existing encoder output bytes are unchanged. It reconstructs still images row by row and animations/pages in a reusable fallibly allocated buffer. Standalone inter-frame updates without reference context, existing <code>pSUM</code> and indexed plane-set remux are refused. Known <code><a class="term" href="#imi-1-4-file-checksum-csum" title="1.4 File checksum (cSUM)">cSUM</a></code> is verified, then recomputed after insertion and locator settling; unknown encoded checksum algorithms are refused. Seal a <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> primary before constructing its indexes, and seal preview/gain-map files before embedding. Metadata-only compression retains the exact table because bitmap layout and pixels remain unchanged. Parsed <code>Metadata</code> never exports <code>pSUM</code> as an opaque <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunk</a>; encoders reserve the tag against stale caller injection. Pixel-changing editors must recompute or explicitly drop the unsafe-to-copy checksum.</p>
+<p><code>add_pixel_checksum</code> is an explicit encoder finalizer, off by default: existing encoder output bytes are unchanged. It reconstructs still images row by row and animations/pages in a reusable fallibly allocated buffer. Standalone inter-frame updates without reference context, existing <code><a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a></code> and indexed plane-set remux are refused. Known <code><a class="term" href="#imi-1-4-file-checksum-csum" title="1.4 File checksum (cSUM)">cSUM</a></code> is verified, then recomputed after insertion and locator settling; unknown encoded checksum algorithms are refused. Seal a <a class="term" href="#term-plane" title="A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions.">plane</a> primary before constructing its indexes, and seal preview/gain-map files before embedding. Metadata-only compression retains the exact table because bitmap layout and pixels remain unchanged. Parsed <code>Metadata</code> never exports <code>pSUM</code> as an opaque <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunk</a>; encoders reserve the tag against stale caller injection. Pixel-changing editors must recompute or explicitly drop the unsafe-to-copy checksum.</p>
 <p>This is accidental-error and decoder-parity detection, not authentication. An encoder using the shared reference decoder catches independent decoder agreement failures; it cannot detect a common-mode error in that shared pipeline. Algorithm reference: <a href="https://github.com/Cyan4973/xxHash">xxHash</a>.</p>
 <h4 id="imi-1-4-2-digest-algorithms">1.4.2 Digest algorithms <a class="permalink" aria-label="Link to this section" href="#imi-1-4-2-digest-algorithms">#</a></h4>
-<p>Every table that stores <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digests</a> names its algorithm with one byte. In <code>.imi</code> image <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunks</a> (<code><a class="term" href="#imi-1-4-file-checksum-csum" title="1.4 File checksum (cSUM)">cSUM</a></code>, <code><a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a></code>), a reader verifies algorithms it knows and skips (never reports as verified) an unknown algorithm. (In <code>.imijset</code> archives, a footer reader requires a supported algorithm; fixed 32-byte slots store the leading <code>min(width, 32)</code> bytes with checked zero padding on shorter digests, variable-width columns store full digests, and <code><a class="term" href="#set-optional-sequence-seek-blob" title="Optional sequence seek blob">IMIJSEQ</a>\x05</code> stores suffixes beyond 32 bytes; see <a href="#set-imij-set-version-2-experimental-not-frozen">imij-set/FORMAT.md</a>.) Image digest tables carry 8 to 128 result bytes. XXH3 values use the upstream xxHash canonical big-endian representation (<code>XXH64_canonicalFromHash</code> / <code>XXH128_canonicalFromHash</code>: <code>high64</code> big-endian in bytes <code>0..8</code>, <code>low64</code> big-endian in bytes <code>8..16</code>). Cryptographic hashes are stored in algorithm output order.</p>
+<p>Every table that stores <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digests</a> names its algorithm with one byte. In <code>.imi</code> image <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunks</a> (<code><a class="term" href="#imi-1-4-file-checksum-csum" title="1.4 File checksum (cSUM)">cSUM</a></code>, <code><a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a></code>), a reader verifies algorithms it has an implementation for (built-in or supplied via <code>HashProvider</code>) and skips (never reports as verified) an unknown or unprovided algorithm. (In <code>.imijset</code> archives, a footer reader requires a supported algorithm or matching <code>HashProvider</code>; fixed 32-byte v2 <a class="term" href="#term-slot" title="A position for a coded value after channel mapping. A constant channel can use no slot at all.">slots</a> store the leading <code>min(width, 32)</code> bytes with checked zero padding on shorter digests, variable-width columns store full digests, and <code><a class="term" href="#set-optional-sequence-seek-blob" title="Optional sequence seek blob">IMIJSEQ</a>\x05</code> stores suffixes beyond 32 bytes; see <a href="#set-imij-set-version-3-tamper-evident-versioned-archive">imij-set/FORMAT.md</a>.) Registered image digest tables carry 16 to 64 result bytes (<code>MAX_RESULT_WIDTH = 64</code>, covering CNSA 2.0 and Category-5 post-quantum 512-bit hashes). XXH3-128 uses the upstream xxHash canonical big-endian representation (<code>XXH128_canonicalFromHash</code>: <code>high64</code> big-endian in bytes <code>0..8</code>, <code>low64</code> big-endian in bytes <code>8..16</code>). Cryptographic hashes are stored in algorithm output order.</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th>id</th>
+<th style="text-align:right">id</th>
 <th>algorithm</th>
-<th>width</th>
+<th style="text-align:right">width</th>
+<th>implementation</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>0</td>
-<td>XXH3-64, seed 0, default secret</td>
-<td>8</td>
+<td style="text-align:right">0</td>
+<td><em>(retired — pre-freeze XXH3-64)</em></td>
+<td style="text-align:right">—</td>
+<td>skipped as unknown</td>
 </tr>
 <tr>
-<td>1</td>
-<td>XXH3-128, seed 0, default secret (the default since 2026-10-25)</td>
-<td>16</td>
+<td style="text-align:right">1</td>
+<td>XXH3-128, seed 0, default secret (default)</td>
+<td style="text-align:right">16</td>
+<td>Built-in pure safe-Rust (<code>zenhash</code>)</td>
 </tr>
 <tr>
-<td>2</td>
-<td>Unkeyed BLAKE3, first 32 bytes</td>
-<td>32</td>
+<td style="text-align:right">2</td>
+<td>Unkeyed BLAKE3-256</td>
+<td style="text-align:right">32</td>
+<td>Built-in pure safe-Rust (<code>archmage</code>/<code>magetypes</code>)</td>
 </tr>
 <tr>
-<td>3</td>
-<td>SHA-256</td>
-<td>32</td>
+<td style="text-align:right">3</td>
+<td>SHA-256 (FIPS 180-4)</td>
+<td style="text-align:right">32</td>
+<td>External <code>HashProvider</code> (DI)</td>
 </tr>
 <tr>
-<td>4</td>
-<td>SHA-512</td>
-<td>64</td>
+<td style="text-align:right">4</td>
+<td>SHA-384 (FIPS 180-4 / CNSA 2.0 minimum)</td>
+<td style="text-align:right">48</td>
+<td>External <code>HashProvider</code> (DI)</td>
 </tr>
 <tr>
-<td>5</td>
-<td>Unkeyed BLAKE3 XOF, first 64 bytes</td>
-<td>64</td>
+<td style="text-align:right">5</td>
+<td>SHA-512 (FIPS 180-4 / CNSA 2.0 preferred)</td>
+<td style="text-align:right">64</td>
+<td>External <code>HashProvider</code> (DI)</td>
 </tr>
 <tr>
-<td>6</td>
-<td>Unkeyed BLAKE3 XOF, first 128 bytes</td>
-<td>128</td>
+<td style="text-align:right">6..=15</td>
+<td><em>(reserved for future unkeyed hashes)</em></td>
+<td style="text-align:right">—</td>
+<td>skipped as unknown</td>
+</tr>
+<tr>
+<td style="text-align:right">16+</td>
+<td>Extension / keyed / signature suites (scoped checks only)</td>
+<td style="text-align:right">var</td>
+<td>External <code>HashProvider</code> (DI)</td>
 </tr>
 </tbody>
 </table></div>
-<p>Optional BLAKE3 and SHA-2 support is selected by build features. <a href="#v4-6-1-counted-scoped-checks">Counted scoped checks</a> share these exact algorithm IDs (<code>0..=6</code>) directly. A field that defines a truncated copy compares the declared prefix of the correct algorithm result over the same preimage. In particular, BLAKE3-256 is the first 32 bytes of either longer unkeyed BLAKE3 result. A 32-byte prefix of SHA-512 is distinct from SHA-256.</p>
+<p>Built-in <code>XXH3-128</code> and <code>BLAKE3-256</code> are Pure safe-Rust (<code>#![no_std]</code>) scoped to <strong>public content integrity</strong> (not secret-bearing MACs or formal constant-time keyed cryptography). Supply an external FIPS/CNSA or hardware-accelerated <code>HashProvider</code> for <code>SHA-256</code>, <code>SHA-384</code>, <code>SHA-512</code>, built-in overrides, or extension suites (<code>16+</code>); <code>HashProvider</code> exposes zero-allocation one-shot (<code>digest_into</code>), multi-buffer (<code>digest_many_into</code>), and capability-probe (<code>supports</code>) hooks alongside streaming (<code>start</code>).</p>
+<p><a href="#v4-6-1-counted-scoped-checks">Counted scoped checks</a> share these exact algorithm IDs (<code>1..=5</code>) directly. A field that defines a truncated copy compares the declared prefix of the correct algorithm result over the same preimage. A 32-byte prefix of SHA-384 or SHA-512 is distinct from SHA-256.</p>
+<h4 id="imi-1-4-3-four-facet-canonical-image-identity">1.4.3 Four-facet canonical image identity <a class="permalink" aria-label="Link to this section" href="#imi-1-4-3-four-facet-canonical-image-identity">#</a></h4>
+<p>Applications and datasets often need to distinguish lossless recompression, color/calibration edits, metadata edits, and pixel changes independently — or sign decoded content + interpretation so third-party attestations survive lossless reencoding and metadata additions. IMI defines four orthogonal content <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digests</a> plus a combined content binding under any registered algorithm (via <code>imij::facets</code>):</p>
+<ol>
+<li><strong>Raw bytes</strong> — <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> of the exact encoded <code>.imij</code> byte stream (changes on any re-encode, compression level, tiling, <code><a class="term" href="#v4-metadata-limits-and-compression" title="Metadata limits and compression">mCMP</a></code> change, <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunk</a> reorder, or edit).</li>
+<li><strong>Sample bits</strong> (<code><a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a></code> v2 domain) — canonical little-endian reconstructed sample bits and geometry hashed as a frozen 64 KiB flat tree (<code>&quot;IMI/v1/pSUM/t\0\0\0&quot;</code> for packed, <code>&quot;IMI/v1/pSUM/pt\0\0&quot;</code> for native planar). Invariant across lossless recompression, color/calibration edits, and descriptive metadata edits.</li>
+<li><strong>Sample interpretation</strong> (<code>&quot;IMI/v1/interp\0\0\0&quot;</code>) — covers everything that governs how stored samples render or map to physical values: visual color management (<code><a class="term" href="#term-cicp" title="Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range.">CICP</a></code>, <code>ParametricCicp</code>, <code>alpha_mode</code>, normalized effective <code>sig_bits</code>, normalized <code>orientation</code>, uncompressed <code><a class="term" href="#imi-1-1-chunks" title="1.1 Chunks">iCCP</a></code>, HDR <code>cLLI</code>/<code>dWHI</code>/ <code>mDCv</code>, <code><a class="term" href="#imi-1-2-gain-map-gmap" title="1.2 Gain map (gMAP)">gMAP</a></code> decoded pixels &amp; interpretation), native planar layout roles and per-plane precision (<code>PlanarInfo</code>), <strong>and</strong> scientific/tabular numeric interpretation <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunks</a> (<code><a class="term" href="#imi-axes-axes-and-coordinate-transforms" title="aXES: axes and coordinate transforms">aXES</a></code>, <code><a class="term" href="#imi-calb-calibration-units-and-missing-data" title="cALB: calibration, units and missing data">cALB</a></code>, unpacked <code><a class="term" href="#imi-catg-categories" title="cATG: categories">cATG</a></code>, <code><a class="term" href="#imi-cord-coordinates" title="cORD: coordinates">cORD</a></code>, canonically sorted within each tag). Invariant across lossless recompression (including gain-map and <code>cATG</code> packing changes), <code><a class="term" href="#v4-metadata-limits-and-compression" title="Metadata limits and compression">mCMP</a></code> compression, chunk reordering, and descriptive metadata edits.</li>
+<li><strong>Descriptive &amp; structured metadata</strong> (<code>&quot;IMI/v1/meta\0\0\0\0\0&quot;</code>) — uncompressed <code><a class="term" href="#imi-1-1-chunks" title="1.1 Chunks">eXIf</a></code>, <code>xMPp</code>, unpacked <code><a class="term" href="#imi-smdt-structured-metadata" title="sMDT: structured metadata">sMDT</a></code>, and custom non-interpretation ancillary <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunks</a> in canonical sorted <code>(tag, payload)</code> order. Invariant across lossless recompression, <code><a class="term" href="#v4-metadata-limits-and-compression" title="Metadata limits and compression">mCMP</a></code> / <code>sMDT</code> packing changes, chunk reordering, pixel edits, and sample-interpretation edits.</li>
+</ol>
+<p><strong>Combined content binding (<code>&quot;IMI/v1/content\0\0&quot;</code>):</strong> <code>content_digest = H_algo(&quot;IMI/v1/content\0\0&quot; || algo_wire || samples_digest || interpretation_digest)</code> (returned as <code>ImageDigests::content()</code> / <code>content_digest_from_parts</code>).</p>
+<p><strong>Detached cryptographic signing payload (<code>ImageDigests::content_binding()</code>):</strong> <code>&quot;IMI/v1/content\0\0&quot; || algo_wire || content_digest</code> (49 bytes for BLAKE3-256 or SHA-256, 65 bytes for SHA-384, 81 bytes for SHA-512). Non-cryptographic algorithms (such as <code>XXH3-128</code>) are rejected.</p>
+<p><strong>External attestation carrier conventions (<code><a class="term" href="#imi-smdt-structured-metadata" title="sMDT: structured metadata">sMDT</a></code>, Facet 4):</strong> All message authentication and signature cryptography lives outside the codec, carried in standard <code>sMDT</code> <a class="term" href="#term-chunk" title="A part of the outer image file identified by a four-byte tag, such as DATA.">chunks</a> inserted or updated without re-encoding pixels via <code>attach_smdt</code> / <code>replace_smdt</code> (which preserve <code><a class="term" href="#imi-2-data-chunk" title="2. DATA chunk">DATA</a></code>/<code><a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a></code>/<code><a class="term" href="#v4-6-one-index-schema-including-model-definitions" title="6. One index schema, including model definitions">uIDX</a></code> and update any outer <code><a class="term" href="#imi-1-4-file-checksum-csum" title="1.4 File checksum (cSUM)">cSUM</a></code>):</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th><code><a class="term" href="#imi-smdt-structured-metadata" title="sMDT: structured metadata">sMDT</a></code> schema</th>
+<th>format</th>
+<th>payload</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>cose.sign1</code></td>
+<td><a class="term" href="#imi-smdt-structured-metadata" title="sMDT: structured metadata">CBOR</a> (<code>2</code>)</td>
+<td>RFC 9052 <code>COSE_Sign1</code> with detached payload = <code>content_binding()</code></td>
+</tr>
+<tr>
+<td><code>cose.sign</code></td>
+<td><a class="term" href="#imi-smdt-structured-metadata" title="sMDT: structured metadata">CBOR</a> (<code>2</code>)</td>
+<td>RFC 9052 <code>COSE_Sign</code> (multi-signer) with detached payload = <code>content_binding()</code></td>
+</tr>
+<tr>
+<td><code>org.c2pa.jumbf</code></td>
+<td><a class="term" href="#imi-smdt-structured-metadata" title="sMDT: structured metadata">CBOR</a> (<code>2</code>)</td>
+<td>C2PA JUMBF manifest binding <code>content_binding()</code></td>
+</tr>
+</tbody>
+</table></div>
+<p>Multiple independent entities stack signatures on the same image using distinct <code><a class="term" href="#imi-smdt-structured-metadata" title="sMDT: structured metadata">sMDT</a></code> <code>instance_key</code> values (for example <code>instance_key = &quot;camera-oem&quot;</code> and <code>instance_key = &quot;newsroom-archive&quot;</code>). Because <code>sMDT</code>, <code><a class="term" href="#imi-1-1-chunks" title="1.1 Chunks">eXIf</a></code>, <code>xMPp</code>, and lossless coding choices sit outside Facets 2 and 3, downstream tools can losslessly reencode the image, add descriptive metadata, or append additional signatures without breaking existing third-party signatures, while any pixel, color-management, gain-map, or scientific-calibration edit invalidates them.</p>
+<p><strong>Single-pass &amp; async verification:</strong> Native consumers avoid decoding twice by pairing <code>DecodeSession::decode_with_metadata</code> with <code>image_digests_from_decoded</code>. Asynchronous verifiers (such as browser <code>crypto.subtle.<a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a></code> or async KMS/HSM backends) decode pixels once and hash the canonical 64 KiB <a class="term" href="#term-leaf" title="An index page that maps keys to blob offsets, lengths, digests and summaries.">leaves</a> + <code>samples_root_header</code> and <code>canonical_interpretation_preimage</code> directly without re-implementing IMI canonicalization rules.</p>
+<p>Single-image scope: multi-frame animations and multi-page sequences (<code><a class="term" href="#imi-1-3-frames-and-pages-anim-fram" title="1.3 Frames and pages (aNIM, fRAM)">aNIM</a></code>/<code>fRAM</code>) fail closed with <code>Error::Unsupported</code> rather than hashing only frame 0.</p>
 </article><article data-source="docs/spec/scopes.md"><h2 id="v4-group-and-tile-checks">Group and tile checks <a class="permalink" aria-label="Link to this section" href="#v4-group-and-tile-checks">#</a></h2>
 <p><a href="#guide-reading-imi-images-and-archives">Format guide</a></p>
 <h4 id="v4-6-1-counted-scoped-checks">6.1 Counted scoped checks <a class="permalink" aria-label="Link to this section" href="#v4-6-1-counted-scoped-checks">#</a></h4>
@@ -7642,8 +7856,8 @@ raster       <span class="syn-type">bytes</span>     rows top-to-bottom; pixels 
     </marker>
   </defs>
   <rect class="bg" width="960" height="360" rx="12"/>
-  <text x="24" y="34" class="title">Integrity Scopes &amp; Domain-Separated <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">Digests</a> (HashAlgorithm IDs 0..6)</text>
-  <text x="24" y="53" class="sub">Unified hash registry: 0=XXH3-64 · 1=XXH3-128 (default) · 2=BLAKE3-256 · 3=SHA-256 · 4=SHA-512 · 5=BLAKE3-512 · 6=BLAKE3-1024</text>
+  <text x="24" y="34" class="title">Integrity Scopes &amp; Domain-Separated <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">Digests</a> (HashAlgorithm IDs 1..5, 16+ DI)</text>
+  <text x="24" y="53" class="sub">Unified registry: 1=XXH3-128 (default) · 2=BLAKE3-256 · 3=SHA-256 (DI) · 4=SHA-384 (DI) · 5=SHA-512 (DI) · 16+=custom DI</text>
 
   <!-- Outer container checks -->
   <rect class="panel" x="20" y="68" width="920" height="104" rx="10"/>
@@ -7698,69 +7912,58 @@ raster       <span class="syn-type">bytes</span>     rows top-to-bottom; pixels 
     check_count <span class="syn-type">uvarint</span>  positive
     <span class="syn-keyword">repeat</span> check_count:
         suite_id        <span class="syn-type">uvarint</span>  unified HashAlgorithm id (<span class="syn-number">1.4</span>.<span class="syn-number">2</span>):
-                                 <span class="syn-number">0</span> XXH3-<span class="syn-number">64</span>, <span class="syn-number">1</span> XXH3-<span class="syn-number">128</span>, <span class="syn-number">2</span> BLAKE3-<span class="syn-number">256</span>,
-                                 <span class="syn-number">3</span> SHA-<span class="syn-number">256</span>, <span class="syn-number">4</span> SHA-<span class="syn-number">512</span>, <span class="syn-number">5</span> BLAKE3-64B, <span class="syn-number">6</span> BLAKE3-128B
-        result_bytes    <span class="syn-type">uvarint</span>  positive (exact algorithm width <span class="syn-keyword">for</span> <span class="syn-number">0</span>..<span class="syn-op">=</span><span class="syn-number">6</span>)
+                                 <span class="syn-number">1</span> XXH3-<span class="syn-number">128</span>, <span class="syn-number">2</span> BLAKE3-<span class="syn-number">256</span>,
+                                 <span class="syn-number">3</span> SHA-<span class="syn-number">256</span>, <span class="syn-number">4</span> SHA-<span class="syn-number">384</span>, <span class="syn-number">5</span> SHA-<span class="syn-number">512</span>
+                                 (<span class="syn-number">0</span> retired; <span class="syn-number">6</span>..<span class="syn-op">=</span><span class="syn-number">15</span> reserved; <span class="syn-number">16</span>+ extensions)
+        result_bytes    <span class="syn-type">uvarint</span>  positive (exact algorithm width <span class="syn-keyword">for</span> <span class="syn-number">1</span>..<span class="syn-op">=</span><span class="syn-number">5</span>)
         parameter_bytes <span class="syn-type">uvarint</span>  MUST be <span class="syn-number">0</span> <span class="syn-keyword">for</span> suite_id <span class="syn-number">0</span>..<span class="syn-op">=</span><span class="syn-number">15</span>; opaque allowed only <span class="syn-keyword">for</span> <span class="syn-op">&gt;=</span> <span class="syn-number">16</span>
         parameters      exactly parameter_bytes <span class="syn-type">bytes</span>
 </code></pre>
-<p>Other scope bits (<code>bits 4+</code>) are Unsupported. Descriptors strictly increase by <code>(suite_id, parameters)</code> using lexicographic byte order; duplicates are Corrupt. For <code>suite_id</code> in <code>7..=15</code>, <code>parameter_bytes</code> MUST also be <code>0</code> (<code>Corrupt</code> if nonzero); only <code>suite_id &gt;= 16</code> admits opaque nonempty parameters. Every suite requires <code>result_bytes &gt; 0</code>, and readers retain unknown suites' <code>result_bytes</code> when skipping their trailing <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digests</a>. Each descriptor is declared once per image. Each protected object stores only its results in declaration order, with no repeated IDs, counts or lengths. Aggregate counts, parameter bytes and result widths are admitted before <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> retention or pixel allocation. The production default envelope limits are 1,024 descriptors, 128 KiB parameter bytes and 128 KiB result bytes across all scopes; callers may use tighter envelope limits. IDs do not size allocations.</p>
+<p>Other scope bits (<code>bits 4+</code>) are Unsupported. Descriptors strictly increase by <code>(suite_id, parameters)</code> using lexicographic byte order; duplicates are Corrupt. For <code>suite_id</code> in <code>0</code> or <code>6..=15</code>, <code>parameter_bytes</code> MUST also be <code>0</code> (<code>Corrupt</code> if nonzero); only <code>suite_id &gt;= 16</code> admits opaque nonempty parameters. Every suite requires <code>result_bytes &gt; 0</code>, and readers retain unknown suites' <code>result_bytes</code> when skipping their trailing <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digests</a>. Each descriptor is declared once per image. Each protected object stores only its results in declaration order, with no repeated IDs, counts or lengths. Aggregate counts, parameter bytes and result widths are admitted before <a class="term" href="#term-model" title="Tables and parameters that tell the entropy decoder how to interpret a stream of symbols.">model</a> retention or pixel allocation. The production default envelope limits are 1,024 descriptors, 128 KiB parameter bytes and 128 KiB result bytes across all scopes; callers may use tighter envelope limits. IDs do not size allocations.</p>
 <p><code>suite_id</code> shares the single <a href="#imi-1-4-2-digest-algorithms">digest algorithm registry</a>:</p>
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th>Suite (<code>HashAlgorithm</code>)</th>
+<th style="text-align:right">Suite (<code>HashAlgorithm</code>)</th>
 <th>Meaning</th>
-<th>Result bytes</th>
+<th style="text-align:right">Result bytes</th>
 <th>Parameters</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>0</td>
-<td>XXH3-64, unseeded/default secret, canonical big-endian (<code>XXH64_canonicalFromHash</code>)</td>
-<td>8</td>
-<td>empty</td>
-</tr>
-<tr>
-<td>1</td>
+<td style="text-align:right">1</td>
 <td>XXH3-128, unseeded/default secret, canonical big-endian (<code>XXH128_canonicalFromHash</code>)</td>
-<td>16</td>
+<td style="text-align:right">16</td>
 <td>empty</td>
 </tr>
 <tr>
-<td>2</td>
+<td style="text-align:right">2</td>
 <td>Unkeyed BLAKE3-256, in output order</td>
-<td>32</td>
+<td style="text-align:right">32</td>
 <td>empty</td>
 </tr>
 <tr>
-<td>3</td>
-<td>SHA-256, in output order</td>
-<td>32</td>
+<td style="text-align:right">3</td>
+<td>SHA-256, in output order (via <code>HashProvider</code>)</td>
+<td style="text-align:right">32</td>
 <td>empty</td>
 </tr>
 <tr>
-<td>4</td>
-<td>SHA-512, in output order</td>
-<td>64</td>
+<td style="text-align:right">4</td>
+<td>SHA-384, in output order (via <code>HashProvider</code>)</td>
+<td style="text-align:right">48</td>
 <td>empty</td>
 </tr>
 <tr>
-<td>5</td>
-<td>Unkeyed BLAKE3 XOF, first 64 bytes</td>
-<td>64</td>
-<td>empty</td>
-</tr>
-<tr>
-<td>6</td>
-<td>Unkeyed BLAKE3 XOF, first 128 bytes</td>
-<td>128</td>
+<td style="text-align:right">5</td>
+<td>SHA-512, in output order (via <code>HashProvider</code>)</td>
+<td style="text-align:right">64</td>
 <td>empty</td>
 </tr>
 </tbody>
 </table></div>
-<p>Verify supported suites and check framing and bounds for every suite. Unknown suites (<code>&gt;= 7</code>) never report verification. A complete integrity validator must verify every declared result and reject a suite it cannot verify. Ordinary decoders may decode with opaque unverified checks. A writer needs an implementation to generate a result.</p>
+<p>Verify supported suites (built-in <code>1</code>, <code>2</code>, or any suite accepted by the session's <code>HashProvider</code>) and check framing and bounds for every suite. Unknown or unprovided suites (<code>0</code>, <code>6..=15</code>, unprovided <code>3..=5</code>, or unprovided <code>&gt;= 16</code>) never report verification. A complete integrity validator must verify every declared result and reject a suite it cannot verify. Ordinary decoders may decode with opaque unverified checks unless the caller requires that suite. A writer needs an implementation (built-in or <code>HashProvider</code>) to generate a result.</p>
 <p><strong>Setup context.</strong> Encoded-object and encoded-tile checks bind every <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> to the canonical immutable image/coding setup prefix (excluding mutable front reservations, directory placement/offsets, locators, padding, and container metadata like orientation or ICC):</p>
 <p>Build <code>fields</code> as canonical <a class="term" href="#term-varint" title="An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding.">uvarints</a> in this exact order (ending with the length varint of <code>immutable_setup</code>; <code>immutable_setup</code> itself is appended once after <code>fields</code>, NOT duplicated):</p>
 <ol>
@@ -7779,7 +7982,7 @@ raster       <span class="syn-type">bytes</span>     rows top-to-bottom; pixels 
 <div class="table-wrap"><table>
 <thead>
 <tr>
-<th>Suite IDs</th>
+<th>Suite ID</th>
 <th>Setup domain (NUL-terminated)</th>
 <th>Setup context hash &amp; width</th>
 <th>Final <a class="term" href="#term-digest" title="A value computed over specified bytes. The reader compares it with the stored value to check those bytes.">digest</a> algorithm</th>
@@ -7787,22 +7990,40 @@ raster       <span class="syn-type">bytes</span>     rows top-to-bottom; pixels 
 </thead>
 <tbody>
 <tr>
-<td><code>0</code> (XXH3-64), <code>1</code> (XXH3-128)</td>
+<td><code>1</code> (XXH3-128)</td>
 <td><code>&quot;IMI/v1/setup\0&quot;</code></td>
 <td>XXH3-128 (16 B canonical BE)</td>
-<td>XXH3-64 (8 B) or XXH3-128 (16 B)</td>
+<td>XXH3-128 (16 B)</td>
 </tr>
 <tr>
-<td><code>2</code> (BLAKE3-256), <code>5</code> (BLAKE3-64B), <code>6</code> (BLAKE3-128B)</td>
+<td><code>2</code> (BLAKE3-256)</td>
 <td><code>&quot;IMI/v1/setup-blake3\0&quot;</code></td>
 <td>BLAKE3-256 (<strong>32 B</strong>)</td>
-<td>BLAKE3 XOF (32, 64, or 128 B)</td>
+<td>BLAKE3-256 (32 B)</td>
 </tr>
 <tr>
-<td><code>3</code> (SHA-256), <code>4</code> (SHA-512)</td>
+<td><code>3</code> (SHA-256)</td>
 <td><code>&quot;IMI/v1/setup-sha2\0&quot;</code></td>
-<td><strong>SHA-256 (32 B)</strong> for BOTH 3 &amp; 4</td>
-<td>SHA-256 (32 B) or <strong>SHA-512 (64 B)</strong></td>
+<td><strong>SHA-256 (32 B)</strong></td>
+<td>SHA-256 (32 B)</td>
+</tr>
+<tr>
+<td><code>4</code> (SHA-384)</td>
+<td><code>&quot;IMI/v1/setup-sha2\0&quot;</code></td>
+<td><strong>SHA-384 (48 B)</strong> (self-hashed)</td>
+<td>SHA-384 (48 B)</td>
+</tr>
+<tr>
+<td><code>5</code> (SHA-512)</td>
+<td><code>&quot;IMI/v1/setup-sha2\0&quot;</code></td>
+<td><strong>SHA-512 (64 B)</strong> (self-hashed)</td>
+<td>SHA-512 (64 B)</td>
+</tr>
+<tr>
+<td><code>16+</code> (extension)</td>
+<td><code>&quot;IMI/v1/setup-blake3\0&quot;</code></td>
+<td>BLAKE3-256 (<strong>32 B</strong>)</td>
+<td>extension suite via <code>HashProvider</code></td>
 </tr>
 </tbody>
 </table></div>
@@ -7821,7 +8042,7 @@ actual_height, visible_byte_count                  canonical uvarints
 canonical kind/length prefix || body || applicable pixel/tile results
 </code></pre>
 <p>The prefix length includes all appended check results. The object's own scope-2 encoded results are excluded from its preimage. Directory <a class="term" href="#term-record" title="A numbered item with a length and a body. Where it occurs determines how to interpret the number.">record</a> lengths include every appended result byte.</p>
-<p>Readers can select any subset of scopes. Disabled scopes retain framing/bounds validation and do not establish integrity. A selected <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> is verified after full group reconstruction even for a cropped <a class="term" href="#term-roi" title="Region of interest. A crop reader needs only the groups covering that region and their dependencies.">ROI</a>. A tile can be verified only when its complete visible raster (scope 1) or complete encoded extent (scope 3) is available; partial tiles remain unverified. Unread groups/tiles have no validation claim. No extra range request or unrelated pixel reconstruction is required merely to read an ROI. Sequential rows may be delivered provisionally before tile/file close; a later failed result prevents successful completion. These checks do not replace outer <code><a class="term" href="#imi-1-4-file-checksum-csum" title="1.4 File checksum (cSUM)">cSUM</a></code> or whole-image <code><a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a></code> v1.</p>
+<p>Readers can select any subset of scopes. Disabled scopes retain framing/bounds validation and do not establish integrity. A selected <a class="term" href="#term-group" title="A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream.">group</a> is verified after full group reconstruction even for a cropped <a class="term" href="#term-roi" title="Region of interest. A crop reader needs only the groups covering that region and their dependencies.">ROI</a>. A tile can be verified only when its complete visible raster (scope 1) or complete encoded extent (scope 3) is available; partial tiles remain unverified. Unread groups/tiles have no validation claim. No extra range request or unrelated pixel reconstruction is required merely to read an ROI. Sequential rows may be delivered provisionally before tile/file close; a later failed result prevents successful completion. These checks do not replace outer <code><a class="term" href="#imi-1-4-file-checksum-csum" title="1.4 File checksum (cSUM)">cSUM</a></code> or whole-image <code><a class="term" href="#imi-1-4-1-decoded-bitmap-checksum-psum" title="1.4.1 Decoded bitmap checksum (pSUM)">pSUM</a></code>.</p>
 </article><article data-source="docs/spec/bundle.md"><h2 id="imi-conformance-artifacts">Conformance artifacts <a class="permalink" aria-label="Link to this section" href="#imi-conformance-artifacts">#</a></h2>
 <p><a href="#guide-reading-imi-images-and-archives">Format guide</a></p>
 <h3 id="imi-normative-bundle">Normative bundle <a class="permalink" aria-label="Link to this section" href="#imi-normative-bundle">#</a></h3>
@@ -8141,7 +8362,7 @@ canonical kind/length prefix || body || applicable pixel/tile results
   </div>
 
 </section>
-</article><article><h2 id="glossary">Glossary</h2><dl class="glossary"><div id="term-ac"><dt>AC</dt><dd>The remaining transform coefficients. They describe how values vary within the block. <a href="#v4-2-2-lossy-setup">2.2 Lossy setup</a></dd></div><div id="term-aq"><dt>AQ</dt><dd>Adaptive quantization changes the AC step size for each block according to a code in the DC image. <a href="#imi-2-8-lossy-quantization-and-matrices-0-and-1">2.8 Lossy quantization and matrices 0 and 1</a></dd></div><div id="term-archive-attachment"><dt>Archive attachment</dt><dd>A separately stored blob linked to an entry. The index records its key, length and digest. <a href="#imi-binding-a-target">Binding a target</a></dd></div><div id="term-blob"><dt>Blob</dt><dd>One sequence of bytes stored under a key in an archive. It can be a complete image. <a href="#set-imij-set-version-2-experimental-not-frozen">IMIJ-set version 2 — experimental, not frozen</a></dd></div><div id="term-branch"><dt>Branch</dt><dd>An index page that routes a lookup to a child using each child’s largest key. <a href="#set-branch-child-descriptors">Branch child descriptors</a></dd></div><div id="term-byte-pack"><dt>Byte pack</dt><dd>A record containing a method, decoded length and payload. Its enclosing format limits which methods are valid. <a href="#pack-bounded-byte-packing">Bounded byte packing</a></dd></div><div id="term-channel-map"><dt>Channel map</dt><dd>The rule that translates a channel’s stored samples into coded values and back. <a href="#imi-2-1-channel-maps">2.1 Channel maps</a></dd></div><div id="term-chunk"><dt>Chunk</dt><dd>A part of the outer image file identified by a four-byte tag, such as DATA. <a href="#imi-1-1-chunks">1.1 Chunks</a></dd></div><div id="term-cicp"><dt>CICP</dt><dd>Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range. <a href="#imi-1-0-header">1.0 Header</a></dd></div><div id="term-dc"><dt>DC</dt><dd>The constant component of a transform block. It carries the block’s overall level. <a href="#v4-5-one-authority-for-dc-geometry-and-unit-identity">5. One authority for DC geometry and unit identity</a></dd></div><div id="term-dct"><dt>DCT</dt><dd>A discrete cosine transform expresses a block of samples as DC and AC coefficients. <a href="#imi-2-8-lossy-quantization-and-matrices-0-and-1">2.8 Lossy quantization and matrices 0 and 1</a></dd></div><div id="term-digest"><dt>Digest</dt><dd>A value computed over specified bytes. The reader compares it with the stored value to check those bytes. <a href="#imi-1-4-2-digest-algorithms">1.4.2 Digest algorithms</a></dd></div><div id="term-fourcc"><dt>FourCC</dt><dd>A four-byte identifier. Capitalization matters. For example, fRAM marks a frame. <a href="#imi-1-1-chunks">1.1 Chunks</a></dd></div><div id="term-gain-map"><dt>Gain map</dt><dd>A second image that adjusts the brightness of a base image for a different display range. <a href="#imi-1-2-gain-map-gmap">1.2 Gain map (gMAP)</a></dd></div><div id="term-group"><dt>Group</dt><dd>A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream. <a href="#v4-5-one-authority-for-dc-geometry-and-unit-identity">5. One authority for DC geometry and unit identity</a></dd></div><div id="term-image-directory"><dt>Image directory</dt><dd>The image index. Its entries locate framed objects and spatial tiles. A writer can store it at the front or the end, or omit it. <a href="#v4-6-one-index-schema-including-model-definitions">6. One index schema, including model definitions</a></dd></div><div id="term-index-page"><dt>Index page</dt><dd>One independently addressable part of an archive index. A page can be a branch or a leaf. <a href="#set-index-pages">Index pages</a></dd></div><div id="term-lane"><dt>Lane</dt><dd>One of the parallel streams within a stripe. <a href="#imi-2-3-stripes-and-lanes">2.3 Stripes and lanes</a></dd></div><div id="term-leaf"><dt>Leaf</dt><dd>An index page that maps keys to blob offsets, lengths, digests and summaries. <a href="#set-leaf-columns">Leaf columns</a></dd></div><div id="term-med"><dt>MED</dt><dd>Median edge detector. It limits the gradient prediction to the range between the bytes immediately above and to the left. <a href="#v4-row-prediction">Row prediction</a></dd></div><div id="term-model"><dt>Model</dt><dd>Tables and parameters that tell the entropy decoder how to interpret a stream of symbols. <a href="#v4-4-one-model-definition-and-one-model-id-at-use">4. One model definition and one model ID at use</a></dd></div><div id="term-near-lossless"><dt>Near-lossless</dt><dd>Numeric coding that allows a declared maximum reconstruction error in the sample domain. <a href="#imi-2-6-near-lossless-images-feature-near-lossless">2.6 Near-lossless images (feature near_lossless)</a></dd></div><div id="term-parent-block"><dt>Parent block</dt><dd>An 8 × 8 block that may take part in a larger transform. <a href="#imi-2-9-superblocks-feature-superblocks">2.9 Superblocks (feature superblocks)</a></dd></div><div id="term-plane-plan"><dt>Plane plan</dt><dd>The transform or sampling layout selected for one color plane of an 8 × 8 parent block. <a href="#v4-3-one-settings-grammar">3. One settings grammar</a></dd></div><div id="term-plane-set"><dt>Plane set</dt><dd>A collection of named planes and levels stored alongside a primary image. <a href="#v4-1-1-plane-set-composition">1.1 Plane-set composition</a></dd></div><div id="term-plane"><dt>Plane</dt><dd>A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions. <a href="#v4-planar-images">Planar images</a></dd></div><div id="term-quantizer"><dt>Quantizer</dt><dd>Sets the step size used to turn a transform coefficient into an integer code. <a href="#imi-2-8-lossy-quantization-and-matrices-0-and-1">2.8 Lossy quantization and matrices 0 and 1</a></dd></div><div id="term-rans"><dt>rANS</dt><dd>Range asymmetric numeral systems. The decoder recovers one symbol at a time from an integer state and a frequency table. <a href="#imi-3-entropy-coding-interleaved-rans">3. Entropy coding: interleaved rANS</a></dd></div><div id="term-record"><dt>Record</dt><dd>A numbered item with a length and a body. Where it occurs determines how to interpret the number. <a href="#imi-0-primitives-features-and-profiles">0. Primitives, features and profiles</a></dd></div><div id="term-roi"><dt>ROI</dt><dd>Region of interest. A crop reader needs only the groups covering that region and their dependencies. <a href="#v4-6-one-index-schema-including-model-definitions">6. One index schema, including model definitions</a></dd></div><div id="term-seed-bank"><dt>Seed bank</dt><dd>A built-in set of tables that a model can select by ID instead of storing every frequency. <a href="#imi-seed-tables-2026-10-07">Seed tables</a></dd></div><div id="term-segment"><dt>Segment</dt><dd>The entries, index and footer written together by one archive commit. <a href="#set-appending-and-scale">Appending and scale</a></dd></div><div id="term-slot"><dt>Slot</dt><dd>A position for a coded value after channel mapping. A constant channel can use no slot at all. <a href="#imi-2-2-slots">2.2 Slots</a></dd></div><div id="term-spatial-tile"><dt>Spatial tile</dt><dd>A rectangle whose groups sit together on disk. One range read can supply several workers. <a href="#v4-5-1-spatial-tiles-and-physical-order">5.1 Spatial tiles and physical order</a></dd></div><div id="term-stripe"><dt>Stripe</dt><dd>A band of sample rows coded together. A stripe splits work into lanes. <a href="#imi-2-3-stripes-and-lanes">2.3 Stripes and lanes</a></dd></div><div id="term-superblock"><dt>Superblock</dt><dd>A larger transform made by merging adjacent 8 × 8 parent blocks. <a href="#imi-2-9-superblocks-feature-superblocks">2.9 Superblocks (feature superblocks)</a></dd></div><div id="term-transform-cell"><dt>Transform cell</dt><dd>A 16 × 16 region where the decoder resolves partition and transform settings. <a href="#v4-3-one-settings-grammar">3. One settings grammar</a></dd></div><div id="term-unit-record"><dt>Unit record</dt><dd>A framed piece of image data. Its kind says whether it carries DC, alpha, AC, exact blocks or a numeric stripe. <a href="#imi-2-7-unit-records-v4-data-framing">2.7 Unit records (V4 DATA framing)</a></dd></div><div id="term-varint"><dt>Varint</dt><dd>An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding. <a href="#imi-0-primitives-features-and-profiles">0. Primitives, features and profiles</a></dd></div><div id="term-view"><dt>View</dt><dd>A named way to display an original, reduced image or preview backed by the primary image or a plane level. <a href="#v4-1-2-native-image-views">1.2 Native image views</a></dd></div></dl></article>
+</article><article><h2 id="glossary">Glossary</h2><dl class="glossary"><div id="term-ac"><dt>AC</dt><dd>The remaining transform coefficients. They describe how values vary within the block. <a href="#v4-2-2-lossy-setup">2.2 Lossy setup</a></dd></div><div id="term-aq"><dt>AQ</dt><dd>Adaptive quantization changes the AC step size for each block according to a code in the DC image. <a href="#imi-2-8-lossy-quantization-and-matrices-0-and-1">2.8 Lossy quantization and matrices 0 and 1</a></dd></div><div id="term-archive-attachment"><dt>Archive attachment</dt><dd>A separately stored blob linked to an entry. The index records its key, length and digest. <a href="#imi-binding-a-target">Binding a target</a></dd></div><div id="term-blob"><dt>Blob</dt><dd>One sequence of bytes stored under a key in an archive. It can be a complete image. <a href="#set-imij-set-version-3-tamper-evident-versioned-archive">IMIJ-set version 3 — tamper-evident versioned archive</a></dd></div><div id="term-branch"><dt>Branch</dt><dd>An index page that routes a lookup to a child using each child’s largest key. <a href="#set-branch-child-descriptors">Branch child descriptors</a></dd></div><div id="term-byte-pack"><dt>Byte pack</dt><dd>A record containing a method, decoded length and payload. Its enclosing format limits which methods are valid. <a href="#pack-bounded-byte-packing">Bounded byte packing</a></dd></div><div id="term-channel-map"><dt>Channel map</dt><dd>The rule that translates a channel’s stored samples into coded values and back. <a href="#imi-2-1-channel-maps">2.1 Channel maps</a></dd></div><div id="term-chunk"><dt>Chunk</dt><dd>A part of the outer image file identified by a four-byte tag, such as DATA. <a href="#imi-1-1-chunks">1.1 Chunks</a></dd></div><div id="term-cicp"><dt>CICP</dt><dd>Coding-independent code points identify color primaries, transfer characteristics, matrix coefficients and range. <a href="#imi-1-0-header">1.0 Header</a></dd></div><div id="term-dc"><dt>DC</dt><dd>The constant component of a transform block. It carries the block’s overall level. <a href="#v4-5-one-authority-for-dc-geometry-and-unit-identity">5. One authority for DC geometry and unit identity</a></dd></div><div id="term-dct"><dt>DCT</dt><dd>A discrete cosine transform expresses a block of samples as DC and AC coefficients. <a href="#imi-2-8-lossy-quantization-and-matrices-0-and-1">2.8 Lossy quantization and matrices 0 and 1</a></dd></div><div id="term-digest"><dt>Digest</dt><dd>A value computed over specified bytes. The reader compares it with the stored value to check those bytes. <a href="#imi-1-4-2-digest-algorithms">1.4.2 Digest algorithms</a></dd></div><div id="term-fourcc"><dt>FourCC</dt><dd>A four-byte identifier. Capitalization matters. For example, fRAM marks a frame. <a href="#imi-1-1-chunks">1.1 Chunks</a></dd></div><div id="term-gain-map"><dt>Gain map</dt><dd>A second image that adjusts the brightness of a base image for a different display range. <a href="#imi-1-2-gain-map-gmap">1.2 Gain map (gMAP)</a></dd></div><div id="term-group"><dt>Group</dt><dd>A unit of decoding work. Once its setup, models and dependencies are available, a worker can decode its own entropy stream. <a href="#v4-5-one-authority-for-dc-geometry-and-unit-identity">5. One authority for DC geometry and unit identity</a></dd></div><div id="term-image-directory"><dt>Image directory</dt><dd>The image index. Its entries locate framed objects and spatial tiles. A writer can store it at the front or the end, or omit it. <a href="#v4-6-one-index-schema-including-model-definitions">6. One index schema, including model definitions</a></dd></div><div id="term-index-page"><dt>Index page</dt><dd>One independently addressable part of an archive index. A page can be a branch or a leaf. <a href="#set-index-pages">Index pages</a></dd></div><div id="term-lane"><dt>Lane</dt><dd>One of the parallel streams within a stripe. <a href="#imi-2-3-stripes-and-lanes">2.3 Stripes and lanes</a></dd></div><div id="term-leaf"><dt>Leaf</dt><dd>An index page that maps keys to blob offsets, lengths, digests and summaries. <a href="#set-leaf-columns">Leaf columns</a></dd></div><div id="term-med"><dt>MED</dt><dd>Median edge detector. It limits the gradient prediction to the range between the bytes immediately above and to the left. <a href="#v4-row-prediction">Row prediction</a></dd></div><div id="term-model"><dt>Model</dt><dd>Tables and parameters that tell the entropy decoder how to interpret a stream of symbols. <a href="#v4-4-one-model-definition-and-one-model-id-at-use">4. One model definition and one model ID at use</a></dd></div><div id="term-near-lossless"><dt>Near-lossless</dt><dd>Numeric coding that allows a declared maximum reconstruction error in the sample domain. <a href="#imi-2-6-near-lossless-images-feature-near-lossless">2.6 Near-lossless images (feature near_lossless)</a></dd></div><div id="term-parent-block"><dt>Parent block</dt><dd>An 8 × 8 block that may take part in a larger transform. <a href="#imi-2-9-superblocks-feature-superblocks">2.9 Superblocks (feature superblocks)</a></dd></div><div id="term-plane-plan"><dt>Plane plan</dt><dd>The transform or sampling layout selected for one color plane of an 8 × 8 parent block. <a href="#v4-3-one-settings-grammar">3. One settings grammar</a></dd></div><div id="term-plane-set"><dt>Plane set</dt><dd>A collection of named planes and levels stored alongside a primary image. <a href="#v4-1-1-plane-set-composition">1.1 Plane-set composition</a></dd></div><div id="term-plane"><dt>Plane</dt><dd>A grid of samples with a role, such as alpha or luma. Different planes can have different resolutions. <a href="#v4-planar-images">Planar images</a></dd></div><div id="term-quantizer"><dt>Quantizer</dt><dd>Sets the step size used to turn a transform coefficient into an integer code. <a href="#imi-2-8-lossy-quantization-and-matrices-0-and-1">2.8 Lossy quantization and matrices 0 and 1</a></dd></div><div id="term-rans"><dt>rANS</dt><dd>Range asymmetric numeral systems. The decoder recovers one symbol at a time from an integer state and a frequency table. <a href="#imi-3-entropy-coding-interleaved-rans">3. Entropy coding: interleaved rANS</a></dd></div><div id="term-record"><dt>Record</dt><dd>A numbered item with a length and a body. Where it occurs determines how to interpret the number. <a href="#imi-0-primitives-features-and-profiles">0. Primitives, features and profiles</a></dd></div><div id="term-roi"><dt>ROI</dt><dd>Region of interest. A crop reader needs only the groups covering that region and their dependencies. <a href="#v4-6-one-index-schema-including-model-definitions">6. One index schema, including model definitions</a></dd></div><div id="term-seed-bank"><dt>Seed bank</dt><dd>A built-in set of tables that a model can select by ID instead of storing every frequency. <a href="#imi-seed-tables-2026-10-07">Seed tables</a></dd></div><div id="term-segment"><dt>Segment</dt><dd>The entries, index and footer written together by one archive commit. <a href="#set-appending-time-travel-and-scale">Appending, time-travel, and scale</a></dd></div><div id="term-slot"><dt>Slot</dt><dd>A position for a coded value after channel mapping. A constant channel can use no slot at all. <a href="#imi-2-2-slots">2.2 Slots</a></dd></div><div id="term-spatial-tile"><dt>Spatial tile</dt><dd>A rectangle whose groups sit together on disk. One range read can supply several workers. <a href="#v4-5-1-spatial-tiles-and-physical-order">5.1 Spatial tiles and physical order</a></dd></div><div id="term-stripe"><dt>Stripe</dt><dd>A band of sample rows coded together. A stripe splits work into lanes. <a href="#imi-2-3-stripes-and-lanes">2.3 Stripes and lanes</a></dd></div><div id="term-superblock"><dt>Superblock</dt><dd>A larger transform made by merging adjacent 8 × 8 parent blocks. <a href="#imi-2-9-superblocks-feature-superblocks">2.9 Superblocks (feature superblocks)</a></dd></div><div id="term-transform-cell"><dt>Transform cell</dt><dd>A 16 × 16 region where the decoder resolves partition and transform settings. <a href="#v4-3-one-settings-grammar">3. One settings grammar</a></dd></div><div id="term-unit-record"><dt>Unit record</dt><dd>A framed piece of image data. Its kind says whether it carries DC, alpha, AC, exact blocks or a numeric stripe. <a href="#imi-2-7-unit-records-v4-data-framing">2.7 Unit records (V4 DATA framing)</a></dd></div><div id="term-varint"><dt>Varint</dt><dd>An unsigned integer stored seven bits at a time, low bits first. The high bit says another byte follows. Use the shortest encoding. <a href="#imi-0-primitives-features-and-profiles">0. Primitives, features and profiles</a></dd></div><div id="term-view"><dt>View</dt><dd>A named way to display an original, reduced image or preview backed by the primary image or a plane level. <a href="#v4-1-2-native-image-views">1.2 Native image views</a></dd></div></dl></article>
       </div>
     </div>
     <a class="find-term" href="#toc-filter">Find a term ↑</a>

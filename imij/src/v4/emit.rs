@@ -98,6 +98,14 @@ impl PayloadWriter {
         self
     }
     #[cfg(feature = "encode")]
+    pub(crate) fn with_hash_provider(
+        mut self,
+        provider: Option<alloc::sync::Arc<dyn crate::HashProvider>>,
+    ) -> Self {
+        self.frames = self.frames.with_hash_provider(provider);
+        self
+    }
+    #[cfg(feature = "encode")]
     pub(crate) fn object_checked(
         &mut self,
         tag: u64,
@@ -367,6 +375,7 @@ pub(crate) fn finish_sequence(
     before_data: &[([u8; 4], &[u8])],
     extra_features: crate::Features,
     checksum: Option<crate::HashAlgorithm>,
+    provider: Option<&dyn crate::HashProvider>,
     stop: &dyn how_far::Stop,
 ) -> Result<Vec<u8>, Error> {
     use crate::decode_resources::DecodeSession;
@@ -402,7 +411,7 @@ pub(crate) fn finish_sequence(
         stop.check().map_err(|_| Error::Cancelled)?;
         crate::container::put_chunk(&mut out, b"fRAM", &f);
     }
-    let out = crate::checksum::finish_file(out, checksum)?;
+    let out = crate::checksum::finish_file_with_provider(out, checksum, provider)?;
     stop.check().map_err(|_| Error::Cancelled)?;
     let session = DecodeSession::new(producer_policy());
     let parsed = super::file::parse_file(&out, &session)?;

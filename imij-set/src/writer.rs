@@ -1,7 +1,12 @@
 use crate::EntryMetadata;
+use crate::commit::{
+    CommitMetadata, CommitSignature, CommitSigner, MAX_SIGNATURES, build_signing_payload,
+    encode_commit_cbor,
+};
 use crate::wire::*;
-use imij::{HashAlgorithm, Hasher};
+use imij::{HashAlgorithm, HashProvider, Hasher};
 use std::io::{self, Read, Write};
+use std::sync::Arc;
 
 /// Where a segment's index pages go in the file. Both are the same format;
 /// every reader reads either.
@@ -21,7 +26,8 @@ pub enum IndexPlacement {
     AtCommit,
 }
 
-/// Append-only archive writer. Input keys must increase strictly within a segment.
+/// Append-only archive writer producing tamper-evident `IMIJSET\x03` generations.
+/// Input keys must increase strictly within a segment.
 /// The sink needs only Write. Memory holds one leaf and at most 127 nodes per level
 /// ([`IndexPlacement::Interleaved`], the default).
 /// An I/O error poisons this writer; an earlier committed generation stays usable.
@@ -29,6 +35,7 @@ pub struct Writer<W> {
     sink: W,
     pos: u64,
     previous: u64,
+    prev_raw_footer: Option<Arc<[u8]>>,
     generation: u64,
     count: u64,
     last: Option<u64>,
@@ -40,8 +47,16 @@ pub struct Writer<W> {
     /// [`IndexPlacement::AtCommit`]: encoded leaf pages and their descriptors.
     held: Vec<HeldLeaf>,
     packer: Option<imij::byte_pack::MinlzPacker>,
-    /// The digest algorithm of this segment's blobs, pages and footer.
+    /// The digest algorithm of this segment's blobs, pages, and footer.
     algo: HashAlgorithm,
+    /// Optional external digest provider for DI-only algorithms or hardware overrides.
+    hash_provider: Option<Arc<dyn HashProvider>>,
+    /// Cached blob streaming hasher reused across entries via `Hasher::reset`.
+    blob_hasher: Option<Hasher>,
+    /// Optional per-generation commit metadata stored in `commit_meta` CBOR.
+    commit_meta: Option<CommitMetadata>,
+    /// Optional detached commit signers invoked at `finish`.
+    commit_signers: Vec<Arc<dyn CommitSigner>>,
 }
 
 /// A leaf page held until commit.
@@ -52,13 +67,21 @@ struct HeldLeaf {
     cicp_bounds: Option<CicpBounds>,
     filename_bounds: Option<FilenameBounds>,
 }
+
 impl<W: Write> Writer<W> {
     /// The sink must be empty and positioned at byte zero.
     pub fn new(sink: W) -> Self {
-        Self::at(sink, 0, NONE, 1)
+        Self::at(sink, 0, NONE, None, 1, HashAlgorithm::DEFAULT)
     }
+
     /// The sink must be positioned at `start`, at or beyond the committed end.
     /// No old byte is rewritten. Trailing incomplete writes can be left in place.
+    ///
+    /// Inherits `previous.algorithm()` by default so appending onto a cryptographic
+    /// archive never silently downgrades to `XXH3-128` (override with
+    /// [`Self::with_hash_algorithm`] before the first entry if desired). The new
+    /// `IMIJSET\x03` footer cryptographically hash-chains `previous`'s raw footer
+    /// bytes under this segment's algorithm.
     pub fn append(sink: W, previous: &Snapshot, start: u64) -> crate::SetResult<Self> {
         crate::trace_io(|| {
             if start < previous.end {
@@ -68,15 +91,26 @@ impl<W: Write> Writer<W> {
                 sink,
                 start,
                 previous.end,
+                Some(Arc::clone(&previous.raw_footer)),
                 add(previous.generation, 1)?,
+                previous.algorithm(),
             ))
         })
     }
-    fn at(sink: W, pos: u64, previous: u64, generation: u64) -> Self {
+
+    fn at(
+        sink: W,
+        pos: u64,
+        previous: u64,
+        prev_raw_footer: Option<Arc<[u8]>>,
+        generation: u64,
+        algo: HashAlgorithm,
+    ) -> Self {
         Self {
             sink,
             pos,
             previous,
+            prev_raw_footer,
             generation,
             count: 0,
             last: None,
@@ -87,23 +121,100 @@ impl<W: Write> Writer<W> {
             placement: IndexPlacement::Interleaved,
             held: Vec::new(),
             packer: None,
-            algo: HashAlgorithm::DEFAULT,
+            algo,
+            hash_provider: None,
+            blob_hasher: None,
+            commit_meta: None,
+            commit_signers: Vec::new(),
         }
     }
-    /// The digest algorithm of this segment's blobs, pages and footer
-    /// ([`HashAlgorithm::DEFAULT`] unless set); before the first entry.
+
+    /// The digest algorithm of this segment's blobs, pages, and footer
+    /// (`XXH3-128` for [`Self::new`], or `previous.algorithm()` for
+    /// [`Self::append`]); call before the first entry.
     pub fn with_hash_algorithm(mut self, algorithm: HashAlgorithm) -> crate::SetResult<Self> {
         crate::trace_io(|| {
             if self.count != 0 {
                 return Err(bad("hash algorithm after the first entry"));
             }
             self.algo = algorithm;
+            self.blob_hasher = None;
             Ok(self)
         })
     }
+
     pub fn hash_algorithm(&self) -> HashAlgorithm {
         self.algo
     }
+
+    /// Attach an external [`HashProvider`] for DI-only algorithms (`SHA-256`,
+    /// `SHA-384`, `SHA-512`) or hardware-accelerated overrides; before the first
+    /// entry.
+    pub fn with_hash_provider(mut self, provider: Arc<dyn HashProvider>) -> crate::SetResult<Self> {
+        crate::trace_io(|| {
+            if self.count != 0 {
+                return Err(bad("hash provider after the first entry"));
+            }
+            self.hash_provider = Some(provider);
+            self.blob_hasher = None;
+            Ok(self)
+        })
+    }
+
+    pub fn hash_provider(&self) -> Option<&dyn HashProvider> {
+        self.hash_provider.as_deref()
+    }
+
+    pub(crate) fn shared_hash_provider(&self) -> Option<Arc<dyn HashProvider>> {
+        self.hash_provider.clone()
+    }
+
+    /// Attach optional per-generation commit metadata (timestamp, author,
+    /// message, custom typed attributes) stored in the v3 `commit_meta` CBOR blob.
+    ///
+    /// Any pre-populated signatures on `metadata` are rejected; attach signers
+    /// with [`Self::with_commit_signer`] so signatures cover the finalized root
+    /// and hash-chain digest.
+    pub fn with_commit_metadata(mut self, metadata: CommitMetadata) -> crate::SetResult<Self> {
+        crate::trace_io(|| {
+            if !metadata.signatures().is_empty() {
+                return Err(bad(
+                    "commit metadata signatures must be produced via with_commit_signer",
+                ));
+            }
+            // Validate CBOR encoding eagerly so bad metadata fails before writing blobs.
+            encode_commit_cbor(&metadata, false)?;
+            self.commit_meta = Some(metadata);
+            Ok(self)
+        })
+    }
+
+    /// Attach a detached commit signer invoked during [`Self::finish`].
+    /// May be called multiple times (up to 16 distinct `(scheme, key_id)` pairs)
+    /// for hybrid classical + post-quantum or multi-party commit signatures.
+    pub fn with_commit_signer(mut self, signer: Arc<dyn CommitSigner>) -> crate::SetResult<Self> {
+        crate::trace_io(|| {
+            if self.commit_signers.len() >= MAX_SIGNATURES {
+                return Err(bad("too many commit signers"));
+            }
+            if self
+                .commit_signers
+                .iter()
+                .any(|s| s.scheme() == signer.scheme() && s.key_id() == signer.key_id())
+            {
+                return Err(bad("duplicate commit signer (scheme, key_id)"));
+            }
+            // Validate scheme and key_id eagerly using a 1-byte probe.
+            CommitSignature::new_io(
+                signer.scheme().to_owned(),
+                signer.key_id().to_owned(),
+                vec![0],
+            )?;
+            self.commit_signers.push(signer);
+            Ok(self)
+        })
+    }
+
     /// Choose where this segment's index pages go; before the first insert.
     pub fn with_index_placement(mut self, placement: IndexPlacement) -> crate::SetResult<Self> {
         crate::trace_io(|| {
@@ -114,6 +225,7 @@ impl<W: Write> Writer<W> {
             Ok(self)
         })
     }
+
     /// Enable independent MinLZ packing for index pages before the first entry.
     ///
     /// The writer emits a packed page only when the complete wrapper is
@@ -127,12 +239,47 @@ impl<W: Write> Writer<W> {
             Ok(self)
         })
     }
+
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         let end = add(self.pos, bytes.len() as u64)?;
         self.sink.write_all(bytes)?;
         self.pos = end;
         Ok(())
     }
+
+    /// Record an explicit tombstone deleting `key` in this generation without
+    /// rewriting prior generations. Keys (including inserts and deletes) must
+    /// still increase strictly within a segment.
+    ///
+    /// Readers hide any earlier generation's entry for `key` while preserving
+    /// it for historical time-travel opens (`OpenOptions::at_generation` /
+    /// `OpenOptions::at_commit`). Compaction removes tombstoned keys.
+    pub fn delete(&mut self, key: u64) -> crate::SetResult<()> {
+        crate::trace_io(|| {
+            if self.poisoned {
+                return Err(bad("writer failed earlier"));
+            }
+            if self.last.is_some_and(|k| key <= k) {
+                return Err(bad("keys must increase within a segment"));
+            }
+            let digest_width = self.algo.width();
+            let cost = 32 + digest_width;
+            self.poisoned = true;
+            if self.leaf_budget + cost > MAX_PAGE {
+                self.flush_leaf()?;
+            }
+            self.leaf.push(Entry::tombstone(key, self.algo));
+            self.leaf_budget += cost;
+            self.last = Some(key);
+            self.count = add(self.count, 1)?;
+            if self.leaf.len() == LEAF {
+                self.flush_leaf()?;
+            }
+            self.poisoned = false;
+            Ok(())
+        })
+    }
+
     /// Copy exactly `length` bytes, calculating the checksum without holding the blob.
     /// `head_size` is a caller-provided image prefix hint; zero means unknown.
     /// Header summaries are caller declarations, not independently decoded here.
@@ -153,6 +300,7 @@ impl<W: Write> Writer<W> {
             source,
         )
     }
+
     /// Copy a blob with optional filename and typed index attributes.
     /// Metadata is bounded and checked before any blob bytes are consumed.
     pub fn insert_with_metadata<R: Read>(
@@ -177,6 +325,7 @@ impl<W: Write> Writer<W> {
         })?;
         Ok(())
     }
+
     /// Cooperatively cancellable, `whereat`-traced variant of [`Self::insert_with_metadata`].
     /// Checks `stop` before starting and every 64 KiB copied chunk (`<= 20 ms` latency).
     #[allow(clippy::too_many_arguments)]
@@ -318,14 +467,10 @@ impl<W: Write> Writer<W> {
             }
             crate::policy::declaration(metadata)?;
             let encoded_metadata = crate::metadata::encode(metadata)?;
-            // Keep existing leaf placement for narrow algorithms. For wider
-            // digests, budget all scalar columns at their largest encoded widths.
+            // Budget all scalar columns plus optional tombstone column byte
+            // (10*4 varints + 23 summary + 15 cicp/count + 3 meta len + 1 tombstone = 82 + width).
             let digest_width = self.algo.width();
-            let overhead = if digest_width > SLOT {
-                81 + digest_width
-            } else {
-                96
-            };
+            let overhead = 82 + digest_width;
             let cost = overhead + encoded_metadata.len();
             if self.last.is_some_and(|k| key <= k) {
                 return Err(bad("keys must increase within a segment"));
@@ -335,14 +480,27 @@ impl<W: Write> Writer<W> {
                 self.flush_leaf()?;
             }
             let offset = self.pos;
+            let hash = match &mut self.blob_hasher {
+                Some(h) => {
+                    h.reset().map_err(hash_err)?;
+                    h
+                }
+                slot @ None => {
+                    *slot = Some(
+                        Hasher::try_new(self.algo, self.hash_provider.as_deref())
+                            .map_err(hash_err)?,
+                    );
+                    slot.as_mut().unwrap()
+                }
+            };
             let mut counted = BlobWriter {
                 sink: &mut self.sink,
                 length: 0,
-                hash: Hasher::new(self.algo),
+                hash,
             };
             write_blob(&mut counted)?;
             let length = counted.length;
-            let checksum = counted.hash.finish();
+            let checksum = counted.hash.finish().map_err(hash_err)?;
             if head_size > length {
                 return Err(bad("head size exceeds blob"));
             }
@@ -358,6 +516,7 @@ impl<W: Write> Writer<W> {
                     summary,
                     metadata: metadata.clone(),
                 },
+                tombstone: false,
             });
             self.leaf_budget += cost;
             self.last = Some(key);
@@ -373,6 +532,7 @@ impl<W: Write> Writer<W> {
             })
         })
     }
+
     fn stored_page(&mut self, bytes: Vec<u8>) -> io::Result<Vec<u8>> {
         if bytes.len() > MAX_PAGE {
             return Err(bad("index page too large"));
@@ -387,6 +547,7 @@ impl<W: Write> Writer<W> {
         }
         Ok(bytes)
     }
+
     fn page(
         &mut self,
         bytes: Vec<u8>,
@@ -399,7 +560,10 @@ impl<W: Write> Writer<W> {
             max: Some(max),
             offset: self.pos,
             len: bytes.len() as u64,
-            hash: self.algo.digest(&bytes).into(),
+            hash: self
+                .algo
+                .try_digest(&bytes, self.hash_provider.as_deref())
+                .map_err(hash_err)?,
             bounds,
             cicp_bounds,
             filename_bounds,
@@ -407,6 +571,7 @@ impl<W: Write> Writer<W> {
         self.write(&bytes)?;
         Ok(n)
     }
+
     fn push(&mut self, level: usize, node: Node) -> io::Result<()> {
         if level >= 16 {
             return Err(bad("archive index too deep"));
@@ -421,6 +586,7 @@ impl<W: Write> Writer<W> {
         }
         Ok(())
     }
+
     fn flush_leaf(&mut self) -> io::Result<()> {
         let max = self.leaf.last().map_or(0, |e| e.key);
         let bounds = Bounds::from_entries(&self.leaf);
@@ -443,10 +609,12 @@ impl<W: Write> Writer<W> {
         let node = self.page(bytes, max, bounds, cicp_bounds, filename_bounds)?;
         self.push(0, node)
     }
+
     fn flush_level(&mut self, level: usize) -> io::Result<Node> {
         let nodes = std::mem::take(&mut self.levels[level]);
         self.branch(level, nodes)
     }
+
     /// Writes the branch page at `level + 1` over `nodes`.
     fn branch(&mut self, level: usize, nodes: Vec<Node>) -> io::Result<Node> {
         let bounds = Bounds::from_nodes(&nodes).ok_or_else(|| bad("missing child bounds"))?;
@@ -457,7 +625,7 @@ impl<W: Write> Writer<W> {
         let mut bytes = vec![6, (level + 1) as u8];
         bytes.extend_from_slice(&(nodes.len() as u16).to_le_bytes());
         let max = nodes.last().unwrap().max.expect("child maximum");
-        for n in nodes {
+        for n in &nodes {
             n.write(&mut bytes);
             n.bounds.expect("writer child bounds").write(&mut bytes);
             n.cicp_bounds
@@ -476,7 +644,77 @@ impl<W: Write> Writer<W> {
             Some(filename_bounds),
         )
     }
-    /// Commit one segment. Flushes the sink; durability/fsync is the caller's policy.
+
+    fn finalize_commit(&mut self, root: Node, level: u8) -> io::Result<Snapshot> {
+        let provider = self.hash_provider.as_deref();
+        let prev_footer_digest = match &self.prev_raw_footer {
+            Some(raw) => Some(self.algo.try_digest(raw, provider).map_err(hash_err)?),
+            None => None,
+        };
+
+        let has_fields = self
+            .commit_meta
+            .as_ref()
+            .is_some_and(|m| !m.is_empty_unsigned());
+        let commit_meta_ref = if has_fields || !self.commit_signers.is_empty() {
+            let mut meta = self.commit_meta.take().unwrap_or_default();
+            if !self.commit_signers.is_empty() {
+                let unsigned_cbor = encode_commit_cbor(&meta, false)?;
+                let payload = build_signing_payload(
+                    self.generation,
+                    self.count,
+                    self.algo,
+                    root.hash,
+                    prev_footer_digest,
+                    &unsigned_cbor,
+                )?;
+                let signers = std::mem::take(&mut self.commit_signers);
+                for signer in signers {
+                    let sig_bytes = signer.sign(&payload)?;
+                    let sig = CommitSignature::new_io(
+                        signer.scheme().to_owned(),
+                        signer.key_id().to_owned(),
+                        sig_bytes,
+                    )?;
+                    meta.push_signature(sig)?;
+                }
+            }
+            let full_cbor = encode_commit_cbor(&meta, true)?;
+            let cm_digest = self
+                .algo
+                .try_digest(&full_cbor, self.hash_provider.as_deref())
+                .map_err(hash_err)?;
+            let cm_offset = self.pos;
+            self.write(&full_cbor)?;
+            Some(CommitMetaRef {
+                offset: cm_offset,
+                len: full_cbor.len() as u64,
+                digest: cm_digest,
+            })
+        } else {
+            self.commit_meta = None;
+            None
+        };
+
+        let (snapshot, footer) = Snapshot::build_v3(
+            self.pos,
+            self.previous,
+            root,
+            self.count,
+            level,
+            self.generation,
+            self.algo,
+            prev_footer_digest,
+            commit_meta_ref,
+            self.hash_provider.as_deref(),
+        )?;
+        self.write(&footer)?;
+        self.sink.flush()?;
+        Ok(snapshot)
+    }
+
+    /// Commit one `IMIJSET\x03` segment. Flushes the sink; durability/fsync is
+    /// the caller's policy.
     pub fn finish(mut self) -> crate::SetResult<(W, Snapshot)> {
         crate::trace_io(|| {
             if self.poisoned {
@@ -500,24 +738,15 @@ impl<W: Write> Writer<W> {
                 }
                 level += 1;
             }
-            let root = self.levels[level][0];
-            let snapshot = Snapshot {
-                end: add(self.pos, FOOTER as u64)?,
-                previous: self.previous,
-                root,
-                entries: self.count,
-                level: level as u8,
-                generation: self.generation,
-                algo: self.algo,
-            };
-            self.write(&snapshot.encode()?)?;
-            self.sink.flush()?;
+            let root = self.levels[level].pop().unwrap();
+            let snapshot = self.finalize_commit(root, level as u8)?;
             Ok((self.sink, snapshot))
         })
     }
+
     /// [`IndexPlacement::AtCommit`]: the held leaves, then each branch level
     /// in level order (the same chunks of 128 children the interleaved
-    /// writer makes), the root last, then the footer.
+    /// writer makes), the root last, then optional `commit_meta` and the v3 footer.
     fn finish_at_commit(mut self) -> io::Result<(W, Snapshot)> {
         let held = std::mem::take(&mut self.held);
         let mut nodes = Vec::with_capacity(held.len());
@@ -538,26 +767,18 @@ impl<W: Write> Writer<W> {
             nodes = parents;
             level += 1;
         }
-        let root = nodes[0];
-        let snapshot = Snapshot {
-            end: add(self.pos, FOOTER as u64)?,
-            previous: self.previous,
-            root,
-            entries: self.count,
-            level: level as u8,
-            generation: self.generation,
-            algo: self.algo,
-        };
-        self.write(&snapshot.encode()?)?;
-        self.sink.flush()?;
+        let root = nodes.pop().unwrap();
+        let snapshot = self.finalize_commit(root, level as u8)?;
         Ok((self.sink, snapshot))
     }
 }
+
 struct BlobWriter<'a, W> {
     sink: &'a mut W,
     length: u64,
-    hash: Hasher,
+    hash: &'a mut Hasher,
 }
+
 impl<W: Write> Write for BlobWriter<'_, W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let limit = add(self.length, buf.len() as u64)?;
@@ -566,10 +787,118 @@ impl<W: Write> Write for BlobWriter<'_, W> {
             return Err(bad("invalid sink byte count"));
         }
         self.length = limit - (buf.len() - n) as u64;
-        self.hash.update(&buf[..n]);
+        self.hash.update(&buf[..n]).map_err(hash_err)?;
         Ok(n)
     }
     fn flush(&mut self) -> io::Result<()> {
         self.sink.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::OpenOptions;
+    use imij::planes::SliceReader;
+    use imij::{CheckDescriptor, Digest, Error as ImiError, HashProvider, HashStream};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingSha256 {
+        starts: AtomicUsize,
+        oneshots: AtomicUsize,
+    }
+
+    struct CountingStream(Vec<u8>);
+
+    impl HashStream for CountingStream {
+        fn update(&mut self, data: &[u8]) -> Result<(), ImiError> {
+            self.0.extend_from_slice(data);
+            Ok(())
+        }
+        fn finish_into(&self, out: &mut [u8]) -> Result<usize, ImiError> {
+            let d = Digest::blake3_256(&self.0);
+            out[..32].copy_from_slice(d.as_bytes());
+            Ok(32)
+        }
+        fn reset(&mut self) -> Result<(), ImiError> {
+            self.0.clear();
+            Ok(())
+        }
+    }
+
+    impl HashProvider for CountingSha256 {
+        fn supports(&self, desc: CheckDescriptor<'_>) -> Result<bool, ImiError> {
+            Ok(desc.suite_id == 3 && desc.result_bytes == 32)
+        }
+        fn start(
+            &self,
+            desc: CheckDescriptor<'_>,
+        ) -> Result<Option<Box<dyn HashStream>>, ImiError> {
+            if desc.suite_id == 3 && desc.result_bytes == 32 {
+                self.starts.fetch_add(1, Ordering::SeqCst);
+                Ok(Some(Box::new(CountingStream(Vec::new()))))
+            } else {
+                Ok(None)
+            }
+        }
+        fn digest_into(
+            &self,
+            desc: CheckDescriptor<'_>,
+            data: &[u8],
+            out: &mut [u8],
+        ) -> Result<Option<usize>, ImiError> {
+            if desc.suite_id == 3 && desc.result_bytes == 32 {
+                self.oneshots.fetch_add(1, Ordering::SeqCst);
+                let d = Digest::blake3_256(data);
+                out[..32].copy_from_slice(d.as_bytes());
+                Ok(Some(32))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    #[test]
+    fn writer_reuses_blob_hasher_across_entries_and_uses_oneshot_for_pages() {
+        let provider = Arc::new(CountingSha256 {
+            starts: AtomicUsize::new(0),
+            oneshots: AtomicUsize::new(0),
+        });
+        let mut writer = Writer::new(Vec::new())
+            .with_hash_algorithm(HashAlgorithm::Sha256)
+            .unwrap()
+            .with_hash_provider(provider.clone())
+            .unwrap();
+        for i in 0..12u64 {
+            let payload = format!("blob-entry-{i:04}-payload");
+            let mut slice = payload.as_bytes();
+            writer
+                .insert(i, slice.len() as u64, 0, Summary::default(), &mut slice)
+                .unwrap();
+        }
+        let (bytes, snap) = writer.finish().unwrap();
+        assert_eq!(snap.entries, 12);
+        // Only ONE streaming HashStream allocation for all 12 blobs!
+        // Pages + footer use zero-alloc one-shot `digest_into` (or at most one
+        // streaming footer hash).
+        assert!(
+            provider.starts.load(Ordering::SeqCst) <= 2,
+            "expected cached blob hasher reuse, saw {} start() calls",
+            provider.starts.load(Ordering::SeqCst)
+        );
+        assert!(
+            provider.oneshots.load(Ordering::SeqCst) >= 1,
+            "expected one-shot digest_into for pages"
+        );
+
+        let mut reader = OpenOptions::new()
+            .hash_provider(provider)
+            .open(SliceReader::new(&bytes))
+            .unwrap();
+        for i in 0..12u64 {
+            let entry = reader.get(i).unwrap().unwrap();
+            let got = reader.read_entry_bounded(&entry, 128).unwrap();
+            assert_eq!(got, format!("blob-entry-{i:04}-payload").as_bytes());
+        }
     }
 }

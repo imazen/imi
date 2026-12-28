@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 350" role="img" aria-labelledby="title desc">
-  <title id="title">IMIJ-Set v2 Archive Layout, B-Tree Index, and Pyramid/Sequence Extensions</title>
-  <desc>Append-only IMIJ-set v2 file layout with kind-6 branches, kind-8 MinLZ-packed leaf pages, 136-byte IMIJSET\x02 tail commit footer, and pyramid/sequence blobs.</desc>
+  <title id="title">IMIJ-Set v3 Archive Layout, B-Tree Index, and Pyramid/Sequence Extensions</title>
+  <desc>Append-only tamper-evident IMIJ-set v3 file layout with kind-6 branches, kind-9 tombstone leaves, kind-8 MinLZ-packed pages, optional signed commit_meta CBOR, hash-chained full-width IMIJSET\x03 tail commit footer, and pyramid/sequence blobs.</desc>
   <defs>
     <style>
       .bg { fill: #0f172a; }
@@ -20,36 +20,36 @@
     </marker>
   </defs>
   <rect class="bg" width="960" height="350" rx="12"/>
-  <text x="24" y="34" class="title">IMIJ-Set v2 (.imijset): Append-Only Keyed Archive &amp; Pyramid/Sequence Extensions</text>
-  <text x="24" y="53" class="sub">Start at EOF − 136 bytes · footer verifies itself + root page digest · keys map directly to .imi blobs or catalogs</text>
+  <text x="24" y="34" class="title">IMIJ-Set v3 (.imijset): Tamper-Evident Versioned Archive &amp; Extensions</text>
+  <text x="24" y="53" class="sub">Start at EOF − 16 B trailer ("IMIJSET\x03", len, flags) · full-width root + prev_footer_digest hash chain + optional signed commit_meta</text>
 
   <!-- Main archive file -->
   <rect class="panel" x="20" y="68" width="920" height="130" rx="10"/>
-  <text x="34" y="88" class="sub">APPEND-ONLY ARCHIVE STREAM (segments chain via prev_end; earlier generations remain intact)</text>
+  <text x="34" y="88" class="sub">APPEND-ONLY HASH-CHAINED STREAM (generations chain via prev_end + prev_footer_digest; time-travel intact)</text>
 
-  <rect class="blob" x="34" y="100" width="232" height="84" rx="6"/>
-  <text x="150" y="122" text-anchor="middle" class="lbl">Blob Payloads</text>
-  <text x="150" y="140" text-anchor="middle" class="sz">Key 0: optional catalog</text>
-  <text x="150" y="156" text-anchor="middle" class="sz">Keys 1..N: .imi files /</text>
-  <text x="150" y="172" text-anchor="middle" class="sz">sidecars / attachments</text>
+  <rect class="blob" x="34" y="100" width="222" height="84" rx="6"/>
+  <text x="145" y="122" text-anchor="middle" class="lbl">Blob Payloads</text>
+  <text x="145" y="140" text-anchor="middle" class="sz">Key 0: optional catalog</text>
+  <text x="145" y="156" text-anchor="middle" class="sz">Keys 1..N: .imi files /</text>
+  <text x="145" y="172" text-anchor="middle" class="sz">4-facet indexed / sidecars</text>
 
-  <rect class="idx" x="276" y="100" width="218" height="84" rx="6"/>
-  <text x="385" y="122" text-anchor="middle" class="lbl">Leaf Pages (kind 0/2/7/8)</text>
-  <text x="385" y="140" text-anchor="middle" class="sz">Columnar: keys, offsets,</text>
-  <text x="385" y="156" text-anchor="middle" class="sz">lengths, prefixes, digests,</text>
-  <text x="385" y="172" text-anchor="middle" class="sz">summaries (kind 8 = MinLZ)</text>
+  <rect class="idx" x="266" y="100" width="218" height="84" rx="6"/>
+  <text x="375" y="122" text-anchor="middle" class="lbl">Leaves (kind 0/2/7/9/8)</text>
+  <text x="375" y="140" text-anchor="middle" class="sz">Columnar + imij.digest.*</text>
+  <text x="375" y="156" text-anchor="middle" class="sz">kind 9 = tombstones</text>
+  <text x="375" y="172" text-anchor="middle" class="sz">kind 8 = MinLZ packed</text>
 
-  <rect class="idx" x="504" y="100" width="210" height="84" rx="6"/>
-  <text x="609" y="122" text-anchor="middle" class="lbl">Branch Pages (kind 6/8)</text>
-  <text x="609" y="140" text-anchor="middle" class="sz">Max key, offset, length,</text>
-  <text x="609" y="156" text-anchor="middle" class="sz">child digest + W/H, CICP,</text>
-  <text x="609" y="172" text-anchor="middle" class="sz">filename range pruning</text>
+  <rect class="idx" x="494" y="100" width="206" height="84" rx="6"/>
+  <text x="597" y="122" text-anchor="middle" class="lbl">Branches (kind 6/8)</text>
+  <text x="597" y="140" text-anchor="middle" class="sz">Max key, offset, length,</text>
+  <text x="597" y="156" text-anchor="middle" class="sz">full child digest + W/H,</text>
+  <text x="597" y="172" text-anchor="middle" class="sz">CICP &amp; filename pruning</text>
 
-  <rect class="ftr" x="724" y="100" width="202" height="84" rx="6"/>
-  <text x="825" y="120" text-anchor="middle" class="lbl">Tail Footer (136 B)</text>
-  <text x="825" y="138" text-anchor="middle" class="sz">magic: "IMIJSET\x02"</text>
-  <text x="825" y="154" text-anchor="middle" class="sz">root_off/len + root_digest</text>
-  <text x="825" y="170" text-anchor="middle" class="sz">entries, gen, algo, ftr_digest</text>
+  <rect class="ftr" x="710" y="100" width="216" height="84" rx="6"/>
+  <text x="818" y="118" text-anchor="middle" class="lbl">Tail Footer (v3, self-len)</text>
+  <text x="818" y="135" text-anchor="middle" class="sz">root + prev_footer digest</text>
+  <text x="818" y="151" text-anchor="middle" class="sz">optional commit_meta + sigs</text>
+  <text x="818" y="167" text-anchor="middle" class="sz">trailer: "IMIJSET\x03"+len+flags</text>
 
   <!-- Extensions -->
   <rect class="panel" x="20" y="212" width="920" height="122" rx="10"/>

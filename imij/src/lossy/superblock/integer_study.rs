@@ -492,8 +492,7 @@ fn measure(root: &Path, max_error: f64) {
     let token = X64V4Token::summon().expect("explicit AVX-512 measurement");
     std::fs::create_dir(root).unwrap();
     let source = std::env::var("IMI_INTEGER_SOURCE").expect("frozen source identity");
-    let digest = crate::HashAlgorithm::Xxh3_128
-        .digest(&std::fs::read(std::env::current_exe().unwrap()).unwrap());
+    let digest = crate::Digest::xxh3_128(&std::fs::read(std::env::current_exe().unwrap()).unwrap());
     let id = format!(
         "{:032x}",
         u128::from_le_bytes(digest.as_bytes().try_into().unwrap())

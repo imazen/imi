@@ -86,8 +86,8 @@ with matching `ImageInfo` (enabling lossless predictors 7..=9, byte filters
 `F_PREVIOUS`/`F_EMPTY` and `FRAME_REFERENCE` are mutually exclusive (`Corrupt`
 if combined, or if `x0 != 0` or `y0 != 0`). Critical frame record 111 contains a
 minimal varint zero-based earlier-item ordinal followed by that item's canonical
-decoded-raster digest defined by `pSUM` (1.4.1), hashed with **that referenced
-item's own ordinal**: a one-byte digest algorithm id (1.4.2) and that
+decoded-raster digest defined by `pSUM` version 2 (1.4.1), hashed with **that
+referenced item's own ordinal**: a one-byte digest algorithm id (1.4.2) and that
 algorithm's result bytes. An unknown algorithm id is `Unsupported`.
 **Eligible targets (packed items):** the referenced earlier item MUST NOT be an
 `F_EMPTY` frame, and its own nested image header's `ImageInfo` (dimensions,

@@ -76,8 +76,8 @@ pub fn check(input: &[u8]) {
     };
 
     {
-        let groups = [CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64).unwrap()];
-        let wide = [CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128).unwrap()];
+        let groups = [CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128).unwrap()];
+        let wide = [CheckDescriptor::from_hash(HashAlgorithm::Blake3_256)];
         let scopes = control(input, 3);
         let mut declarations = Vec::new();
         Checks::append(

@@ -281,6 +281,9 @@ pub(crate) struct EncodeConfig {
     pub checksum: bool,
     /// The checksum's digest algorithm.
     pub hash: crate::HashAlgorithm,
+    /// Optional external digest provider for DI-only algorithms (`SHA-256`, `SHA-384`, `SHA-512`).
+    #[cfg(feature = "encode")]
+    pub(crate) hash_provider: Option<crate::hash::SharedHashProvider>,
     /// Prefix every main unit record in `DATA` with its 0-based ordinal
     /// (head record 37, feature `unit_ordinals`, SPEC 2.7), so indexed
     /// region readers verify records locally without reading every record
@@ -337,6 +340,8 @@ impl Default for EncodeConfig {
             value_tables: true,
             checksum: false,
             hash: crate::HashAlgorithm::DEFAULT,
+            #[cfg(feature = "encode")]
+            hash_provider: None,
             unit_ordinals: false,
             allow_rans_v2: true,
             allow_zstd_groups: true,
@@ -520,7 +525,12 @@ pub(crate) fn encode_v4_with_progress(
         }
         stages.run(|p| {
             p.check().map_err(|_| Error::Cancelled)?;
-            let out = crate::checksum::finish_file(out, cfg.checksum.then_some(cfg.hash))?;
+            let out = crate::checksum::finish_file_with_provider_threads(
+                out,
+                cfg.checksum.then_some(cfg.hash),
+                cfg.hash_provider.as_ref().map(|p| p.as_dyn()),
+                cfg.threads,
+            )?;
             p.check().map_err(|_| Error::Cancelled)?;
             Ok(out)
         })
@@ -812,7 +822,12 @@ pub(crate) fn encode_v4_with_previews(
         &nested,
         &how_far::NoPulse,
     )?;
-    crate::checksum::finish_file(out, cfg.checksum.then_some(cfg.hash))
+    crate::checksum::finish_file_with_provider_threads(
+        out,
+        cfg.checksum.then_some(cfg.hash),
+        cfg.hash_provider.as_ref().map(|p| p.as_dyn()),
+        cfg.threads,
+    )
 }
 
 /// Template palette stripes (SPEC 2.14): whether to write the template table

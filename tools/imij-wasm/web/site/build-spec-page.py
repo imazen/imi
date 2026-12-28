@@ -444,16 +444,16 @@ DIAGRAM_IMIJSET = r"""
         </div>
       </div>
     </div>
-    <div class="wire-field b-commit" style="flex:0 0 140px">
-      <span class="f-label">Tail Commit</span>
-      <span class="f-size">136 bytes @ commit end</span>
-      <span class="f-val">root, count, gen</span>
-      <span class="f-label" style="color:#4ade80;font-weight:700">XXH3-128</span>
+    <div class="wire-field b-commit" style="flex:0 0 160px">
+      <span class="f-label">Tail Commit (v3)</span>
+      <span class="f-size">self-len + 16 B trailer</span>
+      <span class="f-val">root, prev hash, gen</span>
+      <span class="f-label" style="color:#4ade80;font-weight:700">full-width digest</span>
     </div>
   </div>
 </div>
 <div class="detail-box" style="margin:0 0 16px;padding:10px 16px">
-  <strong style="color:#4ade80">XXH3-128</strong> integrity: the footer checks its own fields with an accidental-corruption checksum and names the root page digest. Pages and blobs are checked as they are read; opening the archive does not verify every descendant. Version 2 footers (<code>IMIJSET\x02</code>, 136 bytes) are the active format; historical version 1 footers (<code>IMIJSET\x01</code>, 80 bytes) are retired and fail closed.
+  <strong style="color:#4ade80">Tamper-evident v3</strong> integrity: each variable-length footer (<code>IMIJSET\x03</code>, 68–1024 B including its 16 B EOF trailer) stores full-width digests (<code>XXH3-128</code>, <code>BLAKE3-256</code>, or DI <code>SHA-256/384/512</code>), names the root page digest, and hash-chains the previous generation's footer. Pages and blobs are checked as they are read; opening does not verify every descendant. Historical <code>IMIJSET\x01</code> (80 B) and retired <code>IMIJSET\x02</code> (136 B) footers fail closed; rewrite v2 archives to v3 with <code>imij-set upgrade-v2</code>.
 </div>
 <div class="wire-box b-morton" style="margin:0 0 24px">
   <div class="wire-label">Key 0: Pyramid Catalog (IMIJPAT\x01)</div>
@@ -644,22 +644,24 @@ HEADING_DIAGRAMS = {
 }
 
 SET_HEADING_DIAGRAMS = {
-    "set-imij-set-version-2-experimental-not-frozen": DIAGRAM_IMIJSET,
-    "set-commit-footer": wire("Archive footer · 136 bytes",
-        (("sig", "IMIJSET 02", "8 B"), ("len", "Commit and previous ends", "16 B"),
-         ("len", "Root offset + stored length", "16 B"), ("meta", "Root digest slot", "32 B")),
-        (("geom", "Entries + level + generation", "24 B"), ("feat", "Algorithm + zero padding", "8 B"),
-         ("meta", "Footer digest slot", "32 B"))),
+    "set-imij-set-version-3-tamper-evident-versioned-archive": DIAGRAM_IMIJSET,
+    "set-commit-footer": wire("Archive footer · IMIJSET 03 (variable full-width, 68..=1024 B)",
+        (("len", "End + previous end", "16 B"), ("len", "Root offset + stored length", "16 B"),
+         ("geom", "Entries + generation + level", "17 B"), ("feat", "Algo ID (1..=5)", "1 B")),
+        (("meta", "Full root_page_digest", "width B"), ("meta", "Full prev_footer_digest (gen > 1)", "0 or width B"),
+         ("data", "Optional commit_meta (off+len+digest)", "0 or 16+width B")),
+        (("meta", "Full footer_digest = H(body || trailer)", "width B"),
+         ("sig", "IMIJSET 03 + footer_len + flags", "16 B EOF trailer"))),
     "set-index-pages": wire("Direct page",
-        (("feat", "Kind", "u8 · leaf 0/2/7 or branch 6"), ("geom", "Level", "u8"), ("len", "Count", "u16"),
+        (("feat", "Kind", "u8 · leaf 0/2/7/9 or branch 6"), ("geom", "Level", "u8"), ("len", "Count", "u16"),
          ("data", "Page body", "leaf columns or kind-6 branch descriptors"))),
     "set-branch-child-descriptors": wire("Branch descriptor · kind 6",
         (("len", "Max key, offset, length", "24 B"), ("meta", "Complete child digest", "algorithm width"),
          ("geom", "Width/height bounds", "16 B"), ("geom", "CICP bounds", "8 B"),
          ("geom", "Filename bounds", "32 B"))),
     "set-leaf-columns": wire("Leaf columns",
-        (("len", "Column lengths", "6 or 8 ULEB128s"), ("geom", "Keys + offsets + lengths + prefixes", "four columns"),
-         ("meta", "Digests + summaries", "two columns"), ("data", "CICP and metadata", "optional extra columns"))),
+        (("len", "Column lengths", "6, 8, or 9 ULEB128s"), ("geom", "Keys + offsets + lengths + prefixes", "four columns"),
+         ("meta", "Digests + summaries", "two columns"), ("data", "CICP + metadata + tombstone flags", "optional extra columns"))),
     "set-packed-index-pages": wire("Packed page · kind 8",
         (("feat", "08", "page kind"), ("feat", "03", "MinLZ pack method"),
          ("len", "Decoded length", "canonical ULEB128 · ≤ 65,536 B"), ("data", "One MinLZ block", "starts with 00")),
@@ -668,14 +670,16 @@ SET_HEADING_DIAGRAMS = {
     "set-governed-held-out-scopes": wire("Governed scope",
         (("meta", "Outer archive entry", "scope binding"), ("meta", "Inner directory", "scope images and related data"),
          ("data", "Scope blob", "independent ranges"))),
-    "set-appending-and-scale": wire("Append chain",
-        (("data", "First segment", "blobs and pages"), ("meta", "Footer", "first committed end"),
-         ("data", "Next segment", "new or replacement keys"), ("meta", "New footer", "points back to prior end"))),
+    "set-appending-time-travel-and-scale": wire("Hash-chained append generations",
+        (("data", "Gen 1 segment", "blobs and pages"), ("meta", "Footer 1", "root_digest_1"),
+         ("data", "Gen 2 segment", "inserts, updates, tombstones"), ("meta", "Footer 2", "prev_footer_digest = H(Footer 1)")),
+        (("meta", "Time-travel open", "verify chain back to target gen/commit"),
+         ("data", "O(delta) diff_generations", "compare leaf imij.digest.* without decoding blobs"))),
     "set-optional-sequence-seek-blob": wire("Sequence seek · independent fixed-stride records",
         (("meta", "Image metadata binding (BlobRef)", "algo (1 B) + key + length (16 B) + complete digest"),
-         ("meta", "IMIJSEQ 05 header", "96 B · image identity + count + suffix width (0/32/96)")),
+         ("meta", "IMIJSEQ 05 header", "96 B · image identity + count + suffix width (0/16/32)")),
         (("geom", "fRAM offset + length + prior ordinal", "24 B"), ("meta", "Reference digest prefix", "32 B"),
-         ("feat", "Flags and fRAM prefix length", "8 B"), ("meta", "Reference digest suffix", "0 / 32 / 96 B"),
+         ("feat", "Flags and fRAM prefix length", "8 B"), ("meta", "Reference digest suffix", "0 / 16 / 32 B"),
          ("feat", "Ordinal-bound record digest", "32 B"))),
     "set-optional-flat-pyramid-catalog-imijpat-x01": wire("Flat pyramid catalog",
         (("sig", "IMIJPAT 01", "catalog identity"), ("geom", "Levels and grid", "spatial keys"),
@@ -1794,7 +1798,7 @@ page = f"""<!doctype html>
       <nav class="paths" aria-label="Start reading">
         <a href="#guide-reading-imi-images-and-archives">Guide</a>
         <a href="#v4-overview">Image layout</a>
-        <a href="#set-imij-set-version-2-experimental-not-frozen">Find an archive entry</a>
+        <a href="#set-imij-set-version-3-tamper-evident-versioned-archive">Find an archive entry</a>
         <a href="#diag-examples">See example bytes</a>
         <a href="#imi-metadata-and-attachments">Blob metadata</a>
         <a href="#glossary">Glossary</a>

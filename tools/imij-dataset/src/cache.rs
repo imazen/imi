@@ -298,13 +298,13 @@ impl DiskCache {
         let mut file = File::open(self.path(slot)).map_err(traced)?;
         file.seek(SeekFrom::Start(start)).map_err(traced)?;
         let expected = entry.checksum();
-        let mut hash = imij::Hasher::new(expected.algorithm());
+        let mut hash = imij::Hasher::try_new(expected.algorithm(), None).map_err(traced)?;
         for chunk in data.chunks_mut(64 * 1024) {
             check_stop(pulse)?;
             file.read_exact(chunk).map_err(traced)?;
-            hash.update(chunk);
+            hash.update(chunk).map_err(traced)?;
         }
-        Ok((hash.finish() == expected).then_some(data))
+        Ok((hash.finish().map_err(traced)? == expected).then_some(data))
     }
 
     fn evict(&self, packs: &mut [Pack; PACKS], slot: usize) -> Result<()> {

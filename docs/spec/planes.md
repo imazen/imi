@@ -6,7 +6,7 @@
 > - **Planar images (`HEADER_PLANAR`, record 33, below):** replaces the primary
 >   packed raster with headerless per-plane subpayloads inside `DATA` (e.g.,
 >   4:2:0 YCbCr, subsampled chroma, or mixed-depth planes), forbids outer
->   `uIDX`, and uses the planar `pSUM` domain `"IMI/v1/pSUM/pl\0\0"`.
+>   `uIDX`, and uses the planar `pSUM` v2 domain `"IMI/v1/pSUM/pt\0\0"`.
 > - **Plane sets (`pREC` / `pIPG` / `pIDX` / `sLOC`, [§1.1](#11-plane-set-composition)):**
 >   keeps an ordinary packed primary image (with front or no unit directory) and
 >   appends independently addressable named auxiliary planes / pyramid views as
@@ -113,13 +113,19 @@ plane_ref_y0 = floor((canvas_oy + y0) / vy) - floor(canvas_oy / vy)
 Use the reference plane's cropped span at `(plane_ref_x0, plane_ref_y0, pw, ph)`
 for both `Skip` copying and `Inter` prediction input.
 
-**Planar pixel digest preimage (`pSUM` and `FRAME_REFERENCE`):**
+**Planar pixel digest preimage (`pSUM` v2 and `FRAME_REFERENCE`):**
+
+Version 2 cuts each plane's canonical tightly packed little-endian sample rows
+into frozen 64 KiB (`65_536`-byte, `chunk_log2 = 16`) unprefixed slices
+`C_{k,0}, ..., C_{k,m_k-1}` (`m_k = ceil(plane_bytes_k / 65_536)`), hashes each
+leaf `L_{k,i} = H_algo(C_{k,i})`, and hashes the planar root:
 
 ```text
-domain        16 bytes   ASCII "IMI/v1/pSUM/pl\0\0" (14 ASCII bytes + 2 NULs)
+domain        16 bytes   ASCII "IMI/v1/pSUM/pt\0\0" (14 ASCII bytes + 2 NULs)
 W, H, ox, oy  4 x u32 LE canvas dimensions and crop origin
 plane_count   u8
 ordinal       u64 LE     zero-based item ordinal
+chunk_log2    u8         16 (frozen 64 KiB leaf size)
 for each plane in plane order:
   role_kind   u8         0..=11
   generic_id  u16 LE     always written (0 for named roles 0..=10)
@@ -127,10 +133,14 @@ for each plane in plane order:
   raw_sig     u8         raw sig_bits byte from record 33 (0 = full depth)
   hx, vy      2 x u8
   pw, ph      2 x u32 LE plane dimensions
-  rows        bytes      tightly packed little-endian sample rows (all storage bits)
+  chunk_count u64 LE     m_k = ceil(pw * ph * sample_bytes / 65_536)
+  leaves      m_k x W    L_{k,0} || ... || L_{k,m_k-1}
 ```
 
-Preserve all storage bits, including signaling NaNs.
+Legacy `pSUM` version `1` planar files (read-only compatibility) omit
+`chunk_log2` / `chunk_count`, use domain `"IMI/v1/pSUM/pl\0\0"`, and feed each
+plane's little-endian sample rows directly into the root hasher. All writers
+emit version 2. Preserve all storage bits, including signaling NaNs.
 
 ### 1.1 Plane-set composition
 

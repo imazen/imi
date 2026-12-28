@@ -258,10 +258,7 @@ fn native_pyramid_reuses_primary_and_matches_source_across_levels() {
     assert_eq!(images.view(4).unwrap().backing(), ViewBacking::Primary);
     assert!(!out.join("directory.scratch").exists());
     let manifest = fs::read_to_string(out.join("pyramid.json")).unwrap();
-    assert!(manifest.contains(&format!(
-        "{:x}",
-        imij::HashAlgorithm::Xxh3_128.digest(&file)
-    )));
+    assert!(manifest.contains(&format!("{:x}", imij::Digest::xxh3_128(&file))));
     for (id, width, height, source) in [
         (1, 1033, 577, full_pixels),
         (

@@ -1,16 +1,30 @@
 # imij-set
 
-Append-only archives of standalone IMI files and opaque blobs. Entries are
-copied unchanged by ordinary writes; the archive does not decode images. `entry_source` presents
-an entry as `imij::planes::ReadAt`, including batched remote region reads.
+Append-only, tamper-evident versioned archives (`IMIJSET\x03`) of standalone
+IMI files and opaque blobs. Entries are copied unchanged by ordinary writes; the
+archive does not decode images. `entry_source` presents an entry as
+`imij::planes::ReadAt`, including batched remote region reads.
+
+Each `IMIJSET\x03` generation stores full-width digests (`16..=64` bytes:
+`XXH3-128`, `BLAKE3-256`, `SHA-256`, `SHA-384`, `SHA-512`), hash-chains the
+preceding footer's exact bytes in `prev_footer_digest`, supports explicit key
+deletion via leaf kind 9 tombstones with historical time-travel
+(`OpenOptions::at_generation`, `OpenOptions::at_commit`, `Reader::into_generation`,
+`Reader::into_commit`, `Reader::verify_generation_chain`), optional
+`commit_meta` CBOR with hybrid detached DI signatures (`CommitSigner` /
+`CommitVerifier` / `Reader::verify_commit_and_chain`, Ed25519 through 50 KiB PQ
+`SLH-DSA`, zero crypto dependencies), and four-facet image leaf indexing
+(`BlobMetadata::with_image_digests`) for O(delta) zero-decode semantic diffs
+(`Reader::diff_generations`, `diff_generations_with_stop`).
 
 Install the archive CLI with `cargo install --path imij-set --features cli --locked`,
 or run it in the checkout with `just imij-set`:
 
 ```sh
-imij-set pack --hash blake3-512 images.imijset first.imij second.imij
+imij-set pack --hash blake3-256 images.imijset first.imij second.imij
 imij-set list images.imijset
-imij-set verify images.imijset
+imij-set verify --all-generations images.imijset
+imij-set upgrade-v2 legacy-v2.imijset upgraded-v3.imijset
 ```
 
 `imij-set pack` defaults to `IndexPlacement::AtCommit` with packed index pages
@@ -151,16 +165,26 @@ append segments, not the number of entries; the default segment limit is 64.
 Compact with `compact` before long segment chains make lookup expensive.
 Compaction checks every retained blob digest and copies encoded bytes unchanged.
 It keeps a common source algorithm; mixed sources use the algorithm required by
-retained sequence bindings, or the default when there are none. Conflicting
+retained sequence/attachment bindings, or the newest generation's algorithm when
+no binding requires one (avoiding silent downgrades to `XXH3-128`). Conflicting
 binding algorithms fail before writing; use `upgrade_container` to retain them
 in separate generations.
 
-`upgrade_container(&mut reader, sink)` rewrites supported v1/v2 archives with
-current index pages and v2 footers. It streams every generation, preserving
-keys, metadata, summaries, blob bytes and digest algorithms. Sequence-index
-bindings remain unchanged. It retains superseded entries and append history;
-it does not upgrade contained IMI files or nested archives. Blob copying uses
-64 KiB chunks and index state is bounded by page/tree limits and `max_segments`.
+`upgrade_container(&mut reader, sink)` rewrites every committed `IMIJSET\x03`
+generation with current index pages and footers. It streams every generation,
+preserving keys, tombstones, metadata, summaries, unsigned commit metadata
+(dropping stale signatures), blob bytes and per-generation digest algorithms.
+Sequence-index bindings remain unchanged. It retains superseded entries and
+append history; it does not rewrite contained IMI files or nested archives.
+Blob copying uses 64 KiB chunks and index state is bounded by page/tree limits
+and `max_segments`.
+
+Retired `IMIJSET\x02` archives fail closed on `Reader::open` and
+`Reader::recover`. To migrate an existing v2 archive into `IMIJSET\x03`, call
+`rewrite_v2_to_v3` / `rewrite_v2_to_v3_with_stop` (or run
+`imij-set upgrade-v2 INPUT_V2 OUTPUT_V3`), which validates every v2 footer,
+index page, and blob digest while streaming blobs unchanged into a hash-chained
+v3 archive.
 Use an immutable source and a separate empty staging sink. Only publish after
 success: an error can leave partial output, including earlier completed
 generations. The API flushes output; file sync and atomic publication belong

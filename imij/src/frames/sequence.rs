@@ -149,12 +149,13 @@ impl SequenceEncoder {
             if info != item.info {
                 return Err(Error::InvalidInput("reference pixel description differs"));
             }
-            if crate::pixelsum::digest_with(
+            if crate::pixelsum::digest_packed_with_provider(
                 hash.algorithm(),
                 info,
                 reference.index as u64,
                 reference.pixels,
                 reference.stride,
+                self.config.coding.hash_provider(),
             )? != *hash
             {
                 return Err(Error::InvalidInput(
@@ -344,12 +345,13 @@ impl SequenceEncoder {
             }
             decode_file(&file, &mut decoded, row, 1, chosen.is_some(), None)?;
         }
-        let hash = crate::pixelsum::digest_with(
+        let hash = crate::pixelsum::digest_packed_with_provider(
             self.config.coding.hash_algorithm(),
             item.info,
             i as u64,
             &decoded,
             row,
+            self.config.coding.hash_provider(),
         )?;
         let payload = if i == 0 {
             None
@@ -402,6 +404,7 @@ impl SequenceEncoder {
             &chunks[..1 + usize::from(!self.defaults.is_empty())],
             Features::EMPTY,
             self.config.coding.checksum_algorithm(),
+            self.config.coding.hash_provider(),
             stop,
         )
     }
@@ -595,8 +598,8 @@ mod tests {
         for ordinal in [1, 2, 127, u64::MAX] {
             let mut reference = Vec::new();
             put_varint(&mut reference, ordinal);
-            reference.push(crate::HashAlgorithm::Xxh3_64.wire());
-            reference.extend_from_slice(&0u64.to_le_bytes());
+            reference.push(crate::HashAlgorithm::Xxh3_128.wire());
+            reference.extend_from_slice(&0u128.to_be_bytes());
             assert!(matches!(
                 FrameDecoder::new(&forged(&reference)),
                 Err(Error::Corrupt("reference is not an earlier image"))
@@ -606,8 +609,8 @@ mod tests {
             FrameDecoder::new(&forged(&[0])),
             Err(Error::Corrupt(_))
         ));
-        let mut reference = vec![0, crate::HashAlgorithm::Xxh3_64.wire()];
-        reference.extend_from_slice(&0u64.to_le_bytes());
+        let mut reference = vec![0, crate::HashAlgorithm::Xxh3_128.wire()];
+        reference.extend_from_slice(&0u128.to_be_bytes());
         assert!(FrameDecoder::new(&forged(&reference)).is_ok());
     }
 }

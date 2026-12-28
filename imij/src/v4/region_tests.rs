@@ -358,7 +358,7 @@ fn region_bitmap_checksums_crop_limits_and_late_failure_retain_their_scope() {
                 unchecked.pixel_status(),
                 crate::PixelChecksumStatus::Skipped
             );
-            let (digest, table) = unchecked.pixel_checksum();
+            let (digest, _version, table) = unchecked.pixel_checksum();
             assert!(digest.is_none() && table.is_none());
             unchecked
                 .verify_pixels(

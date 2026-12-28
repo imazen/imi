@@ -231,7 +231,7 @@ fn scan_inner(
             for piece in 0..table.pieces() {
                 let range = table.piece(piece);
                 let mut at = range.start;
-                let mut hash = Hasher::new(table.algo);
+                let mut hash = Hasher::try_new(table.algo, session.hash_provider())?;
                 while at < range.end {
                     let physical = if at < chunk.start {
                         at
@@ -245,10 +245,10 @@ fn scan_inner(
                     };
                     let n = (boundary - at).min(buffer.len() as u64) as usize;
                     r.source.read_exact_at(physical, &mut buffer[..n])?;
-                    hash.update(&buffer[..n]);
+                    hash.update(&buffer[..n])?;
                     at += n as u64;
                 }
-                if !table.matches(piece, &hash.finish()) {
+                if !table.matches(piece, &hash.finish()?) {
                     return Err(crate::checksum::MISMATCH);
                 }
             }

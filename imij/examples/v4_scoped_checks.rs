@@ -36,10 +36,10 @@ fn verify(file: &[u8], pixels: &[u8], info: &ImageInfo) {
 }
 fn main() {
     let descriptors = [
-        CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64).unwrap(),
-        CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128).unwrap(),
+        CheckDescriptor::from_hash(HashAlgorithm::Xxh3_128),
+        CheckDescriptor::from_hash(HashAlgorithm::Blake3_256),
     ];
-    let mut receipt = Hasher::new(HashAlgorithm::Xxh3_128);
+    let mut receipt = Hasher::xxh3_128();
     let mut cases = 0;
     for flags in 1..8 {
         let mut declaration = Vec::new();
@@ -110,8 +110,8 @@ fn main() {
                 )
                 .unwrap();
                 verify(&file, &packed, &info);
-                receipt.update(&(file.len() as u64).to_le_bytes());
-                receipt.update(&file);
+                receipt.update(&(file.len() as u64).to_le_bytes()).unwrap();
+                receipt.update(&file).unwrap();
                 cases += 1;
             }
         }
@@ -132,12 +132,12 @@ fn main() {
             let session = DecodeSession::new(DecodePolicy::default());
             let file = v4::add_scoped_checks(&original, checks, &session, 8 << 20).unwrap();
             verify(&file, &expected, &info);
-            receipt.update(&(file.len() as u64).to_le_bytes());
-            receipt.update(&file);
+            receipt.update(&(file.len() as u64).to_le_bytes()).unwrap();
+            receipt.update(&file).unwrap();
             cases += 1;
         }
     }
-    let digest = receipt.finish();
+    let digest = receipt.finish().unwrap();
     let hex: String = digest
         .as_bytes()
         .iter()

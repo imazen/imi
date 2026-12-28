@@ -389,7 +389,7 @@ impl<W: Write> TableWriter<W> {
     }
 
     /// Flush any partial final row group, emit the deterministic CBOR+Mode 2 Zstd
-    /// manifest last at `manifest_key`, commit the atomic `IMIJSET\x02` footer,
+    /// manifest last at `manifest_key`, commit the atomic `IMIJSET\x03` footer,
     /// and return `(sink, manifest)`.
     pub fn finish_into_inner(mut self, stop: &dyn Stop) -> TableResult<(W, TableManifest)> {
         check_stop(stop)?;

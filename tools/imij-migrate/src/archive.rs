@@ -264,7 +264,7 @@ fn verify_archive(
 ) -> Result<Receipt> {
     let mut receipt = Receipt::default();
     require(
-        new.snapshot().footer_len() == 136
+        new.snapshot().format_version() == 3
             && new.snapshot().algorithm() == imij::HashAlgorithm::Xxh3_128,
         "unexpected output footer or digest algorithm",
     )?;

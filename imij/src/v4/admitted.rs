@@ -86,8 +86,14 @@ pub(crate) fn decode_frame(
         super::decode::run_file_mode(image, output, stride, &session, None, threads, inter)?;
         // The frame driver handles whole-canvas checksums after compositing;
         // a nested image's own checksum is still checked here, as in V2/V3.
-        file.pixelsum
-            .verify_checked(0, &info, output, stride, || session.adapter_work(64 * 1024))?;
+        file.pixelsum.verify_checked_with_provider(
+            0,
+            &info,
+            output,
+            stride,
+            session.hash_provider(),
+            || session.adapter_work(64 * 1024),
+        )?;
         session.adapter_work(0)?;
         Ok(info)
     })();

@@ -16,6 +16,8 @@ pub struct PlaneSetBuilder {
     /// the record's digest algorithm, when it has a checksum: `finish` writes
     /// a new table into the primary.
     checksum_at: Option<(usize, crate::HashAlgorithm)>,
+    /// External digest provider for DI-only outer `cSUM` algorithms.
+    hash_provider: Option<alloc::sync::Arc<dyn crate::HashProvider>>,
     /// Science records by target (0: defaults, k + 1: plane k), sorted.
     science: Vec<(u32, ScienceRecords)>,
     // Opaque ignorable directory records retained by encoded-domain upgrades.
@@ -121,6 +123,27 @@ impl PlaneSetBuilder {
     /// ([`Error::Unsupported`]).
     #[cfg(feature = "encode")]
     pub fn new_with_limits(primary: &[u8], limits: PlaneSetLimits) -> Result<Self, Error> {
+        Self::new_inner(primary, limits, None)
+    }
+
+    /// Like [`Self::new_with_limits`], attaching an external [`crate::HashProvider`]
+    /// so primaries with DI-only outer `cSUM` algorithms (`SHA-256`, `SHA-384`,
+    /// `SHA-512`) are verified on open and resealed on [`Self::finish`].
+    #[cfg(feature = "encode")]
+    pub fn new_with_provider(
+        primary: &[u8],
+        limits: PlaneSetLimits,
+        provider: alloc::sync::Arc<dyn crate::HashProvider>,
+    ) -> Result<Self, Error> {
+        Self::new_inner(primary, limits, Some(provider))
+    }
+
+    #[cfg(feature = "encode")]
+    fn new_inner(
+        primary: &[u8],
+        limits: PlaneSetLimits,
+        hash_provider: Option<alloc::sync::Arc<dyn crate::HashProvider>>,
+    ) -> Result<Self, Error> {
         if primary.len() as u64 > limits.max_record_bytes
             || primary.len() as u64 > limits.max_file_bytes
         {
@@ -138,7 +161,11 @@ impl PlaneSetBuilder {
             let max_encoded_bytes =
                 usize::try_from(limits.max_record_bytes.min(limits.max_file_bytes))
                     .unwrap_or(usize::MAX);
-            normalized = crate::v4::reframe::front_directory(primary, max_encoded_bytes)?;
+            normalized = crate::v4::reframe::front_directory_with_provider(
+                primary,
+                max_encoded_bytes,
+                hash_provider.clone(),
+            )?;
             normalized.as_slice()
         } else {
             primary
@@ -149,7 +176,8 @@ impl PlaneSetBuilder {
         let session = crate::decode_resources::DecodeSession::new(
             crate::decode_resources::DecodePolicy::default()
                 .with_output_limits(crate::Limits::NONE),
-        );
+        )
+        .with_optional_hash_provider(hash_provider.clone());
         let f = crate::v4::file::parse_file(primary, &session)?;
         // Reject orphan/interior plane chunks as well as a final locator
         // (the rules let plane chunks through). Walk only framing here;
@@ -193,12 +221,18 @@ impl PlaneSetBuilder {
             )?
             .checksum;
             match record {
-                Some(c) => Some((
-                    c.at,
-                    c.announced
+                Some(c) => {
+                    let algo = c
+                        .announced
                         .algorithm()
-                        .ok_or(Error::Unsupported("unknown file checksum algorithm"))?,
-                )),
+                        .ok_or(Error::Unsupported("unknown file checksum algorithm"))?;
+                    if !algo.is_supported(hash_provider.as_deref())? {
+                        return Err(Error::Unsupported(
+                            "file checksum algorithm requires a HashProvider",
+                        ));
+                    }
+                    Some((c.at, algo))
+                }
                 None => None,
             }
         } else {
@@ -217,6 +251,7 @@ impl PlaneSetBuilder {
             bytes,
             limits,
             checksum_at,
+            hash_provider,
             science: Vec::new(),
             extra_records: Vec::new(),
             page_records: 256,
@@ -771,7 +806,8 @@ impl PlaneSetBuilder {
             k,
             algo,
             width,
-        );
+            self.hash_provider.as_deref(),
+        )?;
         debug_assert_eq!(chunk.len() as u64, table);
         self.bytes
             .try_reserve(chunk.len())

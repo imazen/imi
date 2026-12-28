@@ -22,16 +22,17 @@ for each enabled scope in bit order:
     check_count uvarint  positive
     repeat check_count:
         suite_id        uvarint  unified HashAlgorithm id (1.4.2):
-                                 0 XXH3-64, 1 XXH3-128, 2 BLAKE3-256,
-                                 3 SHA-256, 4 SHA-512, 5 BLAKE3-64B, 6 BLAKE3-128B
-        result_bytes    uvarint  positive (exact algorithm width for 0..=6)
+                                 1 XXH3-128, 2 BLAKE3-256,
+                                 3 SHA-256, 4 SHA-384, 5 SHA-512
+                                 (0 retired; 6..=15 reserved; 16+ extensions)
+        result_bytes    uvarint  positive (exact algorithm width for 1..=5)
         parameter_bytes uvarint  MUST be 0 for suite_id 0..=15; opaque allowed only for >= 16
         parameters      exactly parameter_bytes bytes
 ```
 
 Other scope bits (`bits 4+`) are Unsupported. Descriptors strictly increase by
 `(suite_id, parameters)` using lexicographic byte order; duplicates are Corrupt.
-For `suite_id` in `7..=15`, `parameter_bytes` MUST also be `0` (`Corrupt` if
+For `suite_id` in `0` or `6..=15`, `parameter_bytes` MUST also be `0` (`Corrupt` if
 nonzero); only `suite_id >= 16` admits opaque nonempty parameters. Every suite
 requires `result_bytes > 0`, and readers retain unknown suites' `result_bytes`
 when skipping their trailing digests. Each descriptor is declared once per
@@ -45,20 +46,20 @@ envelope limits. IDs do not size allocations.
 `suite_id` shares the single [digest algorithm registry](integrity.md#142-digest-algorithms):
 
 | Suite (`HashAlgorithm`) | Meaning | Result bytes | Parameters |
-|---|---|---|---|
-| 0 | XXH3-64, unseeded/default secret, canonical big-endian (`XXH64_canonicalFromHash`) | 8 | empty |
+|---:|---|---:|---|
 | 1 | XXH3-128, unseeded/default secret, canonical big-endian (`XXH128_canonicalFromHash`) | 16 | empty |
 | 2 | Unkeyed BLAKE3-256, in output order | 32 | empty |
-| 3 | SHA-256, in output order | 32 | empty |
-| 4 | SHA-512, in output order | 64 | empty |
-| 5 | Unkeyed BLAKE3 XOF, first 64 bytes | 64 | empty |
-| 6 | Unkeyed BLAKE3 XOF, first 128 bytes | 128 | empty |
+| 3 | SHA-256, in output order (via `HashProvider`) | 32 | empty |
+| 4 | SHA-384, in output order (via `HashProvider`) | 48 | empty |
+| 5 | SHA-512, in output order (via `HashProvider`) | 64 | empty |
 
-Verify supported suites and check framing and bounds for every suite.
-Unknown suites (`>= 7`) never report verification. A complete integrity
-validator must verify every declared result and reject a suite it cannot
-verify. Ordinary decoders may decode with opaque unverified checks.
-A writer needs an implementation to generate a result.
+Verify supported suites (built-in `1`, `2`, or any suite accepted by the
+session's `HashProvider`) and check framing and bounds for every suite.
+Unknown or unprovided suites (`0`, `6..=15`, unprovided `3..=5`, or unprovided
+`>= 16`) never report verification. A complete integrity validator must verify
+every declared result and reject a suite it cannot verify. Ordinary decoders
+may decode with opaque unverified checks unless the caller requires that suite.
+A writer needs an implementation (built-in or `HashProvider`) to generate a result.
 
 **Setup context.** Encoded-object and encoded-tile checks bind every digest to
 the canonical immutable image/coding setup prefix (excluding mutable front
@@ -91,11 +92,14 @@ of length `S`):* `fields` is the 15 bytes
 context hashes `"IMI/v1/setup\0" || fields || immutable_setup` (13 + 15 + S
 bytes total) with XXH3-128.
 
-| Suite IDs | Setup domain (NUL-terminated) | Setup context hash & width | Final digest algorithm |
+| Suite ID | Setup domain (NUL-terminated) | Setup context hash & width | Final digest algorithm |
 |---|---|---|---|
-| `0` (XXH3-64), `1` (XXH3-128) | `"IMI/v1/setup\0"` | XXH3-128 (16 B canonical BE) | XXH3-64 (8 B) or XXH3-128 (16 B) |
-| `2` (BLAKE3-256), `5` (BLAKE3-64B), `6` (BLAKE3-128B) | `"IMI/v1/setup-blake3\0"` | BLAKE3-256 (**32 B**) | BLAKE3 XOF (32, 64, or 128 B) |
-| `3` (SHA-256), `4` (SHA-512) | `"IMI/v1/setup-sha2\0"` | **SHA-256 (32 B)** for BOTH 3 & 4 | SHA-256 (32 B) or **SHA-512 (64 B)** |
+| `1` (XXH3-128) | `"IMI/v1/setup\0"` | XXH3-128 (16 B canonical BE) | XXH3-128 (16 B) |
+| `2` (BLAKE3-256) | `"IMI/v1/setup-blake3\0"` | BLAKE3-256 (**32 B**) | BLAKE3-256 (32 B) |
+| `3` (SHA-256) | `"IMI/v1/setup-sha2\0"` | **SHA-256 (32 B)** | SHA-256 (32 B) |
+| `4` (SHA-384) | `"IMI/v1/setup-sha2\0"` | **SHA-384 (48 B)** (self-hashed) | SHA-384 (48 B) |
+| `5` (SHA-512) | `"IMI/v1/setup-sha2\0"` | **SHA-512 (64 B)** (self-hashed) | SHA-512 (64 B) |
+| `16+` (extension) | `"IMI/v1/setup-blake3\0"` | BLAKE3-256 (**32 B**) | extension suite via `HashProvider` |
 
 **Pixel preimages (scopes 0 and 1).** Group and tile lists independently select
 any built-in suites. Hash the exact concatenation:
@@ -151,4 +155,4 @@ is available; partial tiles remain unverified. Unread groups/tiles have no
 validation claim. No extra range request or unrelated pixel reconstruction is
 required merely to read an ROI. Sequential rows may be delivered provisionally
 before tile/file close; a later failed result prevents successful completion.
-These checks do not replace outer `cSUM` or whole-image `pSUM` v1.
+These checks do not replace outer `cSUM` or whole-image `pSUM`.

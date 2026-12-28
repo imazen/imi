@@ -294,8 +294,17 @@ fn batch_budgets_continue_across_append_segments_and_charge_footers() {
         .clone();
     let start = bytes.len() as u64;
     let mut w = Writer::append(&mut bytes, &snapshot, start).unwrap();
-    w.insert(2, 1, 0, Summary::default(), &mut &b"b"[..])
-        .unwrap();
+    // Place segment 1's footer outside the default 64 KiB tail buffer so
+    // following the generation chain exercises an explicit source footer read.
+    let spacer = vec![b'b'; 70 * 1024];
+    w.insert(
+        2,
+        spacer.len() as u64,
+        0,
+        Summary::default(),
+        &mut spacer.as_slice(),
+    )
+    .unwrap();
     w.finish().unwrap();
     let log = Log::default();
     let mut reader = Reader::open(Logged {
@@ -339,10 +348,41 @@ fn batch_budgets_continue_across_append_segments_and_charge_footers() {
             .contains("read limit")
     );
     assert!(log.borrow().is_empty());
-    limits.max_batch_read_bytes = footer_bytes;
+    // Measure exact total bytes (footer + segment 1's root leaf outside the tail),
+    // then verify `total - 1` fails on a fresh reader and `total` succeeds exactly.
+    limits.max_batch_read_bytes = footer_bytes + 4096;
     reader = reader.with_limits(limits);
     let keys = [1, 2, 1, 3, 2, 3];
     let found = reader.get_many(&keys).unwrap();
+    assert_eq!(
+        found
+            .iter()
+            .map(|e| e.as_ref().map(|e| e.key()))
+            .collect::<Vec<_>>(),
+        [Some(1), Some(2), Some(1), None, Some(2), None]
+    );
+    let total_bytes: u64 = log.borrow().iter().flatten().map(|(_, n)| *n as u64).sum();
+    assert!(total_bytes > footer_bytes);
+
+    let mut fresh = Reader::open(Logged {
+        bytes: &bytes,
+        log: log.clone(),
+    })
+    .unwrap();
+    log.borrow_mut().clear();
+    limits.max_batch_read_bytes = total_bytes - 1;
+    fresh = fresh.with_limits(limits);
+    assert!(
+        fresh
+            .get_many(&keys)
+            .unwrap_err()
+            .to_string()
+            .contains("read limit")
+    );
+    log.borrow_mut().clear();
+    limits.max_batch_read_bytes = total_bytes;
+    fresh = fresh.with_limits(limits);
+    let found = fresh.get_many(&keys).unwrap();
     assert_eq!(
         found
             .iter()
@@ -356,7 +396,7 @@ fn batch_budgets_continue_across_append_segments_and_charge_footers() {
             .flatten()
             .map(|(_, n)| *n as u64)
             .sum::<u64>(),
-        footer_bytes
+        total_bytes
     );
 }
 
@@ -403,8 +443,13 @@ fn packed_pages_keep_listing_lookup_and_filename_pruning() {
         let raw = build(false);
         let packed = build(true);
         assert!(packed.len() < raw.len());
-        let footer = &packed[packed.len() - 136..];
-        let root = u64::from_le_bytes(footer[24..32].try_into().unwrap()) as usize;
+        let footer_len = u32::from_le_bytes(
+            packed[packed.len() - 8..packed.len() - 4]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+        let footer = &packed[packed.len() - footer_len..];
+        let root = u64::from_le_bytes(footer[16..24].try_into().unwrap()) as usize;
         assert_eq!(&packed[root..root + 2], &[8, 3]);
         let log = Rc::new(RefCell::new(Vec::new()));
         let open = || {
@@ -490,9 +535,9 @@ fn cancellation_checks_inside_a_packed_leaf_level() {
             )
             .unwrap();
     }
-    let bytes = writer.finish().unwrap().0;
-    let footer = &bytes[bytes.len() - 136..];
-    let root = u64::from_le_bytes(footer[24..32].try_into().unwrap()) as usize;
+    let (bytes, snap) = writer.finish().unwrap();
+    let footer = &bytes[bytes.len() - snap.footer_len() as usize..];
+    let root = u64::from_le_bytes(footer[16..24].try_into().unwrap()) as usize;
     assert_eq!(bytes[root], 8, "fixture must use packed index pages");
 
     let mut reader = Reader::open(SliceReader::new(&bytes)).unwrap();

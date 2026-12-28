@@ -236,15 +236,15 @@ fn main() -> Result<()> {
             for (at, len, digest) in selected_entries {
                 file.seek(SeekFrom::Start(at))?;
                 let mut remaining = len;
-                let mut hash = imij::Hasher::new(imij::HashAlgorithm::DEFAULT);
+                let mut hash = imij::Hasher::xxh3_128();
                 let mut buffer = [0; 65536];
                 while remaining > 0 {
                     let n = remaining.min(buffer.len() as u64) as usize;
                     file.read_exact(&mut buffer[..n])?;
-                    hash.update(&buffer[..n]);
+                    hash.update(&buffer[..n])?;
                     remaining -= n as u64;
                 }
-                if hash.finish().low_u64() != digest {
+                if hash.finish()?.low_u64() != digest {
                     return Err("dense payload checksum".into());
                 }
             }

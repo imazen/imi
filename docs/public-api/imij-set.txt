@@ -3,6 +3,7 @@ pub use imij_set::At
 pub use imij_set::Digest
 pub use imij_set::EntryMetadata
 pub use imij_set::HashAlgorithm
+pub use imij_set::HashProvider
 pub use imij_set::NoPulse
 pub use imij_set::Pulse
 pub use imij_set::Stop
@@ -51,6 +52,17 @@ pub imij_set::EvaluationPurpose::TrainingOrTuningOverride
 #[non_exhaustive] pub enum imij_set::IndexPlacement
 pub imij_set::IndexPlacement::AtCommit
 pub imij_set::IndexPlacement::Interleaved
+#[non_exhaustive] pub enum imij_set::KeyChange
+pub imij_set::KeyChange::Added
+pub imij_set::KeyChange::Added::after: alloc::boxed::Box<imij_set::Entry>
+pub imij_set::KeyChange::Deleted
+pub imij_set::KeyChange::Deleted::before: alloc::boxed::Box<imij_set::Entry>
+pub imij_set::KeyChange::Modified
+pub imij_set::KeyChange::Modified::after: alloc::boxed::Box<imij_set::Entry>
+pub imij_set::KeyChange::Modified::before: alloc::boxed::Box<imij_set::Entry>
+pub imij_set::KeyChange::Modified::facets: imij_set::FacetChange
+impl imij_set::KeyChange
+pub fn imij_set::KeyChange::key(&self) -> u64
 #[non_exhaustive] pub enum imij_set::SetError
 pub imij_set::SetError::Cancelled
 pub imij_set::SetError::Io(core::io::error::Error)
@@ -76,20 +88,43 @@ pub fn imij_set::BlobMetadata::cbor(&self, &str) -> imij_set::SetResult<core::op
 pub fn imij_set::BlobMetadata::dimensions(&self) -> core::option::Option<(u32, u32)>
 pub fn imij_set::BlobMetadata::filename(&self) -> core::option::Option<&str>
 pub fn imij_set::BlobMetadata::from_summary(imij_set::Summary) -> Self
+pub fn imij_set::BlobMetadata::image_digests(&self) -> imij_set::SetResult<core::option::Option<imij_set::IndexedImageDigests>>
 pub fn imij_set::BlobMetadata::summary(&self) -> imij_set::Summary
 pub fn imij_set::BlobMetadata::with_attachment(self, &str, imij_set::BlobRef) -> imij_set::SetResult<Self>
 pub fn imij_set::BlobMetadata::with_attribute(self, &str, imij::item_metadata::Value) -> imij_set::SetResult<Self>
 pub fn imij_set::BlobMetadata::with_cbor(self, &str, alloc::vec::Vec<u8>) -> imij_set::SetResult<Self>
 pub fn imij_set::BlobMetadata::with_dimensions(self, u32, u32) -> imij_set::SetResult<Self>
 pub fn imij_set::BlobMetadata::with_filename(self, alloc::string::String) -> imij_set::SetResult<Self>
+pub fn imij_set::BlobMetadata::with_image_digests(self, &imij::facets::ImageDigests) -> imij_set::SetResult<Self>
 pub fn imij_set::BlobMetadata::with_score(self, &str, f64, &str, imij_set::BlobRef) -> imij_set::SetResult<Self>
 pub struct imij_set::BlobRef
 impl imij_set::BlobRef
-pub fn imij_set::BlobRef::for_bytes(u64, imij::hash::HashAlgorithm, &[u8]) -> Self
-pub fn imij_set::BlobRef::key(self) -> u64
+pub fn imij_set::BlobRef::for_bytes(u64, imij::hash::HashAlgorithm, &[u8]) -> imij_set::SetResult<Self>
+pub fn imij_set::BlobRef::for_bytes_with_provider(u64, imij::hash::HashAlgorithm, &[u8], core::option::Option<&dyn imij::hash::HashProvider>) -> imij_set::SetResult<Self>
+pub fn imij_set::BlobRef::key(&self) -> u64
 pub struct imij_set::CicpListing(_)
 impl imij_set::CicpListing
 pub fn imij_set::CicpListing::next<S: imij::planes::io::ReadAt>(&mut self, &mut imij_set::Reader<S>) -> imij_set::SetResult<core::option::Option<imij_set::Entry>>
+#[non_exhaustive] pub struct imij_set::CommitMetadata
+impl imij_set::CommitMetadata
+pub fn imij_set::CommitMetadata::attribute(&self, &str) -> core::option::Option<&imij::item_metadata::Value>
+pub fn imij_set::CommitMetadata::attributes(&self) -> &alloc::collections::btree::map::BTreeMap<alloc::string::String, imij::item_metadata::Value>
+pub fn imij_set::CommitMetadata::author(&self) -> core::option::Option<&str>
+pub fn imij_set::CommitMetadata::message(&self) -> core::option::Option<&str>
+pub fn imij_set::CommitMetadata::new() -> Self
+pub fn imij_set::CommitMetadata::signatures(&self) -> &[imij_set::CommitSignature]
+pub fn imij_set::CommitMetadata::timestamp_unix_ms(&self) -> core::option::Option<i64>
+pub fn imij_set::CommitMetadata::with_attribute(self, impl core::convert::Into<alloc::string::String>, imij::item_metadata::Value) -> imij_set::SetResult<Self>
+pub fn imij_set::CommitMetadata::with_author(self, impl core::convert::Into<alloc::string::String>) -> imij_set::SetResult<Self>
+pub fn imij_set::CommitMetadata::with_message(self, impl core::convert::Into<alloc::string::String>) -> imij_set::SetResult<Self>
+pub fn imij_set::CommitMetadata::with_timestamp_unix_ms(self, i64) -> Self
+pub fn imij_set::CommitMetadata::without_signatures(&self) -> Self
+#[non_exhaustive] pub struct imij_set::CommitSignature
+impl imij_set::CommitSignature
+pub fn imij_set::CommitSignature::key_id(&self) -> &str
+pub fn imij_set::CommitSignature::new(impl core::convert::Into<alloc::string::String>, impl core::convert::Into<alloc::string::String>, alloc::vec::Vec<u8>) -> imij_set::SetResult<Self>
+pub fn imij_set::CommitSignature::scheme(&self) -> &str
+pub fn imij_set::CommitSignature::signature(&self) -> &[u8]
 pub struct imij_set::DimensionListing
 impl imij_set::DimensionListing
 pub fn imij_set::DimensionListing::next<S: imij::planes::io::ReadAt>(&mut self, &mut imij_set::Reader<S>) -> imij_set::SetResult<core::option::Option<imij_set::Entry>>
@@ -107,6 +142,9 @@ pub fn imij_set::Entry::summary(&self) -> imij_set::Summary
 impl imij_set::Entry
 pub fn imij_set::Entry::binding(&self) -> imij_set::BlobRef
 pub fn imij_set::Entry::fields(&self) -> &imij_set::BlobMetadata
+pub fn imij_set::Entry::image_digests(&self) -> imij_set::SetResult<core::option::Option<imij_set::IndexedImageDigests>>
+impl core::cmp::PartialEq for imij_set::Entry
+pub fn imij_set::Entry::eq(&self, &Self) -> bool
 pub struct imij_set::EntrySource<'a, S>
 impl<S: imij::planes::io::ReadAt> imij::planes::io::ReadAt for imij_set::EntrySource<'_, S>
 pub fn imij_set::EntrySource<'_, S>::len(&mut self) -> core::result::Result<u64, imij::Error>
@@ -118,6 +156,16 @@ pub imij_set::EvaluationRun::frozen_revision: &'a str
 pub imij_set::EvaluationRun::purpose: imij_set::EvaluationPurpose
 pub imij_set::EvaluationRun::reason: &'a str
 pub imij_set::EvaluationRun::run_id: &'a str
+#[non_exhaustive] pub struct imij_set::FacetChange
+pub imij_set::FacetChange::interpretation_changed: core::option::Option<bool>
+pub imij_set::FacetChange::metadata_changed: core::option::Option<bool>
+pub imij_set::FacetChange::raw_changed: core::option::Option<bool>
+pub imij_set::FacetChange::samples_changed: core::option::Option<bool>
+impl imij_set::FacetChange
+pub const fn imij_set::FacetChange::is_interpretation_only(&self) -> bool
+pub const fn imij_set::FacetChange::is_metadata_only(&self) -> bool
+pub const fn imij_set::FacetChange::is_recompression_only(&self) -> bool
+pub const fn imij_set::FacetChange::is_samples_changed(&self) -> bool
 pub struct imij_set::FileSource
 impl imij_set::FileSource
 pub fn imij_set::FileSource::open(impl core::convert::AsRef<std::path::Path>) -> imij_set::SetResult<Self>
@@ -129,6 +177,12 @@ pub fn imij_set::FileSource::read_many_at(&mut self, &mut [(u64, &mut [u8])]) ->
 pub struct imij_set::FilenameListing(_)
 impl imij_set::FilenameListing
 pub fn imij_set::FilenameListing::next<S: imij::planes::io::ReadAt>(&mut self, &mut imij_set::Reader<S>) -> imij_set::SetResult<core::option::Option<imij_set::Entry>>
+#[non_exhaustive] pub struct imij_set::IndexedImageDigests
+impl imij_set::IndexedImageDigests
+pub fn imij_set::IndexedImageDigests::content_digest(&self, core::option::Option<&dyn imij::hash::HashProvider>) -> imij_set::SetResult<core::option::Option<imij::hash::Digest>>
+pub const fn imij_set::IndexedImageDigests::interpretation(&self) -> imij::hash::Digest
+pub const fn imij_set::IndexedImageDigests::metadata(&self) -> imij::hash::Digest
+pub const fn imij_set::IndexedImageDigests::samples(&self) -> core::option::Option<imij::hash::Digest>
 #[non_exhaustive] pub struct imij_set::Limits
 pub imij_set::Limits::max_batch_keys: usize
 pub imij_set::Limits::max_batch_pages: usize
@@ -142,6 +196,19 @@ pub struct imij_set::Listing
 impl imij_set::Listing
 pub fn imij_set::Listing::next<S: imij::planes::io::ReadAt>(&mut self, &mut imij_set::Reader<S>) -> imij_set::SetResult<core::option::Option<imij_set::Entry>>
 pub fn imij_set::Listing::next_matching<S: imij::planes::io::ReadAt>(&mut self, &mut imij_set::Reader<S>, impl core::ops::function::FnMut(&imij_set::Entry) -> bool) -> imij_set::SetResult<core::option::Option<imij_set::Entry>>
+pub struct imij_set::OpenOptions
+impl imij_set::OpenOptions
+pub fn imij_set::OpenOptions::at_commit(self, imij::hash::Digest) -> Self
+pub fn imij_set::OpenOptions::at_generation(self, u64) -> Self
+pub fn imij_set::OpenOptions::hash_provider(self, alloc::rcs::arc::Arc<dyn imij::hash::HashProvider>) -> Self
+pub fn imij_set::OpenOptions::limits(self, imij_set::Limits) -> Self
+pub fn imij_set::OpenOptions::new() -> Self
+pub fn imij_set::OpenOptions::open<S: imij::planes::io::ReadAt>(self, S) -> imij_set::SetResult<imij_set::Reader<S>>
+pub fn imij_set::OpenOptions::open_file(self, impl core::convert::AsRef<std::path::Path>) -> imij_set::SetResult<imij_set::Reader<imij_set::FileSource>>
+pub fn imij_set::OpenOptions::recover(self, u64) -> Self
+pub fn imij_set::OpenOptions::tail_bytes(self, u64) -> Self
+impl core::default::Default for imij_set::OpenOptions
+pub fn imij_set::OpenOptions::default() -> Self
 #[non_exhaustive] pub struct imij_set::PyramidCatalog
 impl imij_set::pyramid::PyramidCatalog
 pub fn imij_set::pyramid::PyramidCatalog::decode(&[u8]) -> imij_set::SetResult<Self>
@@ -174,17 +241,26 @@ pub fn imij_set::Reader<S>::clone_shared(&self) -> Self
 impl<S: imij::planes::io::ReadAt> imij_set::Reader<S>
 pub fn imij_set::Reader<S>::attachment(&mut self, &imij_set::Entry, &str) -> imij_set::SetResult<core::option::Option<imij_set::Entry>>
 pub fn imij_set::Reader<S>::score<'a>(&mut self, &'a imij_set::Entry, &str) -> imij_set::SetResult<core::option::Option<imij_set::Score<'a>>>
+pub fn imij_set::Reader<S>::sequence_index_for_entry(&mut self, &imij_set::Entry) -> imij_set::SetResult<core::option::Option<imij_set::SequenceIndexRef>>
 impl<S: imij::planes::io::ReadAt> imij_set::Reader<S>
 pub fn imij_set::Reader<S>::audit_receipt(&self) -> core::option::Option<&str>
 pub fn imij_set::Reader<S>::cicp_listing(&mut self, core::option::Option<imij::Cicp>) -> imij_set::SetResult<imij_set::CicpListing>
+pub fn imij_set::Reader<S>::commit_metadata(&mut self) -> imij_set::SetResult<core::option::Option<imij_set::CommitMetadata>>
+pub fn imij_set::Reader<S>::commit_metadata_for(&mut self, &imij_set::Snapshot) -> imij_set::SetResult<core::option::Option<imij_set::CommitMetadata>>
+pub fn imij_set::Reader<S>::commit_signing_payload_for(&mut self, &imij_set::Snapshot) -> imij_set::SetResult<core::option::Option<(alloc::vec::Vec<u8>, imij_set::CommitMetadata)>>
 pub fn imij_set::Reader<S>::copy_to<W: core::io::write::Write>(&mut self, &imij_set::Entry, &mut W) -> imij_set::SetResult<()>
 pub fn imij_set::Reader<S>::copy_to_with_pulse(&mut self, &imij_set::Entry, &mut dyn core::io::write::Write, &dyn how_far::pulse::Pulse) -> imij_set::SetResult<()>
+pub fn imij_set::Reader<S>::diff_generations(&mut self, u64, u64) -> imij_set::SetResult<alloc::vec::Vec<imij_set::KeyChange>>
+pub fn imij_set::Reader<S>::diff_generations_with_stop(&mut self, u64, u64, usize, &dyn enough::Stop) -> imij_set::SetResult<alloc::vec::Vec<imij_set::KeyChange>>
 pub fn imij_set::Reader<S>::dimension_listing(&mut self, core::ops::range::RangeInclusive<u32>, core::ops::range::RangeInclusive<u32>) -> imij_set::SetResult<imij_set::DimensionListing>
 pub fn imij_set::Reader<S>::entry_source<'a>(&'a mut self, &imij_set::Entry) -> imij_set::SetResult<imij_set::EntrySource<'a, S>>
 pub fn imij_set::Reader<S>::filename_listing(&mut self, &str) -> imij_set::SetResult<imij_set::FilenameListing>
 pub fn imij_set::Reader<S>::get(&mut self, u64) -> imij_set::SetResult<core::option::Option<imij_set::Entry>>
 pub fn imij_set::Reader<S>::get_many(&mut self, &[u64]) -> imij_set::SetResult<alloc::vec::Vec<core::option::Option<imij_set::Entry>>>
 pub fn imij_set::Reader<S>::get_many_with_stop(&mut self, &[u64], &dyn enough::Stop) -> imij_set::SetResult<alloc::vec::Vec<core::option::Option<imij_set::Entry>>>
+pub fn imij_set::Reader<S>::hash_provider(&self) -> core::option::Option<&dyn imij::hash::HashProvider>
+pub fn imij_set::Reader<S>::into_commit(self, imij::hash::Digest) -> imij_set::SetResult<Self>
+pub fn imij_set::Reader<S>::into_generation(self, u64) -> imij_set::SetResult<Self>
 pub fn imij_set::Reader<S>::into_inner(self) -> S
 pub fn imij_set::Reader<S>::listing(&mut self) -> imij_set::SetResult<imij_set::Listing>
 pub fn imij_set::Reader<S>::listing_from(&mut self, u64) -> imij_set::SetResult<imij_set::Listing>
@@ -197,6 +273,10 @@ pub fn imij_set::Reader<S>::read_entry_bounded(&mut self, &imij_set::Entry, usiz
 pub fn imij_set::Reader<S>::read_entry_bounded_with_stop(&mut self, &imij_set::Entry, usize, &dyn enough::Stop) -> imij_set::SetResult<alloc::vec::Vec<u8>>
 pub fn imij_set::Reader<S>::recover(S, u64) -> imij_set::SetResult<Self>
 pub fn imij_set::Reader<S>::snapshot(&self) -> &imij_set::Snapshot
+pub fn imij_set::Reader<S>::verify_commit_and_chain(&mut self, &dyn imij_set::CommitVerifier, bool) -> imij_set::SetResult<(imij_set::CommitMetadata, alloc::vec::Vec<imij_set::Snapshot>)>
+pub fn imij_set::Reader<S>::verify_commit_signatures(&mut self, &dyn imij_set::CommitVerifier) -> imij_set::SetResult<imij_set::CommitMetadata>
+pub fn imij_set::Reader<S>::verify_commit_signatures_for(&mut self, &imij_set::Snapshot, &dyn imij_set::CommitVerifier) -> imij_set::SetResult<imij_set::CommitMetadata>
+pub fn imij_set::Reader<S>::verify_generation_chain(&mut self) -> imij_set::SetResult<alloc::vec::Vec<imij_set::Snapshot>>
 pub fn imij_set::Reader<S>::with_limits(self, imij_set::Limits) -> Self
 impl<S: imij::planes::io::ReadAt> imij_set::Reader<S>
 pub fn imij_set::Reader<S>::decode_indexed_item(&mut self, &imij_set::Entry, u64, usize, usize, &imij::Limits, usize) -> imij_set::SetResult<(imij::ImageInfo, alloc::vec::Vec<u8>)>
@@ -220,6 +300,7 @@ pub fn imij_set::SequenceIndex<S>::get(&mut self, u64) -> imij_set::SetResult<im
 pub fn imij_set::SequenceIndex<S>::image_count(&self) -> u64
 pub fn imij_set::SequenceIndex<S>::into_inner(self) -> S
 pub fn imij_set::SequenceIndex<S>::open(S, u64, imij::hash::Digest) -> imij_set::SetResult<Self>
+pub fn imij_set::SequenceIndex<S>::open_with_provider(S, u64, imij::hash::Digest, core::option::Option<alloc::rcs::arc::Arc<dyn imij::hash::HashProvider>>) -> imij_set::SetResult<Self>
 pub struct imij_set::SequenceIndexRef
 impl imij_set::SequenceIndexRef
 pub fn imij_set::SequenceIndexRef::checksum(&self) -> imij::hash::Digest
@@ -237,9 +318,17 @@ pub imij_set::SequenceLocation::reference_index: core::option::Option<u64>
 pub struct imij_set::Snapshot
 impl imij_set::Snapshot
 pub fn imij_set::Snapshot::algorithm(&self) -> imij::hash::HashAlgorithm
+pub fn imij_set::Snapshot::commit_metadata_digest(&self) -> core::option::Option<imij::hash::Digest>
+pub fn imij_set::Snapshot::commit_metadata_len(&self) -> core::option::Option<u64>
 pub fn imij_set::Snapshot::end(&self) -> u64
+pub fn imij_set::Snapshot::footer_digest(&self) -> imij::hash::Digest
 pub fn imij_set::Snapshot::footer_len(&self) -> u64
+pub fn imij_set::Snapshot::format_version(&self) -> u8
 pub fn imij_set::Snapshot::generation(&self) -> u64
+pub fn imij_set::Snapshot::has_commit_metadata(&self) -> bool
+pub fn imij_set::Snapshot::prev_footer_digest(&self) -> core::option::Option<imij::hash::Digest>
+pub fn imij_set::Snapshot::previous_end(&self) -> core::option::Option<u64>
+pub fn imij_set::Snapshot::root_digest(&self) -> imij::hash::Digest
 pub fn imij_set::Snapshot::segment_entries(&self) -> u64
 #[non_exhaustive] pub struct imij_set::Summary
 pub imij_set::Summary::channels: u8
@@ -253,8 +342,10 @@ pub imij_set::Summary::width: u32
 pub struct imij_set::Writer<W>
 impl<W: core::io::write::Write> imij_set::Writer<W>
 pub fn imij_set::Writer<W>::append(W, &imij_set::Snapshot, u64) -> imij_set::SetResult<Self>
+pub fn imij_set::Writer<W>::delete(&mut self, u64) -> imij_set::SetResult<()>
 pub fn imij_set::Writer<W>::finish(self) -> imij_set::SetResult<(W, imij_set::Snapshot)>
 pub fn imij_set::Writer<W>::hash_algorithm(&self) -> imij::hash::HashAlgorithm
+pub fn imij_set::Writer<W>::hash_provider(&self) -> core::option::Option<&dyn imij::hash::HashProvider>
 pub fn imij_set::Writer<W>::insert<R: alloc::io::read::Read>(&mut self, u64, u64, u64, imij_set::Summary, &mut R) -> imij_set::SetResult<()>
 pub fn imij_set::Writer<W>::insert_blob(&mut self, u64, &imij_set::BlobMetadata, &[u8]) -> imij_set::SetResult<imij_set::BlobRef>
 pub fn imij_set::Writer<W>::insert_blob_stream<F>(&mut self, u64, u64, &imij_set::BlobMetadata, F) -> imij_set::SetResult<imij_set::BlobRef> where F: core::ops::function::FnOnce(&mut dyn core::io::write::Write) -> core::io::error::Result<()>
@@ -264,13 +355,22 @@ pub fn imij_set::Writer<W>::insert_stream_with_metadata<F>(&mut self, u64, u64, 
 pub fn imij_set::Writer<W>::insert_with_metadata<R: alloc::io::read::Read>(&mut self, u64, u64, u64, imij_set::Summary, &imij::item_metadata::ItemMetadata, &mut R) -> imij_set::SetResult<()>
 pub fn imij_set::Writer<W>::insert_with_stop<R: alloc::io::read::Read>(&mut self, u64, u64, u64, imij_set::Summary, &imij::item_metadata::ItemMetadata, &mut R, &dyn enough::Stop) -> imij_set::SetResult<()>
 pub fn imij_set::Writer<W>::new(W) -> Self
+pub fn imij_set::Writer<W>::with_commit_metadata(self, imij_set::CommitMetadata) -> imij_set::SetResult<Self>
+pub fn imij_set::Writer<W>::with_commit_signer(self, alloc::rcs::arc::Arc<dyn imij_set::CommitSigner>) -> imij_set::SetResult<Self>
 pub fn imij_set::Writer<W>::with_hash_algorithm(self, imij::hash::HashAlgorithm) -> imij_set::SetResult<Self>
+pub fn imij_set::Writer<W>::with_hash_provider(self, alloc::rcs::arc::Arc<dyn imij::hash::HashProvider>) -> imij_set::SetResult<Self>
 pub fn imij_set::Writer<W>::with_index_placement(self, imij_set::IndexPlacement) -> imij_set::SetResult<Self>
 pub fn imij_set::Writer<W>::with_packed_index(self, bool) -> imij_set::SetResult<Self>
 impl<W: core::io::write::Write> imij_set::Writer<W>
 pub fn imij_set::Writer<W>::insert_sequence_index(&mut self, u64, &[u8], &imij::Limits) -> imij_set::SetResult<imij_set::SequenceIndexRef>
 pub const imij_set::CATALOG_KEY: u64
 pub const imij_set::CATALOG_MAGIC: &[u8; 8]
+pub trait imij_set::CommitSigner: core::marker::Send + core::marker::Sync
+pub fn imij_set::CommitSigner::key_id(&self) -> &str
+pub fn imij_set::CommitSigner::scheme(&self) -> &str
+pub fn imij_set::CommitSigner::sign(&self, &[u8]) -> core::io::error::Result<alloc::vec::Vec<u8>>
+pub trait imij_set::CommitVerifier: core::marker::Send + core::marker::Sync
+pub fn imij_set::CommitVerifier::verify(&self, &[u8], &[imij_set::CommitSignature]) -> core::io::error::Result<()>
 pub trait imij_set::HeldOutAccess
 pub fn imij_set::HeldOutAccess::append_scope_access_decision_to_the_durable_audit_log(&mut self, &imij_set::ScopeAccess<'_>, imij_set::AccessDecision<'_>) -> core::io::error::Result<alloc::string::String>
 pub fn imij_set::HeldOutAccess::attest_that_encoded_images_and_decoded_pixels_stay_only_in_memory(&mut self, &imij_set::ScopeAccess<'_>) -> core::io::error::Result<()>
@@ -281,5 +381,7 @@ pub fn imij_set::compact_with_pulse<S: imij::planes::io::ReadAt, W: core::io::wr
 pub fn imij_set::compact_with_stop<S: imij::planes::io::ReadAt, W: core::io::write::Write>(&mut imij_set::Reader<S>, W, &dyn enough::Stop) -> imij_set::SetResult<(W, imij_set::Snapshot)>
 pub fn imij_set::morton_decode_2d(u64) -> (u32, u32)
 pub fn imij_set::morton_encode_2d(u32, u32) -> u64
+pub fn imij_set::rewrite_v2_to_v3<S: imij::planes::io::ReadAt, W: core::io::write::Write>(S, W) -> imij_set::SetResult<(W, imij_set::Snapshot)>
+pub fn imij_set::rewrite_v2_to_v3_with_stop<S: imij::planes::io::ReadAt, W: core::io::write::Write>(S, W, core::option::Option<alloc::rcs::arc::Arc<dyn imij::hash::HashProvider>>, &dyn enough::Stop) -> imij_set::SetResult<(W, imij_set::Snapshot)>
 pub fn imij_set::upgrade_container<S: imij::planes::io::ReadAt, W: core::io::write::Write>(&mut imij_set::Reader<S>, W) -> imij_set::SetResult<(W, imij_set::Snapshot)>
 pub type imij_set::SetResult<T> = core::result::Result<T, whereat::at::At<imij_set::SetError>>

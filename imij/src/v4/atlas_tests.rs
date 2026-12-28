@@ -264,8 +264,8 @@ fn atlas_attributes_scoped_check_results_to_their_exact_widths() {
         .map(|x| (x * 61) as u8)
         .collect();
     let descriptor = [
-        CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64).unwrap(),
-        CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128).unwrap(),
+        CheckDescriptor::from_hash(HashAlgorithm::Xxh3_128),
+        CheckDescriptor::from_hash(HashAlgorithm::Blake3_256),
     ];
     let mut definition = Vec::new();
     Checks::append(
@@ -301,7 +301,7 @@ fn atlas_attributes_scoped_check_results_to_their_exact_widths() {
             for result in results {
                 assert_eq!(
                     result["end"].as_u64().unwrap() - result["start"].as_u64().unwrap(),
-                    24
+                    48
                 );
             }
         }

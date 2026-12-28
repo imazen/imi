@@ -18,7 +18,7 @@ pub(super) enum PixelTable {
     Absent,
     Unknown,
     Skipped,
-    Known(Range<usize>, crate::HashAlgorithm),
+    Known(Range<usize>, crate::HashAlgorithm, crate::pixelsum::Version),
 }
 impl PixelTable {
     pub(super) fn new(source: &[u8], table: crate::pixelsum::Table<'_>) -> Result<Self, Error> {
@@ -26,7 +26,9 @@ impl PixelTable {
             crate::pixelsum::Table::Absent => Self::Absent,
             crate::pixelsum::Table::Unknown => Self::Unknown,
             crate::pixelsum::Table::Skipped => Self::Skipped,
-            crate::pixelsum::Table::Known(bytes, algo) => Self::Known(span(source, bytes)?, algo),
+            crate::pixelsum::Table::Known(bytes, algo, version) => {
+                Self::Known(span(source, bytes)?, algo, version)
+            }
         })
     }
     pub(super) fn view<'a>(&self, source: &'a [u8]) -> crate::pixelsum::Table<'a> {
@@ -34,8 +36,8 @@ impl PixelTable {
             Self::Absent => crate::pixelsum::Table::Absent,
             Self::Unknown => crate::pixelsum::Table::Unknown,
             Self::Skipped => crate::pixelsum::Table::Skipped,
-            Self::Known(range, algo) => {
-                crate::pixelsum::Table::Known(&source[range.clone()], *algo)
+            Self::Known(range, algo, version) => {
+                crate::pixelsum::Table::Known(&source[range.clone()], *algo, *version)
             }
         }
     }
@@ -124,6 +126,7 @@ impl FrameDecoder<'static> {
             cur,
             cur_page,
             reference,
+            hash_provider,
         } = decoder;
         Ok(FrameDecoder {
             data: Cow::Owned(data),
@@ -144,6 +147,7 @@ impl FrameDecoder<'static> {
             cur,
             cur_page,
             reference,
+            hash_provider,
         })
     }
 }

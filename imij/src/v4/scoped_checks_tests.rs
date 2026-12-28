@@ -19,8 +19,8 @@ fn spatial(mode: ObjectIntegrity) -> SpatialConfig {
 }
 fn manifest(flags: u8) -> Vec<u8> {
     let both = [
-        CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64).unwrap(),
-        CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128).unwrap(),
+        CheckDescriptor::from_hash(HashAlgorithm::Xxh3_128),
+        CheckDescriptor::from_hash(HashAlgorithm::Blake3_256),
     ];
     let mut bytes = Vec::new();
     Checks::append(
@@ -578,8 +578,8 @@ fn caller_required_suite_checks_presence_support_and_results_within_limits() {
         let (_, _, _, other_scope) = encode(7 ^ flag);
         let mut unsupported = valid.clone();
         let at = declaration_offset(&unsupported, flag);
-        // Replace suite 1 with an opaque suite of the same width. The
-        // supported XXH3-64 sibling must not satisfy a requirement for it.
+        // Replace suite 2 with an opaque suite of the same width. The
+        // supported XXH3-128 sibling must not satisfy a requirement for it.
         unsupported[at + 5] = 99;
         let mut corrupt = valid.clone();
         corrupt_tag(&mut corrupt, scope);
@@ -615,12 +615,12 @@ fn caller_required_suite_checks_presence_support_and_results_within_limits() {
         );
 
         for (file, suite, expected) in [
-            (&bare, 1, Some(ABSENT)),
-            (&other_scope, 1, Some(ABSENT)),
-            (&unsupported, 1, Some(ABSENT)),
+            (&bare, 2, Some(ABSENT)),
+            (&other_scope, 2, Some(ABSENT)),
+            (&unsupported, 2, Some(ABSENT)),
             (&unsupported, 99, Some(UNSUPPORTED)),
-            (&corrupt, 1, Some(mismatch)),
-            (&valid, 1, None),
+            (&corrupt, 2, Some(mismatch)),
+            (&valid, 2, None),
         ] {
             let policy = policy
                 .with_required_scoped_check(scope, suite)
@@ -739,9 +739,9 @@ fn opaque_future_slots_are_visible_and_never_treated_as_an_existing_suite() {
     let mut r = crate::ByteReader::new(parsed.data);
     let length = r.var_usize().unwrap();
     let body = r.bytes(length).unwrap();
-    // Same-width unassigned suite 127 replaces the final XXH3-128 descriptor.
+    // Same-width unassigned suite 127 replaces the final BLAKE3-256 descriptor.
     let at = body.as_ptr() as usize - encoded.as_ptr() as usize + body.len() - 3;
-    assert_eq!(&encoded[at..at + 3], &[1, 16, 0]);
+    assert_eq!(&encoded[at..at + 3], &[2, 32, 0]);
     encoded[at] = 127;
     corrupt_tag(&mut encoded, CheckScope::GroupPixels); // Changes opaque result only.
     let session = DecodeSession::new(DecodePolicy::default());
@@ -753,7 +753,7 @@ fn opaque_future_slots_are_visible_and_never_treated_as_an_existing_suite() {
             .iter()
             .map(|c| c.suite_id)
             .collect::<Vec<_>>(),
-        [0, 127]
+        [1, 127]
     );
     let mut output = vec![0; info.checked_buffer_len().unwrap()];
     file.decode_into(&mut output, info.row_bytes()).unwrap();
@@ -765,14 +765,13 @@ fn opaque_future_slots_are_visible_and_never_treated_as_an_existing_suite() {
     }
 }
 
-#[cfg(feature = "blake3")]
 #[test]
 fn blake3_checks_round_trip_and_reject_corruption_in_each_scope() {
     let info = ImageInfo::new(19, 17, Channels::Scalar, SampleType::U8);
     let pixels: Vec<_> = (0..19 * 17).map(|i| (i * 17) as u8).collect();
     let group = [CheckDescriptor::from_hash(HashAlgorithm::Blake3_256)];
-    let tile = [CheckDescriptor::from_hash(HashAlgorithm::Blake3_1024)];
-    let encoded = [CheckDescriptor::from_hash(HashAlgorithm::Blake3_512)];
+    let tile = [CheckDescriptor::from_hash(HashAlgorithm::Blake3_256)];
+    let encoded = [CheckDescriptor::from_hash(HashAlgorithm::Blake3_256)];
     let coding = ImiEncoderConfig::lossless().with_row_groups(RowGroups::new(9, 7, 8 << 20));
     let encode = |scopes| {
         let mut declaration = Vec::new();
@@ -844,8 +843,8 @@ fn front_directory_lossy_with_scoped_checks_region_matches_oneshot() {
     )
     .unwrap();
     let base = out.into_inner();
-    let group = [CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64).unwrap()];
-    let wide = [CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128).unwrap()];
+    let group = [CheckDescriptor::from_hash(HashAlgorithm::Xxh3_128)];
+    let wide = [CheckDescriptor::from_hash(HashAlgorithm::Blake3_256)];
     let mut decl = Vec::new();
     Checks::append(
         &mut decl,
@@ -873,4 +872,198 @@ fn front_directory_lossy_with_scoped_checks_region_matches_oneshot() {
         )
         .unwrap();
     assert_eq!(full, oneshot_px);
+}
+
+#[cfg(all(feature = "std", feature = "encode"))]
+#[test]
+fn di_provider_verifies_sha384_sha512_extension_suites_and_csum_psum_end_to_end() {
+    use crate::hash::{Digest, HashProvider, HashStream};
+    use alloc::boxed::Box;
+    use alloc::sync::Arc;
+
+    struct TestDiProvider;
+    struct TestStream {
+        buf: Vec<u8>,
+        suite_id: u64,
+        width: usize,
+    }
+    impl HashStream for TestStream {
+        fn update(&mut self, data: &[u8]) -> Result<(), Error> {
+            self.buf.extend_from_slice(data);
+            Ok(())
+        }
+        fn finish_into(&self, out: &mut [u8]) -> Result<usize, Error> {
+            let mut seed = Digest::blake3_256(&self.buf);
+            let mut off = 0usize;
+            let mut ctr = 0u8;
+            while off < self.width {
+                let mut inp = [0u8; 41];
+                inp[..32].copy_from_slice(seed.as_bytes());
+                inp[32..40].copy_from_slice(&self.suite_id.to_le_bytes());
+                inp[40] = ctr;
+                seed = Digest::blake3_256(&inp);
+                let take = (self.width - off).min(32);
+                out[off..off + take].copy_from_slice(&seed.as_bytes()[..take]);
+                off += take;
+                ctr = ctr.wrapping_add(1);
+            }
+            Ok(self.width)
+        }
+        fn reset(&mut self) -> Result<(), Error> {
+            self.buf.clear();
+            Ok(())
+        }
+    }
+    impl HashProvider for TestDiProvider {
+        fn start(&self, desc: CheckDescriptor<'_>) -> Result<Option<Box<dyn HashStream>>, Error> {
+            match desc.suite_id {
+                3..=5 | 300 => Ok(Some(Box::new(TestStream {
+                    buf: Vec::new(),
+                    suite_id: desc.suite_id,
+                    width: desc.result_bytes,
+                }))),
+                _ => Ok(None),
+            }
+        }
+    }
+
+    let provider: Arc<dyn HashProvider> = Arc::new(TestDiProvider);
+
+    // 1. SetupContext self-hashes SHA-256 (32 B), SHA-384 (48 B), SHA-512 (64 B) at full width!
+    let ctx =
+        SetupContext::from_declaration_with_provider(b"pq-setup-test", Some(&*provider)).unwrap();
+    assert_eq!(ctx.for_encoded_suite(1).unwrap().len(), 16);
+    assert_eq!(ctx.for_encoded_suite(2).unwrap().len(), 32);
+    assert_eq!(ctx.for_encoded_suite(3).unwrap().len(), 32);
+    assert_eq!(ctx.for_encoded_suite(4).unwrap().len(), 48);
+    assert_eq!(ctx.for_encoded_suite(5).unwrap().len(), 64);
+    assert_eq!(ctx.for_encoded_suite(300).unwrap().len(), 32);
+    assert_eq!(ctx.for_encoded_suite(0), None);
+    assert_eq!(ctx.for_encoded_suite(6), None);
+
+    // 2. Encode with DI SHA-384 cSUM + DI SHA-512 pSUM + DI scoped checks (SHA-384, SHA-512, ext 300).
+    let info = ImageInfo::new(24, 20, Channels::Rgb, SampleType::U8);
+    let pixels: Vec<u8> = (0..info.checked_buffer_len().unwrap())
+        .map(|i| ((i * 43 + 9) & 0xff) as u8)
+        .collect();
+    let encoded = ImiEncoderConfig::lossless()
+        .with_checksum(true)
+        .with_hash_algorithm(HashAlgorithm::Sha384)
+        .with_hash_provider(Arc::clone(&provider))
+        .encode_samples(
+            crate::ImageRef::packed(&pixels, &info),
+            &Metadata::default(),
+        )
+        .unwrap();
+    let with_psum =
+        crate::add_pixel_checksum_with_provider(encoded, HashAlgorithm::Sha512, Some(&*provider))
+            .unwrap();
+
+    let ext_desc = CheckDescriptor {
+        suite_id: 300,
+        result_bytes: 48,
+        parameters: b"pq-ext-v1",
+    };
+    let group_list = [CheckDescriptor::from_hash(HashAlgorithm::Sha384)];
+    let tile_list = [CheckDescriptor::from_hash(HashAlgorithm::Sha512), ext_desc];
+    let enc_obj_list = [CheckDescriptor::from_hash(HashAlgorithm::Sha512)];
+    let enc_tile_list = [CheckDescriptor::from_hash(HashAlgorithm::Sha384)];
+    let mut decl = Vec::new();
+    Checks::append(
+        &mut decl,
+        [
+            &group_list[..],
+            &tile_list[..],
+            &enc_obj_list[..],
+            &enc_tile_list[..],
+        ],
+        CheckLimits::default(),
+    )
+    .unwrap();
+    let (checks, _) = Checks::read(&decl, CheckLimits::default()).unwrap();
+
+    // Attaching DI checks without a provider fails closed with Unsupported.
+    let no_prov = DecodeSession::new(DecodePolicy::default());
+    assert!(matches!(
+        crate::v4::add_scoped_checks(&with_psum, checks, &no_prov, 4 << 20),
+        Err(Error::Unsupported(_))
+    ));
+
+    // Attaching with the provider succeeds and preserves cSUM/pSUM.
+    let with_prov =
+        DecodeSession::new(DecodePolicy::default()).with_hash_provider(Arc::clone(&provider));
+    let sealed = crate::v4::add_scoped_checks(&with_psum, checks, &with_prov, 4 << 20).unwrap();
+
+    // Ordinary decode without a provider gracefully skips unprovided DI checks (cSUM, pSUM, scoped).
+    assert_eq!(crate::decode(&sealed).unwrap().1, pixels);
+    let stream_no_prov = crate::StreamDecoder::new(&sealed).unwrap();
+    assert_eq!(
+        stream_no_prov.pixel_checksum_status(),
+        crate::PixelChecksumStatus::Unsupported
+    );
+
+    // Requiring a DI suite without a provider fails closed with Unsupported.
+    let mut req_no_prov = DecodeSession::new(
+        DecodePolicy::default().with_required_scoped_check(CheckScope::TilePixels, 300),
+    );
+    assert!(matches!(
+        req_no_prov.decode(&sealed).map_err(|e| e.decompose().0),
+        Err(Error::Unsupported(_))
+    ));
+
+    // With provider, all scopes + cSUM + pSUM verify cleanly (single-thread, multi-thread, and decode_reader).
+    for threads in [1usize, 4] {
+        let mut sess = DecodeSession::new(
+            DecodePolicy::default().with_required_scoped_check(CheckScope::TilePixels, 300),
+        )
+        .with_hash_provider(Arc::clone(&provider));
+        let mut out = vec![0u8; pixels.len()];
+        sess.decode_into_threads(&sealed, &mut out, info.row_bytes(), threads)
+            .unwrap();
+        assert_eq!(out, pixels);
+    }
+    {
+        let mut sess = DecodeSession::new(
+            DecodePolicy::default().with_required_scoped_check(CheckScope::EncodedObject, 5),
+        )
+        .with_hash_provider(Arc::clone(&provider));
+        let mut out = Vec::new();
+        sess.decode_reader(sealed.as_slice(), |_, _, row| {
+            out.extend_from_slice(row);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(out, pixels);
+    }
+
+    // Corrupting the cSUM digest is caught when provider is attached!
+    let mut bad_csum = sealed.clone();
+    let csum_pos = bad_csum
+        .windows(4)
+        .position(|w| w == b"cSUM")
+        .expect("cSUM chunk present");
+    bad_csum[csum_pos + 12] ^= 0x80;
+    let mut sess =
+        DecodeSession::new(DecodePolicy::default()).with_hash_provider(Arc::clone(&provider));
+    assert!(matches!(
+        sess.decode(&bad_csum).map_err(|e| e.decompose().0),
+        Err(Error::Corrupt("file checksum mismatch"))
+    ));
+
+    // Corrupting the pSUM digest (with cSUM disabled) is caught when provider is attached!
+    let mut bad_psum = sealed.clone();
+    let psum_pos = bad_psum
+        .windows(4)
+        .position(|w| w == b"pSUM")
+        .expect("pSUM chunk present");
+    bad_psum[psum_pos + 15] ^= 0x80;
+    let mut sess = DecodeSession::new(
+        DecodePolicy::default()
+            .with_output_limits(crate::Limits::DEFAULT.with_checksum_verification(false)),
+    )
+    .with_hash_provider(provider);
+    assert!(matches!(
+        sess.decode(&bad_psum).map_err(|e| e.decompose().0),
+        Err(Error::Corrupt("pixel checksum mismatch"))
+    ));
 }

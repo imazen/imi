@@ -27,16 +27,16 @@ pub(super) fn run(manifest: &Path, root: &Path, mode: &str) {
 fn encode(m: &Value, root: &Path) {
     let source = Path::new(m["source"]["path"].as_str().unwrap());
     let mut source_file = File::open(source).unwrap();
-    let mut hasher = imij::Hasher::new(imij::HashAlgorithm::Xxh3_128);
+    let mut hasher = imij::Hasher::xxh3_128();
     let mut buffer = vec![0; 1 << 20];
     loop {
         let n = source_file.read(&mut buffer).unwrap();
         if n == 0 {
             break;
         }
-        hasher.update(&buffer[..n]);
+        hasher.update(&buffer[..n]).unwrap();
     }
-    let source_hash = u128::from_le_bytes(hasher.finish().as_bytes().try_into().unwrap());
+    let source_hash = u128::from_le_bytes(hasher.finish().unwrap().as_bytes().try_into().unwrap());
     assert_eq!(
         format!("{source_hash:032x}"),
         m["source"]["xxh3_128"].as_str().unwrap()

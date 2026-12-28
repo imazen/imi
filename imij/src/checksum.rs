@@ -14,7 +14,7 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use crate::hash::{Digest, HashAlgorithm, Hasher};
+use crate::hash::{Digest, HashAlgorithm, HashProvider, Hasher};
 use crate::{ByteReader, Error};
 
 /// Even (ignorable) header extension: the file has a `cSUM` chunk whose
@@ -274,8 +274,13 @@ impl Fetched {
     }
 
     /// Reads the table from the chunk's bytes: `false` for an algorithm
-    /// this reader does not know (the chunk is then not checked).
-    pub(crate) fn set_table(&mut self, chunk: &[u8]) -> Result<bool, Error> {
+    /// this reader does not know or has no [`HashProvider`] for (the chunk is
+    /// then not checked).
+    pub(crate) fn set_table_with_provider(
+        &mut self,
+        chunk: &[u8],
+        provider: Option<&dyn HashProvider>,
+    ) -> Result<bool, Error> {
         let mut r = ByteReader::new(chunk);
         r.bytes(4)?;
         r.varint()?;
@@ -284,6 +289,9 @@ impl Fetched {
             return Ok(false);
         };
         t.check(self.log2, Some(self.covered_len))?;
+        if !t.algo.is_supported(provider)? {
+            return Ok(false);
+        }
         debug_assert_eq!(Some(t.algo), self.algo);
         self.table = Some(OwnedTable::new(&t)?);
         Ok(true)
@@ -386,19 +394,6 @@ impl Fetched {
     }
 }
 
-/// The `algo` digest of the file ranges `parts` (a piece's
-/// [`Fetched::segments`]).
-pub(crate) fn digest_of<'b>(
-    algo: HashAlgorithm,
-    parts: impl IntoIterator<Item = &'b [u8]>,
-) -> Digest {
-    let mut h = Hasher::new(algo);
-    for p in parts {
-        h.update(p);
-    }
-    h.finish()
-}
-
 /// A `cSUM` payload: its table, or None for an algorithm this decoder does
 /// not know (the chunk is then not checked).
 pub(crate) fn parse_payload(payload: &[u8]) -> Result<Option<Table<'_>>, Error> {
@@ -475,18 +470,34 @@ impl<'a> Covered<'a> {
     }
 }
 
-fn digest(algo: HashAlgorithm, (a, b): (&[u8], &[u8])) -> Digest {
-    let mut h = Hasher::new(algo);
-    h.update(a);
-    h.update(b);
+fn digest(
+    algo: HashAlgorithm,
+    (a, b): (&[u8], &[u8]),
+    provider: Option<&dyn HashProvider>,
+) -> Result<Digest, Error> {
+    if b.is_empty() {
+        return algo.try_digest(a, provider);
+    }
+    if a.is_empty() {
+        return algo.try_digest(b, provider);
+    }
+    let mut h = Hasher::try_new(algo, provider)?;
+    h.update(a)?;
+    h.update(b)?;
     h.finish()
 }
 
-/// Covered bytes per extra hashing worker: XXH3 runs at 40-100 GB/s from
-/// cache, so a smaller file hashes in less time than waking workers takes
-/// (12-thread lossy decodes of 1 MP files cost up to +7% with 64 KiB pieces
-/// spread over workers; benchmarks/csum_pieces_2026-10-07).
-const MIN_BYTES_PER_WORKER: u64 = 4 << 20;
+/// Covered bytes per extra hashing worker. XXH3 runs at 60-90 GiB/s from
+/// cache, so small files hash faster serially than waking workers; cryptographic
+/// hashes (`BLAKE3-256`, `SHA-256`/`384`/`512`) benefit from parallel pieces
+/// starting at 256 KiB.
+fn min_bytes_per_worker(algo: HashAlgorithm) -> u64 {
+    if algo.is_cryptographic() {
+        256 << 10
+    } else {
+        4 << 20
+    }
+}
 
 /// A file's checksum ready to check: its covered bytes and table.
 #[derive(Clone, Copy, Debug)]
@@ -497,35 +508,92 @@ pub(crate) struct Pieces<'a> {
 
 impl Pieces<'_> {
     /// Checks pieces `range`.
+    #[cfg(test)]
     pub(crate) fn verify(&self, range: Range<u64>) -> Result<(), Error> {
+        self.verify_with_provider(range, None)
+    }
+
+    pub(crate) fn verify_with_provider(
+        &self,
+        range: Range<u64>,
+        provider: Option<&dyn HashProvider>,
+    ) -> Result<(), Error> {
+        if !self.table.algo.is_supported(provider)? {
+            return Ok(());
+        }
+        // Batch up to 8 contiguous single-slice pieces at once so multi-buffer
+        // SIMD providers (e.g. 8-way AVX-512 SHA-512) run at full width with
+        // zero per-piece HashStream heap allocations.
+        let mut batch_ids = [0u64; 8];
+        let mut batch_slices: [&[u8]; 8] = [&[]; 8];
+        let mut batch_len = 0usize;
+        let flush = |ids: &[u64], slices: &[&[u8]]| -> Result<(), Error> {
+            if ids.is_empty() {
+                return Ok(());
+            }
+            let digests = self.table.algo.try_digest_many(slices, provider)?;
+            for (&id, d) in ids.iter().zip(&digests) {
+                if !self.table.matches(id, d) {
+                    return Err(MISMATCH);
+                }
+            }
+            Ok(())
+        };
         for i in range {
-            if !self.table.matches(
-                i,
-                &digest(self.table.algo, self.covered.bytes(self.table.piece(i))),
-            ) {
-                return Err(MISMATCH);
+            let (a, b) = self.covered.bytes(self.table.piece(i));
+            if b.is_empty() {
+                batch_ids[batch_len] = i;
+                batch_slices[batch_len] = a;
+                batch_len += 1;
+                if batch_len == 8 {
+                    flush(&batch_ids[..batch_len], &batch_slices[..batch_len])?;
+                    batch_len = 0;
+                }
+            } else {
+                flush(&batch_ids[..batch_len], &batch_slices[..batch_len])?;
+                batch_len = 0;
+                let d = digest(self.table.algo, (a, b), provider)?;
+                if !self.table.matches(i, &d) {
+                    return Err(MISMATCH);
+                }
             }
         }
-        Ok(())
+        flush(&batch_ids[..batch_len], &batch_slices[..batch_len])
     }
 
     /// Checks every piece on up to `threads` workers, one per started
-    /// [`MIN_BYTES_PER_WORKER`] of covered bytes.
+    /// [`min_bytes_per_worker`] of covered bytes.
     pub(crate) fn verify_all(&self, threads: usize) -> Result<(), Error> {
+        self.verify_all_with_provider(threads, None)
+    }
+
+    pub(crate) fn verify_all_with_provider(
+        &self,
+        threads: usize,
+        provider: Option<&dyn HashProvider>,
+    ) -> Result<(), Error> {
+        if !self.table.algo.is_supported(provider)? {
+            return Ok(());
+        }
         let n = self.table.pieces();
-        let by_bytes = self.table.covered_len.div_ceil(MIN_BYTES_PER_WORKER);
+        let by_bytes = self
+            .table
+            .covered_len
+            .div_ceil(min_bytes_per_worker(self.table.algo));
         let workers =
             crate::par::worker_count(threads, n.min(by_bytes).min(usize::MAX as u64) as usize);
         if workers <= 1 {
-            return self.verify(0..n);
+            return self.verify_with_provider(0..n, provider);
         }
         // Contiguous blocks keep each worker's reads sequential.
         let blocks: Vec<Range<u64>> = (0..workers as u64)
             .map(|w| n * w / workers as u64..n * (w + 1) / workers as u64)
             .collect();
-        crate::par::par_map(blocks, workers, |_, r| self.verify(r))
-            .into_iter()
-            .collect()
+        crate::par::par_map(blocks, workers, |_, r| {
+            self.verify_with_provider(r, provider)
+        })
+        .into_iter()
+        .collect()
     }
 
     /// Pieces that lie entirely inside covered range `r`.
@@ -596,6 +664,7 @@ pub(crate) fn explain_fetched(
     algo: Result<u8, Error>,
     file_len: u64,
     to: u64,
+    provider: Option<&dyn HashProvider>,
     chunk: impl FnOnce() -> Result<Vec<u8>, Error>,
     digests: impl FnOnce(&Fetched, &[u64]) -> Result<Vec<Digest>, Error>,
 ) -> Error {
@@ -604,7 +673,7 @@ pub(crate) fn explain_fetched(
     }
     let checked = (|| -> Result<(), Error> {
         let mut pieces = Fetched::new(at, len, log2?, algo?, file_len)?;
-        if !pieces.set_table(&chunk()?)? {
+        if !pieces.set_table_with_provider(&chunk()?, provider)? {
             // An algorithm this reader does not know: nothing to check.
             return Ok(());
         }
@@ -660,20 +729,29 @@ pub(crate) fn chunk_len(covered: u64, k: u8, width: u8) -> usize {
 
 /// The `cSUM` chunk for the covered stream `head ++ tail` in `2^k` pieces,
 /// `width` bytes of each piece's `algo` digest.
+#[cfg(any(test, feature = "encode"))]
 pub(crate) fn chunk_bytes(
     head: &[u8],
     tail: &[u8],
     k: u8,
     algo: HashAlgorithm,
     width: u8,
-) -> Vec<u8> {
+    provider: Option<&dyn HashProvider>,
+) -> Result<Vec<u8>, Error> {
+    chunk_bytes_threads(head, tail, k, algo, width, provider, 1)
+}
+
+fn chunk_bytes_threads(
+    head: &[u8],
+    tail: &[u8],
+    k: u8,
+    algo: HashAlgorithm,
+    width: u8,
+    provider: Option<&dyn HashProvider>,
+    threads: usize,
+) -> Result<Vec<u8>, Error> {
     let len = (head.len() + tail.len()) as u64;
     let clen = chunk_len(len, k, width);
-    let covered = Covered {
-        data: head,
-        at: head.len(),
-        chunk_len: 0,
-    };
     let table = Table {
         algo,
         width,
@@ -681,63 +759,145 @@ pub(crate) fn chunk_bytes(
         covered_len: len,
         digests: &[],
     };
-    let mut chunk = Vec::with_capacity(clen);
+    let n = table.pieces();
+    let piece_slices = |i: u64| -> (&[u8], &[u8]) {
+        let r = table.piece(i);
+        let (a, b) = (r.start as usize, r.end as usize);
+        let h = head.len();
+        if b <= h {
+            (&head[a..b], &[])
+        } else if a >= h {
+            (&tail[a - h..b - h], &[])
+        } else {
+            (&head[a..], &tail[..b - h])
+        }
+    };
+    let hash_range = |range: Range<u64>| -> Result<Vec<u8>, Error> {
+        let count = (range.end - range.start) as usize;
+        let mut out = Vec::new();
+        out.try_reserve_exact(count * width as usize)
+            .map_err(|_| Error::TooLarge)?;
+        let mut batch_slices: [&[u8]; 8] = [&[]; 8];
+        let mut batch_len = 0usize;
+        let flush = |slices: &[&[u8]], dst: &mut Vec<u8>| -> Result<(), Error> {
+            if slices.is_empty() {
+                return Ok(());
+            }
+            for d in algo.try_digest_many(slices, provider)? {
+                dst.extend_from_slice(&d.as_bytes()[..width as usize]);
+            }
+            Ok(())
+        };
+        for i in range {
+            let (a, b) = piece_slices(i);
+            if b.is_empty() {
+                batch_slices[batch_len] = a;
+                batch_len += 1;
+                if batch_len == 8 {
+                    flush(&batch_slices[..batch_len], &mut out)?;
+                    batch_len = 0;
+                }
+            } else {
+                flush(&batch_slices[..batch_len], &mut out)?;
+                batch_len = 0;
+                let d = digest(algo, (a, b), provider)?;
+                out.extend_from_slice(&d.as_bytes()[..width as usize]);
+            }
+        }
+        flush(&batch_slices[..batch_len], &mut out)?;
+        Ok(out)
+    };
+
+    let by_bytes = len.div_ceil(min_bytes_per_worker(algo));
+    let workers =
+        crate::par::worker_count(threads, n.min(by_bytes).min(usize::MAX as u64) as usize);
+
+    let mut chunk = Vec::new();
+    chunk.try_reserve_exact(clen).map_err(|_| Error::TooLarge)?;
     chunk.extend_from_slice(&CSUM);
     crate::put_varint(&mut chunk, payload_len(len, k, width) as u64 + 1);
     chunk.extend_from_slice(&[algo.wire(), width, k]);
     crate::put_varint(&mut chunk, len);
-    for i in 0..table.pieces() {
-        let r = table.piece(i);
-        let d = if r.end as usize <= head.len() {
-            digest(algo, covered.bytes(r))
-        } else {
-            let (a, b) = (r.start as usize, r.end as usize);
-            let h = head.len();
-            digest(
-                algo,
-                if a >= h {
-                    (&tail[a - h..b - h], &[][..])
-                } else {
-                    (&head[a..], &tail[..b - h])
-                },
-            )
-        };
-        chunk.extend_from_slice(&d.as_bytes()[..width as usize]);
+    if workers <= 1 {
+        chunk.extend_from_slice(&hash_range(0..n)?);
+    } else {
+        let blocks: Vec<Range<u64>> = (0..workers as u64)
+            .map(|w| n * w / workers as u64..n * (w + 1) / workers as u64)
+            .collect();
+        for part in crate::par::par_map(blocks, workers, |_, r| hash_range(r)) {
+            chunk.extend_from_slice(&part?);
+        }
     }
     debug_assert_eq!(chunk.len(), clen);
-    chunk
+    Ok(chunk)
 }
 
 /// Adds the header record and the `cSUM` chunk (before `DATA`) to a complete
 /// file `out` that has neither.
 #[cfg(feature = "encode")]
 pub(crate) fn finish_file(out: Vec<u8>, algo: Option<HashAlgorithm>) -> Result<Vec<u8>, Error> {
+    finish_file_with_provider(out, algo, None)
+}
+
+#[cfg(feature = "encode")]
+pub(crate) fn finish_file_with_provider(
+    out: Vec<u8>,
+    algo: Option<HashAlgorithm>,
+    provider: Option<&dyn HashProvider>,
+) -> Result<Vec<u8>, Error> {
+    finish_file_with_provider_threads(out, algo, provider, 1)
+}
+
+#[cfg(feature = "encode")]
+pub(crate) fn finish_file_with_provider_threads(
+    out: Vec<u8>,
+    algo: Option<HashAlgorithm>,
+    provider: Option<&dyn HashProvider>,
+    threads: usize,
+) -> Result<Vec<u8>, Error> {
     let Some(algo) = algo else {
         return Ok(out);
     };
+    // Verify we can actually compute `algo` before mutating the header.
+    if !algo.is_supported(provider)? {
+        return Err(Error::Unsupported(
+            "digest algorithm requires a HashProvider",
+        ));
+    }
     // The encoders' own output: its header and chunks parse. The record goes
     // in extension id order; `seal` sets its piece size.
     let out =
         crate::container::with_extension(out, EXT_CHECKSUM, Some(&[MIN_PIECE_LOG2, algo.wire()]))?;
-    seal(out, algo)
+    seal_threads(out, algo, provider, threads)
 }
 
 /// Re-adds the table to a file that keeps its header record but lost its
 /// `cSUM` chunk (a rewritten file).
 pub(crate) fn refinish(file: Vec<u8>) -> Result<Vec<u8>, Error> {
-    // The record names the algorithm ([k] is XXH3-64): keep it.
+    refinish_with_provider(file, None)
+}
+
+pub(crate) fn refinish_with_provider(
+    file: Vec<u8>,
+    provider: Option<&dyn HashProvider>,
+) -> Result<Vec<u8>, Error> {
     let algo = crate::parse::header::read_header_sized(&mut ByteReader::new(&file))?
         .checksum
         .ok_or(Error::InvalidInput("file has no checksum record"))?
         .announced
         .algorithm()
         .ok_or(Error::Unsupported("unknown file checksum algorithm"))?;
-    seal(file, algo)
+    seal_threads(file, algo, provider, 1)
 }
 
 /// Sets the checksum record's piece size for `file` (which has the record
 /// and no `cSUM` chunk) and inserts the chunk before `DATA`.
-fn seal(mut file: Vec<u8>, algo: HashAlgorithm) -> Result<Vec<u8>, Error> {
+fn seal_threads(
+    mut file: Vec<u8>,
+    algo: HashAlgorithm,
+    provider: Option<&dyn HashProvider>,
+    threads: usize,
+) -> Result<Vec<u8>, Error> {
     use crate::container::data_at;
     use crate::parse::header::read_header_sized;
     let width = writer_width(algo);
@@ -749,7 +909,15 @@ fn seal(mut file: Vec<u8>, algo: HashAlgorithm) -> Result<Vec<u8>, Error> {
     file[at] = k;
     let clen = chunk_len(file.len() as u64, k, width);
     let data = data_at(&file)?;
-    let chunk = chunk_bytes(&file[..data], &file[data..], k, algo, width);
+    let chunk = chunk_bytes_threads(
+        &file[..data],
+        &file[data..],
+        k,
+        algo,
+        width,
+        provider,
+        threads,
+    )?;
     debug_assert_eq!(chunk.len(), clen);
     file.splice(data..data, chunk);
     Ok(file)
@@ -986,7 +1154,7 @@ mod tests {
     }
 
     fn covered_file(head: &[u8], tail: &[u8], k: u8, width: u8) -> (Vec<u8>, usize) {
-        let chunk = chunk_bytes(head, tail, k, HashAlgorithm::Xxh3_128, width);
+        let chunk = chunk_bytes(head, tail, k, HashAlgorithm::Xxh3_128, width, None).unwrap();
         assert_eq!(
             chunk.len(),
             chunk_len((head.len() + tail.len()) as u64, k, width)
@@ -1052,7 +1220,12 @@ mod tests {
         let (file, clen) = covered_file(&bytes[..1000], &bytes[1000..], 16, 8);
         let p = pieces_of(&file, 1000, clen);
         assert_eq!(p.table.pieces(), 144);
-        assert_eq!(p.table.covered_len.div_ceil(MIN_BYTES_PER_WORKER), 3);
+        assert_eq!(
+            p.table
+                .covered_len
+                .div_ceil(min_bytes_per_worker(p.table.algo)),
+            3
+        );
         p.verify_all(1).unwrap();
         p.verify_all(8).unwrap();
         for pos in [0usize, 4 << 20, (9 << 20) - 1] {
@@ -1070,11 +1243,12 @@ mod tests {
     #[test]
     fn payload_rules() {
         let ok = |w: u8, k: u8, len: u64, n: usize| {
-            let mut p = vec![0, w, k];
+            let mut p = vec![1, w, k];
             crate::put_varint(&mut p, len);
             p.extend(core::iter::repeat_n(7, n));
             p
         };
+        assert!(parse_payload(&ok(16, 10, 2048, 32)).unwrap().is_some());
         assert!(parse_payload(&ok(8, 10, 2048, 16)).unwrap().is_some());
         assert!(parse_payload(&ok(4, 10, 2049, 12)).unwrap().is_some());
         for (p, why) in [
@@ -1085,10 +1259,12 @@ mod tests {
             (ok(8, 10, 2048, 15), "cSUM digest count"),
             (ok(8, 10, 2048, 17), "cSUM digest count"),
             (vec![], "empty cSUM chunk"),
-            (vec![0, 8], "short cSUM chunk"),
+            (vec![1, 8], "short cSUM chunk"),
         ] {
             assert_eq!(parse_payload(&p).err(), Some(Error::Corrupt(why)), "{why}");
         }
+        // Retired ID 0 (XXH3-64) and unassigned IDs are skipped (None).
+        assert!(parse_payload(&[0, 8, 10, 1, 0]).unwrap().is_none());
         assert!(parse_payload(&[9, 1, 2, 3]).unwrap().is_none());
     }
 

@@ -2,6 +2,7 @@
 
 use super::{CheckList, CheckScope};
 use crate::decode_resources::{DecodeSession, V4Retained};
+use crate::hash::{HashProvider, StreamHasher};
 use crate::{Error, Hasher, ImageInfo, ImageRef};
 use alloc::vec::Vec;
 
@@ -28,9 +29,8 @@ pub struct CheckCoverage {
 /// A zero declared height allows a forward writer to discover the final height.
 pub struct PixelChecks<'a> {
     list: CheckList<'a>,
-    hashes: [Option<Hasher>; 2],
-    #[cfg(any(feature = "blake3", feature = "sha2"))]
-    extra_hashes: Vec<Hasher>,
+    xxh3: Option<(usize, Hasher)>,
+    extra: Vec<(usize, StreamHasher)>,
     info: ImageInfo,
     rows: u32,
     finalized: bool,
@@ -39,7 +39,7 @@ pub struct PixelChecks<'a> {
 
 pub(crate) type RetainedPixelCheckState = (PixelCheckState, V4Retained);
 
-#[cfg(all(test, feature = "blake3"))]
+#[cfg(test)]
 #[test]
 fn live_tile_check_storage_is_charged_across_suspension() {
     use super::{CheckDescriptor, CheckLimits, Checks};
@@ -94,27 +94,29 @@ impl<'a> PixelChecks<'a> {
         core::mem::size_of::<Self>() + Self::SCRATCH_BYTES + Self::heap_bytes(list)
     }
 
-    pub(crate) fn heap_bytes(_list: CheckList<'_>) -> usize {
-        #[cfg(any(feature = "blake3", feature = "sha2"))]
-        {
-            let mut bytes = 0usize;
-            for descriptor in _list.iter() {
-                let Some(algo) = descriptor.algorithm() else {
-                    continue;
-                };
-                if algo.wire() <= 1 {
-                    continue;
+    pub(crate) fn heap_bytes(list: CheckList<'_>) -> usize {
+        let mut bytes = 0usize;
+        for descriptor in list.iter() {
+            match descriptor.suite_id {
+                1 => {}
+                2 => {
+                    bytes = bytes.saturating_add(
+                        core::mem::size_of::<(usize, StreamHasher)>()
+                            + core::mem::size_of::<crate::blake3::Blake3>(),
+                    );
                 }
-                bytes += core::mem::size_of::<Hasher>();
-                #[cfg(feature = "blake3")]
-                if matches!(algo.wire(), 2 | 5 | 6) {
-                    bytes += core::mem::size_of::<blake3::Hasher>();
+                3..=5 | 16.. => {
+                    bytes =
+                        bytes.saturating_add(core::mem::size_of::<(usize, StreamHasher)>() + 512);
                 }
+                _ => {}
             }
-            bytes
         }
-        #[cfg(not(any(feature = "blake3", feature = "sha2")))]
-        0
+        bytes
+    }
+
+    pub(crate) fn active_count(&self) -> usize {
+        usize::from(self.xxh3.is_some()) + self.extra.len()
     }
 
     pub(crate) fn tile_state<C: Fn() -> bool + Sync>(
@@ -130,7 +132,13 @@ impl<'a> PixelChecks<'a> {
         let charge = session
             .v4_working(Self::heap_bytes(list) as u128)?
             .retain()?;
-        let hash = Self::new(list, CheckScope::TilePixels, identity, info)?;
+        let hash = Self::new_with_provider(
+            list,
+            CheckScope::TilePixels,
+            identity,
+            info,
+            session.hash_provider(),
+        )?;
         Ok((hash, charge))
     }
 
@@ -139,6 +147,16 @@ impl<'a> PixelChecks<'a> {
         scope: CheckScope,
         identity: PixelCheckIdentity,
         info: &ImageInfo,
+    ) -> Result<Self, Error> {
+        Self::new_with_provider(list, scope, identity, info, None)
+    }
+
+    pub fn new_with_provider(
+        list: CheckList<'a>,
+        scope: CheckScope,
+        identity: PixelCheckIdentity,
+        info: &ImageInfo,
+        provider: Option<&dyn HashProvider>,
     ) -> Result<Self, Error> {
         if info.width == 0 || matches!(scope, CheckScope::EncodedObject | CheckScope::EncodedTile) {
             return Err(Error::InvalidInput("V4 pixel check declaration"));
@@ -162,36 +180,28 @@ impl<'a> PixelChecks<'a> {
         ] {
             crate::put_varint(&mut prefix, value);
         }
-        let mut hashes: [Option<Hasher>; 2] = [None, None];
-        #[cfg(any(feature = "blake3", feature = "sha2"))]
-        let mut extra_hashes: Vec<Hasher> = Vec::new();
-        for descriptor in list.iter() {
-            if let Some(algorithm) = descriptor.algorithm() {
-                if let Some(slot) = hashes.get_mut(algorithm.wire() as usize) {
-                    let mut hash = Hasher::new(algorithm);
-                    hash.update(&prefix);
-                    *slot = Some(hash);
-                }
-                #[cfg(any(feature = "blake3", feature = "sha2"))]
-                if algorithm.wire() > 1
-                    && !extra_hashes
-                        .iter()
-                        .any(|hash| hash.algorithm() == algorithm)
-                {
-                    let mut hash = Hasher::new(algorithm);
-                    hash.update(&prefix);
-                    extra_hashes
-                        .try_reserve_exact(1)
-                        .map_err(|_| Error::TooLarge)?;
-                    extra_hashes.push(hash);
-                }
+        let mut xxh3: Option<(usize, Hasher)> = None;
+        let mut extra: Vec<(usize, StreamHasher)> = Vec::new();
+        for (idx, descriptor) in list.iter().enumerate() {
+            if descriptor.suite_id == u64::from(crate::HashAlgorithm::Xxh3_128.wire())
+                && descriptor.algorithm() == Some(crate::HashAlgorithm::Xxh3_128)
+                && provider.is_none()
+            {
+                let mut hash = Hasher::xxh3_128();
+                hash.update(&prefix)?;
+                xxh3 = Some((idx, hash));
+            } else if let Some(mut hash) =
+                StreamHasher::try_start_optional(descriptor, provider, true)?
+            {
+                hash.update(&prefix)?;
+                extra.try_reserve_exact(1).map_err(|_| Error::TooLarge)?;
+                extra.push((idx, hash));
             }
         }
         Ok(Self {
             list,
-            hashes,
-            #[cfg(any(feature = "blake3", feature = "sha2"))]
-            extra_hashes,
+            xxh3,
+            extra,
             info: info.clone(),
             rows: 0,
             finalized: false,
@@ -199,16 +209,22 @@ impl<'a> PixelChecks<'a> {
         })
     }
 
-    fn hash_for(&self, algorithm: crate::HashAlgorithm) -> &Hasher {
-        #[cfg(any(feature = "blake3", feature = "sha2"))]
-        if algorithm.wire() > 1 {
-            return self
-                .extra_hashes
-                .iter()
-                .find(|h| h.algorithm() == algorithm)
-                .unwrap();
+    fn finish_for_index(&self, idx: usize, out: &mut [u8]) -> Result<bool, Error> {
+        if let Some((x_idx, hash)) = &self.xxh3
+            && *x_idx == idx
+        {
+            let d = hash.finish()?;
+            if out.len() != d.as_bytes().len() {
+                return Err(Error::Corrupt("V4 pixel check width"));
+            }
+            out.copy_from_slice(d.as_bytes());
+            return Ok(true);
         }
-        self.hashes[algorithm.wire() as usize].as_ref().unwrap()
+        if let Some((_, hash)) = self.extra.iter().find(|(i, _)| *i == idx) {
+            hash.finish_into(out)?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     /// Feed strided native rows, excluding all padding. The last row need not
@@ -257,30 +273,43 @@ impl<'a> PixelChecks<'a> {
         if pixels.pixels.len() < extent {
             return Err(Error::InvalidInput("short V4 pixel check raster"));
         }
-        for y in 0..info.height as usize {
-            let at = y.checked_mul(pixels.stride).ok_or(Error::TooLarge)?;
-            for block in pixels.pixels[at..at + row].chunks(64 << 10) {
+        if pixels.stride == row && (!cfg!(target_endian = "big") || info.sample.bytes() == 1) {
+            for block in pixels.pixels[..extent].chunks(64 << 10) {
                 check()?;
-                for hash in self.hashes.iter_mut().flatten() {
-                    crate::pixelsum::canonical_update(
-                        hash,
-                        block,
-                        info.sample.bytes(),
-                        cfg!(target_endian = "big"),
-                    );
+                if let Some((_, hash)) = &mut self.xxh3 {
+                    hash.update(block)?;
                 }
-                #[cfg(any(feature = "blake3", feature = "sha2"))]
-                for hash in &mut self.extra_hashes {
-                    crate::pixelsum::canonical_update(
-                        hash,
-                        block,
-                        info.sample.bytes(),
-                        cfg!(target_endian = "big"),
-                    );
+                for (_, hash) in &mut self.extra {
+                    hash.update(block)?;
                 }
             }
-            self.rows += 1;
+            self.rows = rows;
             check()?;
+        } else {
+            for y in 0..info.height as usize {
+                let at = y.checked_mul(pixels.stride).ok_or(Error::TooLarge)?;
+                for block in pixels.pixels[at..at + row].chunks(64 << 10) {
+                    check()?;
+                    if let Some((_, hash)) = &mut self.xxh3 {
+                        crate::pixelsum::canonical_update(
+                            hash,
+                            block,
+                            info.sample.bytes(),
+                            cfg!(target_endian = "big"),
+                        )?;
+                    }
+                    for (_, hash) in &mut self.extra {
+                        crate::pixelsum::canonical_update_stream(
+                            hash,
+                            block,
+                            info.sample.bytes(),
+                            cfg!(target_endian = "big"),
+                        )?;
+                    }
+                }
+                self.rows += 1;
+                check()?;
+            }
         }
         Ok(())
     }
@@ -304,31 +333,33 @@ impl<'a> PixelChecks<'a> {
         suffix.try_reserve_exact(20).map_err(|_| Error::TooLarge)?;
         crate::put_varint(&mut suffix, u64::from(self.rows));
         crate::put_varint(&mut suffix, bytes);
-        for hash in self.hashes.iter_mut().flatten() {
-            hash.update(&suffix);
+        if let Some((_, hash)) = &mut self.xxh3 {
+            hash.update(&suffix)?;
         }
-        #[cfg(any(feature = "blake3", feature = "sha2"))]
-        for hash in &mut self.extra_hashes {
-            hash.update(&suffix);
+        for (_, hash) in &mut self.extra {
+            hash.update(&suffix)?;
         }
         self.finalized = true;
         Ok(())
     }
 
-    /// Return results for built-in suites. Opaque suites need an external
-    /// implementation; this method never invents placeholder signature bytes.
+    /// Return results for all declared suites. Fails with [`Error::Unsupported`]
+    /// if any suite is not implemented by built-ins or the supplied provider.
     pub fn results(&mut self) -> Result<Vec<u8>, Error> {
         self.finalize()?;
-        if self.list.iter().any(|d| d.algorithm().is_none()) {
+        if self.active_count() != self.list.len() {
             return Err(Error::Unsupported("V4 pixel check suite"));
         }
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(self.list.result_bytes())
             .map_err(|_| Error::TooLarge)?;
-        for descriptor in self.list.iter() {
-            let algorithm = descriptor.algorithm().unwrap();
-            bytes.extend_from_slice(self.hash_for(algorithm).finish().as_bytes());
+        for (idx, descriptor) in self.list.iter().enumerate() {
+            let start = bytes.len();
+            bytes.resize(start + descriptor.result_bytes, 0);
+            if !self.finish_for_index(idx, &mut bytes[start..])? {
+                return Err(Error::Unsupported("V4 pixel check suite"));
+            }
         }
         Ok(bytes)
     }
@@ -339,9 +370,20 @@ impl<'a> PixelChecks<'a> {
         let result = (|| {
             self.finalize()?;
             let mut coverage = CheckCoverage::default();
-            for result in self.list.results(expected)? {
-                if let Some(algorithm) = result.check.algorithm() {
-                    if self.hash_for(algorithm).finish().as_bytes() != result.bytes {
+            let mut stack = [0u8; crate::Digest::MAX_RESULT_WIDTH];
+            let mut heap = Vec::new();
+            for (idx, result) in self.list.results(expected)?.enumerate() {
+                let n = result.check.result_bytes;
+                let out: &mut [u8] = if n <= stack.len() {
+                    &mut stack[..n]
+                } else {
+                    heap.clear();
+                    heap.try_reserve_exact(n).map_err(|_| Error::TooLarge)?;
+                    heap.resize(n, 0);
+                    &mut heap
+                };
+                if self.finish_for_index(idx, out)? {
+                    if out != result.bytes {
                         return Err(Error::Corrupt("V4 pixel check mismatch"));
                     }
                     coverage.verified += 1;
@@ -359,9 +401,8 @@ impl<'a> PixelChecks<'a> {
 /// Move incremental hash state between admitted row bands without borrowing a
 /// descriptor stored in the same owner. The immutable list is rebound each time.
 pub(crate) struct PixelCheckState {
-    hashes: [Option<Hasher>; 2],
-    #[cfg(any(feature = "blake3", feature = "sha2"))]
-    extra_hashes: Vec<Hasher>,
+    xxh3: Option<(usize, Hasher)>,
+    extra: Vec<(usize, StreamHasher)>,
     info: ImageInfo,
     rows: u32,
     finalized: bool,
@@ -370,9 +411,8 @@ pub(crate) struct PixelCheckState {
 impl<'a> PixelChecks<'a> {
     pub(crate) fn into_state(self) -> PixelCheckState {
         PixelCheckState {
-            hashes: self.hashes,
-            #[cfg(any(feature = "blake3", feature = "sha2"))]
-            extra_hashes: self.extra_hashes,
+            xxh3: self.xxh3,
+            extra: self.extra,
             info: self.info,
             rows: self.rows,
             finalized: self.finalized,
@@ -382,9 +422,8 @@ impl<'a> PixelChecks<'a> {
     pub(crate) fn from_state(list: CheckList<'a>, state: PixelCheckState) -> Self {
         Self {
             list,
-            hashes: state.hashes,
-            #[cfg(any(feature = "blake3", feature = "sha2"))]
-            extra_hashes: state.extra_hashes,
+            xxh3: state.xxh3,
+            extra: state.extra,
             info: state.info,
             rows: state.rows,
             finalized: state.finalized,
@@ -400,8 +439,8 @@ mod tests {
     use crate::{Channels, HashAlgorithm, SampleType};
     fn declaration() -> Vec<u8> {
         let descriptors = [
-            CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64).unwrap(),
-            CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128).unwrap(),
+            CheckDescriptor::from_hash(HashAlgorithm::Xxh3_128),
+            CheckDescriptor::from_hash(HashAlgorithm::Blake3_256),
         ];
         let mut bytes = Vec::new();
         Checks::append(
@@ -462,12 +501,12 @@ mod tests {
         preimage.extend_from_slice(&[1u16, 65535, 255, 32768].map(u16::to_le_bytes).concat());
         preimage.extend_from_slice(&[2, 8]);
         assert_eq!(
-            &result[..8],
-            &xxhash_rust::xxh3::xxh3_64(&preimage).to_be_bytes()
+            &result[..16],
+            &xxhash_rust::xxh3::xxh3_128(&preimage).to_be_bytes()
         );
         assert_eq!(
-            &result[8..],
-            &xxhash_rust::xxh3::xxh3_128(&preimage).to_be_bytes()
+            &result[16..],
+            crate::Digest::blake3_256(&preimage).as_bytes()
         );
     }
 

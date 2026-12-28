@@ -21,6 +21,7 @@
 
 whereat::define_at_crate_info!(path = "imij-set/");
 
+mod commit;
 mod fields;
 mod file_io;
 mod metadata;
@@ -28,13 +29,15 @@ mod policy;
 pub mod pyramid;
 mod reader;
 mod sequence;
+mod v2_rewrite;
 mod wire;
 mod writer;
-pub use fields::{BlobMetadata, BlobRef, Score};
+pub use commit::{CommitMetadata, CommitSignature, CommitSigner, CommitVerifier};
+pub use fields::{BlobMetadata, BlobRef, IndexedImageDigests, Score};
 pub use file_io::FileSource;
 use how_far::ProgressExt;
 pub use how_far::{NoPulse, Pulse, Stop, Unstoppable};
-pub use imij::{Digest, HashAlgorithm};
+pub use imij::{Digest, HashAlgorithm, HashProvider};
 pub use metadata::{EntryMetadata, Value};
 pub use policy::{AccessDecision, EvaluationPurpose, EvaluationRun, HeldOutAccess, ScopeAccess};
 pub use pyramid::{
@@ -42,9 +45,11 @@ pub use pyramid::{
     morton_encode_2d,
 };
 pub use reader::{
-    CicpListing, DimensionListing, EntrySource, FilenameListing, Limits, Listing, Reader,
+    CicpListing, DimensionListing, EntrySource, FacetChange, FilenameListing, KeyChange, Limits,
+    Listing, OpenOptions, Reader,
 };
 pub use sequence::{SequenceIndex, SequenceIndexRef, SequenceLocation};
+pub use v2_rewrite::{rewrite_v2_to_v3, rewrite_v2_to_v3_with_stop};
 pub use whereat::At;
 pub use wire::{Entry, Snapshot, Summary};
 pub use writer::{IndexPlacement, Writer};
@@ -133,7 +138,7 @@ pub fn compact_with_pulse<S: imij::planes::ReadAt, W: std::io::Write>(
     pulse: &dyn Pulse,
 ) -> SetResult<(W, Snapshot)> {
     check_pulse(pulse)?;
-    let mut algorithm = None;
+    let mut algorithm: Option<HashAlgorithm> = None;
     let mut mixed = false;
     let mut listing = reader.listing()?;
     while let Some(entry) = listing.next(reader)? {
@@ -143,7 +148,7 @@ pub fn compact_with_pulse<S: imij::planes::ReadAt, W: std::io::Write>(
         algorithm.get_or_insert(next);
     }
     if mixed {
-        let mut required = None;
+        let mut required: Option<HashAlgorithm> = None;
         let mut listing = reader.listing()?;
         while let Some(entry) = listing.next(reader)? {
             check_pulse(pulse)?;
@@ -165,10 +170,15 @@ pub fn compact_with_pulse<S: imij::planes::ReadAt, W: std::io::Write>(
                 required = Some(next);
             }
         }
-        algorithm = required;
+        // When no binding dictates the algorithm, preserve the newest generation's
+        // algorithm instead of silently downgrading cryptographic archives to XXH3-128.
+        algorithm = Some(required.unwrap_or_else(|| reader.snapshot().algorithm()));
     }
-    let mut writer =
-        Writer::new(sink).with_hash_algorithm(algorithm.unwrap_or(HashAlgorithm::DEFAULT))?;
+    let mut writer = Writer::new(sink)
+        .with_hash_algorithm(algorithm.unwrap_or_else(|| reader.snapshot().algorithm()))?;
+    if let Some(provider) = reader.shared_hash_provider() {
+        writer = writer.with_hash_provider(provider)?;
+    }
     let mut listing = reader.listing()?;
     while let Some(entry) = listing.next(reader)? {
         pulse
@@ -223,12 +233,13 @@ pub fn compact_with_stop<S: imij::planes::ReadAt, W: std::io::Write>(
     compact_with_pulse(reader, sink, &pulse)
 }
 
-/// Merge committed segments into a new archive, removing superseded keys.
+/// Merge committed segments into a new archive, removing superseded keys and tombstones.
 /// Copies encoded bytes and checks every retained entry; never decodes or re-encodes an image.
 /// Preserves a common source digest algorithm. Mixed-algorithm sources select
-/// the algorithm required by retained sequence-index bindings, or the default
-/// when no binding requires one. Conflicting binding algorithms are refused
-/// before writing; [`upgrade_container`] preserves their separate generations.
+/// the algorithm required by retained sequence-index or attachment bindings, or
+/// the newest generation's algorithm when no binding requires one. Conflicting
+/// binding algorithms are refused before writing; [`upgrade_container`] preserves
+/// their separate generations.
 /// This preflights index metadata; blob bytes are read only once.
 pub fn compact<S: imij::planes::ReadAt, W: std::io::Write>(
     reader: &mut Reader<S>,
@@ -237,15 +248,19 @@ pub fn compact<S: imij::planes::ReadAt, W: std::io::Write>(
     compact_with_pulse(reader, sink, &NoPulse)
 }
 
-/// Rewrite every committed generation using the current archive container format.
+/// Rewrite every committed `IMIJSET\x03` generation using the current index
+/// page and footer encodings.
 ///
-/// Accepts v2 archive containers supported by [`Reader`].
-/// Rebuilds index pages and footers while retaining keys, summaries, metadata,
+/// Rebuilds index pages and footers while retaining keys, tombstones, summaries,
+/// metadata, unsigned commit metadata (dropping stale detached signatures),
 /// append generations and each generation's digest algorithm. All blobs,
 /// including superseded entries, are copied and their original digests checked.
 /// Preserving digest identities keeps embedded sequence-index bindings valid.
 ///
-/// This is a **container-only** upgrade: contained IMI files, nested archives,
+/// To migrate retired `IMIJSET\x02` archives to `IMIJSET\x03`, use
+/// [`rewrite_v2_to_v3`] (or `imij-set upgrade-v2`).
+///
+/// This is a **container-only** rewrite: contained IMI files, nested archives,
 /// sequence-index blobs and other opaque data retain their exact bytes and format
 /// versions. It neither decodes pixels nor changes hash algorithms. Use
 /// [`compact`] separately when removing superseded keys is intended.

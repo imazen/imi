@@ -28,7 +28,7 @@ fn append_latest_listing_compaction_and_byte_identity() {
     while let Some(e) = list.next(&mut reader).unwrap() {
         let mut out = Vec::new();
         reader.copy_to(&e, &mut out).unwrap();
-        assert_eq!(e.checksum(), imij::HashAlgorithm::DEFAULT.digest(&out));
+        assert_eq!(e.checksum(), imij::Digest::xxh3_128(&out));
         match e.key() {
             10 => assert_eq!(out, b"changed"),
             5000 => assert_eq!(out, b"streamed"),
@@ -325,9 +325,9 @@ fn corrupt_latest_root_recovers_previous_commit() {
     writer
         .insert(2, 3, 0, Summary::default(), &mut &b"new"[..])
         .unwrap();
-    writer.finish().unwrap();
-    let footer = bytes.len() - 136;
-    let root = u64::from_le_bytes(bytes[footer + 24..footer + 32].try_into().unwrap()) as usize;
+    let (_, new_snap) = writer.finish().unwrap();
+    let footer = bytes.len() - new_snap.footer_len() as usize;
+    let root = u64::from_le_bytes(bytes[footer + 16..footer + 24].try_into().unwrap()) as usize;
     bytes[root] ^= 1;
     assert!(Reader::open(SliceReader::new(&bytes)).is_err());
     let mut reader = Reader::recover(SliceReader::new(&bytes), bytes.len() as u64).unwrap();
@@ -344,9 +344,9 @@ fn late_leaf_failure_is_sticky() {
             .insert(key, 1, 0, Summary::default(), &mut &[42][..])
             .unwrap();
     }
-    let (mut bytes, _) = writer.finish().unwrap();
-    let footer = bytes.len() - 136;
-    let root = u64::from_le_bytes(bytes[footer + 24..footer + 32].try_into().unwrap()) as usize;
+    let (mut bytes, snap) = writer.finish().unwrap();
+    let footer = bytes.len() - snap.footer_len() as usize;
+    let root = u64::from_le_bytes(bytes[footer + 16..footer + 24].try_into().unwrap()) as usize;
     assert_eq!(&bytes[root..root + 2], &[6, 1]);
     let child = root + 4 + 16 * 96;
     let leaf = u64::from_le_bytes(bytes[child + 8..child + 16].try_into().unwrap()) as usize;
@@ -384,9 +384,9 @@ fn dimension_pages_prune_and_latest_replacements_hide_old_matches() {
         writer.insert(key, 1, 0, summary, &mut &b"x"[..]).unwrap();
     }
     let (mut archive, snapshot) = writer.finish().unwrap();
-    let old_footer = archive.len() - 136;
+    let old_footer = archive.len() - snapshot.footer_len() as usize;
     let old_root = u64::from_le_bytes(
-        archive[old_footer + 24..old_footer + 32]
+        archive[old_footer + 16..old_footer + 24]
             .try_into()
             .unwrap(),
     ) as usize;
@@ -793,8 +793,14 @@ fn get_many_matches_get_with_one_batch_per_level() {
     let (b0, r0) = (batches.get(), reads.get());
     let many = reader.get_many(&keys).unwrap();
     let (many_batches, many_reads) = (batches.get() - b0, reads.get() - r0);
+    let mut cold_reader = Reader::open(Counting {
+        bytes: &bytes,
+        batches: batches.clone(),
+        reads: reads.clone(),
+    })
+    .unwrap();
     let (b1, r1) = (batches.get(), reads.get());
-    let one: Vec<_> = keys.iter().map(|&k| reader.get(k).unwrap()).collect();
+    let one: Vec<_> = keys.iter().map(|&k| cold_reader.get(k).unwrap()).collect();
     let one_ops = (batches.get() - b1) + (reads.get() - r1);
     assert_eq!(many, one);
     assert_eq!(
@@ -803,24 +809,29 @@ fn get_many_matches_get_with_one_batch_per_level() {
         "replaced key 10"
     );
     assert!(many[keys.len() - 3].is_none() && many[keys.len() - 2].is_none());
-    // Two segments; each level of each one is at most one batch. The only
-    // single read is the older segment's footer (`get` reads it too).
-    assert_eq!(many_reads, 1, "{many_reads}");
+    // Two segments; each level of each one is at most one batch. Segment 1's
+    // footer sits inside the opening tail buffer, requiring zero single reads.
+    assert_eq!(many_reads, 0, "{many_reads}");
     assert!(many_batches <= 8, "{many_batches}");
     assert!(many_batches < one_ops, "{many_batches} vs {one_ops}");
 }
 
-// Write a v1 footer around a current XXH3-64 page tree. Page grammar is
+// Write a retired v1 footer around a current page tree. Page grammar is
 // selected by its kind, while v1 differs in footer fields and digest slots.
-fn legacy_footer(mut bytes: Vec<u8>) -> Vec<u8> {
-    let at = bytes.len() - 136;
+fn legacy_footer(mut bytes: Vec<u8>, snapshot: &imij_set::Snapshot) -> Vec<u8> {
+    let at = bytes.len() - snapshot.footer_len() as usize;
     let footer = bytes.split_off(at);
     let mut old = b"IMIJSET\x01".to_vec();
     old.extend_from_slice(&((at + 80) as u64).to_le_bytes());
-    old.extend_from_slice(&footer[16..40]);
+    // previous, root_offset, root_len (v3 body bytes 8..32)
+    old.extend_from_slice(&footer[8..32]);
+    // 8-byte root digest prefix (after end/prev/root_off/root_len/entries/gen/level/algo = 50)
+    old.extend_from_slice(&footer[50..58]);
+    // entries (32..40), level as u64, generation (40..48)
+    old.extend_from_slice(&footer[32..40]);
+    old.extend_from_slice(&u64::from(footer[48]).to_le_bytes());
     old.extend_from_slice(&footer[40..48]);
-    old.extend_from_slice(&footer[72..96]);
-    old.extend_from_slice(imij::HashAlgorithm::Xxh3_64.digest(&old).as_bytes());
+    old.extend_from_slice(&xxhash_rust::xxh3::xxh3_64(&old).to_be_bytes());
     assert_eq!(old.len(), 80);
     bytes.extend_from_slice(&old);
     bytes
@@ -829,7 +840,7 @@ fn legacy_footer(mut bytes: Vec<u8>) -> Vec<u8> {
 #[test]
 fn mixed_digest_generations_use_their_own_algorithm_and_v1_footer_fails_closed() {
     let mut writer = Writer::new(Vec::new())
-        .with_hash_algorithm(imij::HashAlgorithm::Xxh3_64)
+        .with_hash_algorithm(imij::HashAlgorithm::Blake3_256)
         .unwrap();
     // More than one leaf exercises branch and prefetched-leaf parsing.
     for key in 0..300 {
@@ -839,8 +850,8 @@ fn mixed_digest_generations_use_their_own_algorithm_and_v1_footer_fails_closed()
             .insert_with_metadata(key, 1, 0, Summary::default(), &metadata, &mut &[7][..])
             .unwrap();
     }
-    let (mut bytes, _) = writer.finish().unwrap();
-    let v1 = legacy_footer(bytes.clone());
+    let (mut bytes, snap) = writer.finish().unwrap();
+    let v1 = legacy_footer(bytes.clone(), &snap);
     assert!(
         Reader::open(SliceReader::new(&v1)).is_err(),
         "retired v1 footer must fail closed on open"
@@ -852,7 +863,10 @@ fn mixed_digest_generations_use_their_own_algorithm_and_v1_footer_fails_closed()
     let reader = Reader::open(SliceReader::new(&bytes)).unwrap();
     let snapshot = reader.snapshot().clone();
     let start = bytes.len() as u64;
-    let mut writer = Writer::append(&mut bytes, &snapshot, start).unwrap();
+    let mut writer = Writer::append(&mut bytes, &snapshot, start)
+        .unwrap()
+        .with_hash_algorithm(imij::HashAlgorithm::DEFAULT)
+        .unwrap();
     writer
         .insert(299, 70000, 0, Summary::default(), &mut &[9; 70000][..])
         .unwrap();
@@ -861,7 +875,7 @@ fn mixed_digest_generations_use_their_own_algorithm_and_v1_footer_fails_closed()
         let mut reader = Reader::open_with_tail(SliceReader::new(&bytes), tail).unwrap();
         assert_eq!(
             reader.get(0).unwrap().unwrap().checksum().algorithm(),
-            imij::HashAlgorithm::Xxh3_64
+            imij::HashAlgorithm::Blake3_256
         );
         assert!(reader.get(301).unwrap().is_none());
         let entries = reader.get_many(&[0, 299, 301]).unwrap();
@@ -899,7 +913,7 @@ fn assert_same_generation(source: &[u8], upgraded: &[u8]) {
     let mut b = Reader::open(SliceReader::new(upgraded)).unwrap();
     assert_eq!(a.snapshot().generation(), b.snapshot().generation());
     assert_eq!(a.snapshot().algorithm(), b.snapshot().algorithm());
-    assert_eq!(b.snapshot().footer_len(), 136);
+    assert_eq!(b.snapshot().format_version(), 3);
     let mut la = a.listing().unwrap();
     let mut lb = b.listing().unwrap();
     while let Some(ea) = la.next(&mut a).unwrap() {
@@ -920,7 +934,7 @@ fn assert_same_generation(source: &[u8], upgraded: &[u8]) {
 #[test]
 fn upgrade_preserves_generation_history_metadata_and_digest_identities() {
     let mut writer = Writer::new(Vec::new())
-        .with_hash_algorithm(imij::HashAlgorithm::Xxh3_64)
+        .with_hash_algorithm(imij::HashAlgorithm::Blake3_256)
         .unwrap();
     let mut meta = imij_set::EntryMetadata::default();
     meta.set_filename(Some("old-name".into()));
@@ -933,7 +947,10 @@ fn upgrade_preserves_generation_history_metadata_and_digest_identities() {
         .unwrap();
     let (mut bytes, _) = writer.finish().unwrap();
     let mut source_ends = vec![bytes.len()];
-    for algorithm in [imij::HashAlgorithm::DEFAULT, imij::HashAlgorithm::Xxh3_64] {
+    for algorithm in [
+        imij::HashAlgorithm::DEFAULT,
+        imij::HashAlgorithm::Blake3_256,
+    ] {
         let reader = Reader::open(SliceReader::new(&bytes)).unwrap();
         let snapshot = reader.snapshot().clone();
         drop(reader);
@@ -957,10 +974,13 @@ fn upgrade_preserves_generation_history_metadata_and_digest_identities() {
     let mut end = upgraded.len();
     for source_end in source_ends.into_iter().rev() {
         assert_same_generation(&bytes[..source_end], &upgraded[..end]);
-        let previous = u64::from_le_bytes(upgraded[end - 120..end - 112].try_into().unwrap());
-        if previous == u64::MAX {
+        let prev = Reader::open(SliceReader::new(&upgraded[..end]))
+            .unwrap()
+            .snapshot()
+            .previous_end();
+        let Some(previous) = prev else {
             break;
-        }
+        };
         end = previous as usize;
     }
     // Rewriting current output is deterministic, not another generation append.
@@ -972,7 +992,7 @@ fn upgrade_preserves_generation_history_metadata_and_digest_identities() {
 #[test]
 fn upgrade_empty_generation_and_admission_before_writes() {
     let (mut bytes, _) = Writer::new(Vec::new())
-        .with_hash_algorithm(imij::HashAlgorithm::Xxh3_64)
+        .with_hash_algorithm(imij::HashAlgorithm::Blake3_256)
         .unwrap()
         .finish()
         .unwrap();
@@ -1078,7 +1098,7 @@ fn upgrade_streams_large_blob_between_bounded_io_adapters() {
     // bounds; it is not a process-RSS measurement.
     let length = 64 * 1024 * 1024;
     let mut writer = Writer::new(VirtualBlob::new(length))
-        .with_hash_algorithm(imij::HashAlgorithm::Xxh3_64)
+        .with_hash_algorithm(imij::HashAlgorithm::Xxh3_128)
         .unwrap();
     writer
         .insert(1, length, 4, Summary::default(), &mut io::repeat(0x5a))
@@ -1171,16 +1191,19 @@ fn upgrade_read_failure_does_not_report_partial_history_as_success() {
 
 #[test]
 fn retired_v1_footer_with_prior_v2_magic_fails_closed() {
-    let (mut bytes, _) = Writer::new(Vec::new())
-        .with_hash_algorithm(imij::HashAlgorithm::Xxh3_64)
+    let (mut bytes, snap) = Writer::new(Vec::new())
+        .with_hash_algorithm(imij::HashAlgorithm::Xxh3_128)
         .unwrap()
         .finish()
         .unwrap();
-    let at = bytes.len() - 136;
+    let at = bytes.len() - snap.footer_len() as usize;
     let mut gap = [0u8; 56];
     gap[..8].copy_from_slice(b"IMIJSET\x02");
     bytes.splice(at..at, gap);
-    let bytes = legacy_footer(bytes);
+    let bytes = legacy_footer(bytes, &snap);
     assert!(Reader::open(SliceReader::new(&bytes)).is_err());
     assert!(Reader::recover(SliceReader::new(&bytes), 4096).is_err());
 }
+
+#[path = "archive/v3.rs"]
+mod v3;

@@ -98,7 +98,7 @@ pub fn check(input: &[u8]) {
     }
 
     let mut base = Writer::new(Vec::new())
-        .with_hash_algorithm(HashAlgorithm::Xxh3_64)
+        .with_hash_algorithm(HashAlgorithm::Xxh3_128)
         .unwrap();
     base.insert(1, 4, 0, Summary::default(), &mut b"base".as_slice())
         .unwrap();
@@ -113,7 +113,7 @@ pub fn check(input: &[u8]) {
         TableWriterConfig::new().with_colocated_table("structured", 1 << 32, (2 << 32) - 1);
     TableWriter::write_into_archive(&mut append, schema, config, &batches, &Unstoppable).unwrap();
     let (file, second) = append.finish().unwrap();
-    assert_eq!((first.footer_len(), second.footer_len()), (136, 136));
+    assert_eq!((first.format_version(), second.format_version()), (3, 3));
     assert!(file.len() <= FILE_CAP);
 
     let mut archive_limits = imij_set::Limits::default();

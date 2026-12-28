@@ -21,8 +21,6 @@ all-features = true
 inventory = ["std"]
 # Encoding is optional. Whole-image writers emit V4 directly.
 encode = ["near-lossless", "misa77/compress"]
-blake3 = ["dep:blake3"]
-sha2 = ["dep:sha2"]
 default = ["encode", "std", "extended", "avx512", "rayon"]
 # Entropy-coder experiments used by imij-bench (not part of the format).
 lab = ["encode"]
@@ -42,9 +40,7 @@ rayon = ["std", "dep:rayon"]
 avx512 = ["misa77/avx512", "zenhash/avx512"]
 
 [dependencies]
-blake3 = { version = "1.8.9", default-features = false, optional = true, features = ["pure"] }
 bytemuck = { version = "1.25.2", default-features = false, features = ["extern_crate_alloc"] }
-sha2 = { version = "0.11.3", default-features = false, optional = true }
 # Portable primitive math when no dependency links std. Std call sites retain
 # their inherent operations; these are already present in the resolved graph.
 libm = { version = "0.2.16", default-features = false }

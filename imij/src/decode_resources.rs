@@ -253,6 +253,7 @@ pub struct DecodeUsage {
 pub struct DecodeSession<C = fn() -> bool> {
     policy: DecodePolicy,
     cancel: Option<C>,
+    hash_provider: Option<Arc<dyn crate::HashProvider>>,
     usage: Cell<DecodeUsage>,
     working: Cell<u64>,
     v4_input_admitted: Cell<usize>,
@@ -342,6 +343,35 @@ impl DecodeSession {
 }
 
 impl<C: Fn() -> bool + Sync> DecodeSession<C> {
+    /// Attach an external [`crate::HashProvider`] for verifying DI-only digest
+    /// algorithms (`SHA-256`, `SHA-384`, `SHA-512`), overriding built-ins, or
+    /// verifying extension suites (`suite_id >= 16`).
+    pub fn with_hash_provider(mut self, provider: Arc<dyn crate::HashProvider>) -> Self {
+        self.hash_provider = Some(provider);
+        self
+    }
+
+    /// The external [`crate::HashProvider`] bound to this session, if any.
+    pub fn hash_provider(&self) -> Option<&dyn crate::HashProvider> {
+        self.hash_provider.as_deref()
+    }
+
+    #[cfg(any(
+        feature = "encode",
+        all(feature = "std", any(not(target_family = "wasm"), feature = "rayon"))
+    ))]
+    pub(crate) fn shared_hash_provider(&self) -> Option<Arc<dyn crate::HashProvider>> {
+        self.hash_provider.clone()
+    }
+
+    pub(crate) fn with_optional_hash_provider(
+        mut self,
+        provider: Option<Arc<dyn crate::HashProvider>>,
+    ) -> Self {
+        self.hash_provider = provider;
+        self
+    }
+
     pub(crate) fn seed_v4_scratch(&self, scratch: Option<Box<crate::v4::decode::DecodeScratch>>) {
         if let Some(s) = scratch {
             *self.v4_scratch.borrow_mut() = Some(s);
@@ -598,6 +628,7 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
     pub(crate) fn v4_resume(&self) -> V4Resume {
         V4Resume {
             policy: self.policy,
+            hash_provider: self.hash_provider.clone(),
             usage: self.usage.get(),
             working: self.working.get(),
             work_credit: self.v4_work_credit.get(),
@@ -697,6 +728,7 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         Self {
             policy,
             cancel,
+            hash_provider: None,
             usage: Cell::new(DecodeUsage::default()),
             working: Cell::new(0),
             v4_input_admitted: Cell::new(0),
@@ -779,6 +811,17 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         })
     }
 
+    /// Parse headers and metadata without decoding primary pixels, verifying
+    /// any outer `cSUM` under this session's policy and [`crate::HashProvider`].
+    pub fn probe(&mut self, data: &[u8]) -> Result<(ImageInfo, crate::Metadata), crate::At<Error>> {
+        self.probe_raw(data).map_err(|error| error.traced())
+    }
+
+    pub(crate) fn probe_raw(&mut self, data: &[u8]) -> Result<(ImageInfo, crate::Metadata), Error> {
+        let insp = self.inspect(data, |_| Ok(true))?;
+        Ok((insp.info, insp.metadata))
+    }
+
     /// Decode primary pixels into a new tightly packed, native-endian buffer.
     pub fn decode(&mut self, data: &[u8]) -> Result<(ImageInfo, Vec<u8>), crate::At<Error>> {
         self.decode_raw(data).map_err(|error| error.traced())
@@ -789,6 +832,29 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         crate::parse::header::header_version(data)?;
         let _input = self.v4_precharged()?;
         crate::v4::decode::allocating(data, self)
+    }
+
+    /// Decode primary pixels and return all parsed metadata in a single pass
+    /// (one container parse, one `cSUM`/`pSUM` check, one pixel decode).
+    ///
+    /// Pair with [`crate::image_digests_from_decoded`] to verify or sign a
+    /// decoded image without parsing or decoding it a second time.
+    pub fn decode_with_metadata(
+        &mut self,
+        data: &[u8],
+    ) -> Result<(ImageInfo, Vec<u8>, crate::Metadata), crate::At<Error>> {
+        self.decode_with_metadata_raw(data)
+            .map_err(|error| error.traced())
+    }
+
+    pub(crate) fn decode_with_metadata_raw(
+        &mut self,
+        data: &[u8],
+    ) -> Result<(ImageInfo, Vec<u8>, crate::Metadata), Error> {
+        self.begin(data)?;
+        crate::parse::header::header_version(data)?;
+        let _input = self.v4_precharged()?;
+        crate::v4::decode::allocating_with_metadata(data, self)
     }
 
     /// Decode primary pixels into caller storage. Stride is in bytes. Budget
@@ -1062,6 +1128,7 @@ enum ExecutionProfile {
 /// Counter snapshots alone would forget capacity owned by queued models/jobs.
 pub(crate) struct V4Resume {
     policy: DecodePolicy,
+    hash_provider: Option<Arc<dyn crate::HashProvider>>,
     usage: DecodeUsage,
     working: u64,
     work_credit: u64,
@@ -1083,7 +1150,8 @@ impl V4Resume {
         }
     }
     pub(crate) fn session<C: Fn() -> bool + Sync>(&self, cancel: C) -> DecodeSession<C> {
-        let session = DecodeSession::resume(self.policy, self.usage, cancel);
+        let mut session = DecodeSession::resume(self.policy, self.usage, cancel);
+        session.hash_provider = self.hash_provider.clone();
         session.working.set(self.working);
         session.v4_work_credit.set(self.work_credit);
         *session.retained.borrow_mut() = self.retained.clone();
@@ -1097,7 +1165,8 @@ impl V4Resume {
         cancel: C,
     ) -> DecodeSession<C> {
         policy.v4_profile = self.policy.v4_profile;
-        let session = DecodeSession::with_cancel(policy, cancel);
+        let mut session = DecodeSession::with_cancel(policy, cancel);
+        session.hash_provider = self.hash_provider.clone();
         session.working.set(self.working);
         *session.retained.borrow_mut() = self.retained.clone();
         session
@@ -1280,6 +1349,10 @@ impl<C: Fn() -> bool + Sync> Admission for RequestAdmission<'_, C> {
 
     fn verifies_bitmap_checks(&self) -> bool {
         self.session.verifies_bitmap_checks()
+    }
+
+    fn hash_provider(&self) -> Option<&dyn crate::HashProvider> {
+        self.session.hash_provider()
     }
 
     fn v4_resume(&self) -> V4Resume {

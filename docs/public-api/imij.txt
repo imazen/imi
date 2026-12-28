@@ -216,9 +216,13 @@ pub fn imij::decode_resources::DecodeSession<C>::decode_into(&mut self, &[u8], &
 pub fn imij::decode_resources::DecodeSession<C>::decode_into_threads(&mut self, &[u8], &mut [u8], usize, usize) -> core::result::Result<imij::ImageInfo, whereat::at::At<imij::Error>>
 pub fn imij::decode_resources::DecodeSession<C>::decode_reader<R, F>(&mut self, R, F) -> core::result::Result<(imij::ImageInfo, imij::Metadata), whereat::at::At<imij::Error>> where R: alloc::io::read::Read, F: core::ops::function::FnMut(&imij::ImageInfo, u32, &[u8]) -> core::result::Result<(), imij::Error>
 pub fn imij::decode_resources::DecodeSession<C>::decode_rows<F>(&mut self, &[u8], &mut [u8], F) -> core::result::Result<imij::ImageInfo, whereat::at::At<imij::Error>> where F: core::ops::function::FnMut(&imij::ImageInfo, u32, &[u8]) -> core::result::Result<(), imij::Error>
+pub fn imij::decode_resources::DecodeSession<C>::decode_with_metadata(&mut self, &[u8]) -> core::result::Result<(imij::ImageInfo, alloc::vec::Vec<u8>, imij::Metadata), whereat::at::At<imij::Error>>
+pub fn imij::decode_resources::DecodeSession<C>::hash_provider(&self) -> core::option::Option<&dyn imij::hash::HashProvider>
+pub fn imij::decode_resources::DecodeSession<C>::probe(&mut self, &[u8]) -> core::result::Result<(imij::ImageInfo, imij::Metadata), whereat::at::At<imij::Error>>
 pub fn imij::decode_resources::DecodeSession<C>::reset_usage(&mut self)
 pub fn imij::decode_resources::DecodeSession<C>::usage(&self) -> imij::decode_resources::DecodeUsage
 pub fn imij::decode_resources::DecodeSession<C>::with_cancel(imij::decode_resources::DecodePolicy, C) -> Self
+pub fn imij::decode_resources::DecodeSession<C>::with_hash_provider(self, alloc::rcs::arc::Arc<dyn imij::hash::HashProvider>) -> Self
 #[non_exhaustive] pub struct imij::decode_resources::DecodeUsage
 pub imij::decode_resources::DecodeUsage::chunks: u64
 pub imij::decode_resources::DecodeUsage::input_bytes: u64
@@ -226,19 +230,42 @@ pub imij::decode_resources::DecodeUsage::metadata_bytes: u64
 pub imij::decode_resources::DecodeUsage::peak_planned_working_bytes: u64
 pub imij::decode_resources::DecodeUsage::units: u64
 pub imij::decode_resources::DecodeUsage::work_units: u64
+pub mod imij::facets
+#[non_exhaustive] pub struct imij::facets::ImageDigests
+impl imij::facets::ImageDigests
+pub const fn imij::facets::ImageDigests::content(&self) -> core::option::Option<imij::hash::Digest>
+pub fn imij::facets::ImageDigests::content_binding(&self) -> core::result::Result<core::option::Option<alloc::vec::Vec<u8>>, imij::Error>
+pub const fn imij::facets::ImageDigests::interpretation(&self) -> imij::hash::Digest
+pub const fn imij::facets::ImageDigests::metadata(&self) -> imij::hash::Digest
+pub const fn imij::facets::ImageDigests::raw(&self) -> imij::hash::Digest
+pub const fn imij::facets::ImageDigests::samples(&self) -> core::option::Option<imij::hash::Digest>
+pub fn imij::facets::attach_smdt(alloc::vec::Vec<u8>, &imij::science::StructuredMetadata, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::facets::canonical_interpretation_preimage(&imij::ImageInfo, core::option::Option<&imij::planar::PlanarInfo>, &imij::Metadata, &imij::Limits, core::option::Option<(imij::hash::Digest, imij::hash::Digest)>) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::facets::content_digest_from_parts(imij::hash::Digest, imij::hash::Digest, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<imij::hash::Digest, imij::Error>
+pub fn imij::facets::image_digests(&[u8], imij::hash::HashAlgorithm, &imij::Limits, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<imij::facets::ImageDigests, imij::Error>
+pub fn imij::facets::image_digests_from_decoded(&[u8], &imij::ImageInfo, &[u8], usize, &imij::Metadata, imij::hash::HashAlgorithm, &imij::Limits, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<imij::facets::ImageDigests, imij::Error>
+pub fn imij::facets::interpretation_digest_from_parts(&imij::ImageInfo, &imij::Metadata, imij::hash::HashAlgorithm, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<imij::hash::Digest, imij::Error>
+pub fn imij::facets::metadata_digest_from_parts(&imij::Metadata, imij::hash::HashAlgorithm, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<imij::hash::Digest, imij::Error>
+pub fn imij::facets::probe_digests(&[u8], imij::hash::HashAlgorithm, &imij::Limits, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<imij::facets::ImageDigests, imij::Error>
+pub fn imij::facets::replace_smdt(alloc::vec::Vec<u8>, &imij::science::StructuredMetadata, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::facets::samples_digest_from_pixels(&imij::ImageInfo, &[u8], usize, imij::hash::HashAlgorithm, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<imij::hash::Digest, imij::Error>
 pub mod imij::hash
 #[non_exhaustive] pub enum imij::hash::HashAlgorithm
-pub imij::hash::HashAlgorithm::Blake3_1024
 pub imij::hash::HashAlgorithm::Blake3_256
-pub imij::hash::HashAlgorithm::Blake3_512
 pub imij::hash::HashAlgorithm::Sha256
+pub imij::hash::HashAlgorithm::Sha384
 pub imij::hash::HashAlgorithm::Sha512
 pub imij::hash::HashAlgorithm::Xxh3_128
-pub imij::hash::HashAlgorithm::Xxh3_64
 impl imij::hash::HashAlgorithm
 pub const imij::hash::HashAlgorithm::DEFAULT: Self
-pub fn imij::hash::HashAlgorithm::digest(self, &[u8]) -> imij::hash::Digest
+pub const fn imij::hash::HashAlgorithm::descriptor(self) -> imij::CheckDescriptor<'static>
 pub const fn imij::hash::HashAlgorithm::from_wire(u8) -> core::option::Option<Self>
+pub const fn imij::hash::HashAlgorithm::is_builtin(self) -> bool
+pub const fn imij::hash::HashAlgorithm::is_cryptographic(self) -> bool
+pub fn imij::hash::HashAlgorithm::is_supported(self, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<bool, imij::Error>
+pub const fn imij::hash::HashAlgorithm::name(self) -> &'static str
+pub fn imij::hash::HashAlgorithm::try_digest(self, &[u8], core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<imij::hash::Digest, imij::Error>
+pub fn imij::hash::HashAlgorithm::try_digest_many(self, &[&[u8]], core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<alloc::vec::Vec<imij::hash::Digest>, imij::Error>
 pub const fn imij::hash::HashAlgorithm::width(self) -> usize
 pub const fn imij::hash::HashAlgorithm::wire(self) -> u8
 impl core::default::Default for imij::hash::HashAlgorithm
@@ -249,12 +276,14 @@ pub const imij::hash::Digest::MAX_RESULT_WIDTH: usize
 pub const imij::hash::Digest::MAX_WIDTH: usize
 pub const fn imij::hash::Digest::algorithm(&self) -> imij::hash::HashAlgorithm
 pub fn imij::hash::Digest::as_bytes(&self) -> &[u8]
+pub fn imij::hash::Digest::blake3_256(&[u8]) -> Self
 pub fn imij::hash::Digest::from_bytes(imij::hash::HashAlgorithm, &[u8]) -> core::option::Option<Self>
 pub fn imij::hash::Digest::from_slot(imij::hash::HashAlgorithm, &[u8; 32]) -> core::option::Option<Self>
 pub fn imij::hash::Digest::low_u64(&self) -> u64
 pub fn imij::hash::Digest::matches_prefix(&self, &[u8]) -> bool
 pub const fn imij::hash::Digest::to_slot(&self) -> [u8; 32]
 pub const fn imij::hash::Digest::try_to_slot(&self) -> core::option::Option<[u8; 32]>
+pub fn imij::hash::Digest::xxh3_128(&[u8]) -> Self
 impl core::fmt::Debug for imij::hash::Digest
 pub fn imij::hash::Digest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::LowerHex for imij::hash::Digest
@@ -262,10 +291,32 @@ pub fn imij::hash::Digest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fm
 pub struct imij::hash::Hasher
 impl imij::hash::Hasher
 pub const fn imij::hash::Hasher::algorithm(&self) -> imij::hash::HashAlgorithm
-pub fn imij::hash::Hasher::finish(&self) -> imij::hash::Digest
-pub fn imij::hash::Hasher::new(imij::hash::HashAlgorithm) -> Self
-pub fn imij::hash::Hasher::reset(&mut self)
-pub fn imij::hash::Hasher::update(&mut self, &[u8])
+pub fn imij::hash::Hasher::blake3_256() -> Self
+pub fn imij::hash::Hasher::finish(&self) -> core::result::Result<imij::hash::Digest, imij::Error>
+pub fn imij::hash::Hasher::reset(&mut self) -> core::result::Result<(), imij::Error>
+pub fn imij::hash::Hasher::try_new(imij::hash::HashAlgorithm, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<Self, imij::Error>
+pub fn imij::hash::Hasher::try_start_optional(imij::hash::HashAlgorithm, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<core::option::Option<Self>, imij::Error>
+pub fn imij::hash::Hasher::update(&mut self, &[u8]) -> core::result::Result<(), imij::Error>
+pub fn imij::hash::Hasher::xxh3_128() -> Self
+pub struct imij::hash::StreamHasher
+impl imij::hash::StreamHasher
+pub fn imij::hash::StreamHasher::finish_into(&self, &mut [u8]) -> core::result::Result<usize, imij::Error>
+pub fn imij::hash::StreamHasher::is_supported(imij::CheckDescriptor<'_>, core::option::Option<&dyn imij::hash::HashProvider>, bool) -> core::result::Result<bool, imij::Error>
+pub fn imij::hash::StreamHasher::reset(&mut self) -> core::result::Result<(), imij::Error>
+pub const fn imij::hash::StreamHasher::result_bytes(&self) -> usize
+pub fn imij::hash::StreamHasher::start(imij::CheckDescriptor<'_>, core::option::Option<&dyn imij::hash::HashProvider>, bool) -> core::result::Result<Self, imij::Error>
+pub const fn imij::hash::StreamHasher::suite_id(&self) -> u64
+pub fn imij::hash::StreamHasher::try_start_optional(imij::CheckDescriptor<'_>, core::option::Option<&dyn imij::hash::HashProvider>, bool) -> core::result::Result<core::option::Option<Self>, imij::Error>
+pub fn imij::hash::StreamHasher::update(&mut self, &[u8]) -> core::result::Result<(), imij::Error>
+pub trait imij::hash::HashProvider: core::marker::Send + core::marker::Sync
+pub fn imij::hash::HashProvider::digest_into(&self, imij::CheckDescriptor<'_>, &[u8], &mut [u8]) -> core::result::Result<core::option::Option<usize>, imij::Error>
+pub fn imij::hash::HashProvider::digest_many_into(&self, imij::CheckDescriptor<'_>, &[&[u8]], &mut [&mut [u8]]) -> core::result::Result<core::option::Option<()>, imij::Error>
+pub fn imij::hash::HashProvider::start(&self, imij::CheckDescriptor<'_>) -> core::result::Result<core::option::Option<alloc::boxed::Box<dyn imij::hash::HashStream>>, imij::Error>
+pub fn imij::hash::HashProvider::supports(&self, imij::CheckDescriptor<'_>) -> core::result::Result<bool, imij::Error>
+pub trait imij::hash::HashStream: core::marker::Send
+pub fn imij::hash::HashStream::finish_into(&self, &mut [u8]) -> core::result::Result<usize, imij::Error>
+pub fn imij::hash::HashStream::reset(&mut self) -> core::result::Result<(), imij::Error>
+pub fn imij::hash::HashStream::update(&mut self, &[u8]) -> core::result::Result<(), imij::Error>
 pub mod imij::item_metadata
 #[non_exhaustive] pub enum imij::item_metadata::Value
 pub imij::item_metadata::Value::Bool(bool)
@@ -358,6 +409,7 @@ pub fn imij::PlanarFrameDecoder<'a>::loop_count(&self) -> u32
 pub fn imij::PlanarFrameDecoder<'a>::new(&'a [u8]) -> core::result::Result<Self, imij::Error>
 pub fn imij::PlanarFrameDecoder<'a>::next_frame(&mut self) -> core::result::Result<core::option::Option<imij::PlanarFrameHeader>, imij::Error>
 pub fn imij::PlanarFrameDecoder<'a>::pixel_checksum_status(&self) -> imij::PixelChecksumStatus
+pub fn imij::PlanarFrameDecoder<'a>::with_hash_provider(self, alloc::rcs::arc::Arc<dyn imij::hash::HashProvider>) -> Self
 pub fn imij::PlanarFrameDecoder<'a>::with_limits(&'a [u8], imij::Limits) -> core::result::Result<Self, imij::Error>
 pub struct imij::planar::PlanarFrameEncoder
 impl imij::PlanarFrameEncoder
@@ -589,6 +641,7 @@ pub fn imij::planes::PlaneSetBuilder::add_plane(&mut self, imij::planes::PlaneDe
 pub fn imij::planes::PlaneSetBuilder::finish(self) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
 pub fn imij::planes::PlaneSetBuilder::new(&[u8]) -> core::result::Result<Self, imij::Error>
 pub fn imij::planes::PlaneSetBuilder::new_with_limits(&[u8], imij::planes::PlaneSetLimits) -> core::result::Result<Self, imij::Error>
+pub fn imij::planes::PlaneSetBuilder::new_with_provider(&[u8], imij::planes::PlaneSetLimits, alloc::rcs::arc::Arc<dyn imij::hash::HashProvider>) -> core::result::Result<Self, imij::Error>
 pub fn imij::planes::PlaneSetBuilder::planes(&self) -> &[imij::planes::PlaneDescriptor]
 pub fn imij::planes::PlaneSetBuilder::set_record_pages(&mut self, u32) -> core::result::Result<(), imij::Error>
 pub fn imij::planes::PlaneSetBuilder::set_science(&mut self, core::option::Option<imij::planes::PlaneId>, imij::science::ScienceRecords) -> core::result::Result<(), imij::Error>
@@ -633,6 +686,8 @@ pub fn imij::planes::PlaneSetReader<R>::has_record_pages(&self) -> bool
 pub fn imij::planes::PlaneSetReader<R>::into_inner(self) -> R
 pub fn imij::planes::PlaneSetReader<R>::open(R, imij::planes::PlaneSetLimits) -> core::result::Result<Self, imij::Error>
 pub fn imij::planes::PlaneSetReader<R>::open_with_length(R, u64, imij::planes::PlaneSetLimits) -> core::result::Result<Self, imij::Error>
+pub fn imij::planes::PlaneSetReader<R>::open_with_length_and_provider(R, u64, imij::planes::PlaneSetLimits, core::option::Option<alloc::rcs::arc::Arc<dyn imij::hash::HashProvider>>) -> core::result::Result<Self, imij::Error>
+pub fn imij::planes::PlaneSetReader<R>::open_with_provider(R, imij::planes::PlaneSetLimits, alloc::rcs::arc::Arc<dyn imij::hash::HashProvider>) -> core::result::Result<Self, imij::Error>
 pub fn imij::planes::PlaneSetReader<R>::plane_id(&self, usize) -> core::option::Option<imij::planes::PlaneId>
 pub fn imij::planes::PlaneSetReader<R>::planes(&self) -> &[imij::planes::PlaneDescriptor]
 pub fn imij::planes::PlaneSetReader<R>::primary_len(&self) -> u64
@@ -1218,10 +1273,11 @@ pub struct imij::v4::CheckDescriptor<'a>
 pub imij::v4::CheckDescriptor::parameters: &'a [u8]
 pub imij::v4::CheckDescriptor::result_bytes: usize
 pub imij::v4::CheckDescriptor::suite_id: u64
-impl imij::v4::CheckDescriptor<'_>
-pub const fn imij::v4::CheckDescriptor<'_>::from_hash(imij::hash::HashAlgorithm) -> Self
-pub fn imij::v4::CheckDescriptor<'_>::verify_bytes(self, &[u8], &[u8]) -> core::result::Result<(), imij::Error>
-pub fn imij::v4::CheckDescriptor<'_>::xxh3(imij::hash::HashAlgorithm) -> core::result::Result<Self, imij::Error>
+impl imij::CheckDescriptor<'_>
+pub const fn imij::CheckDescriptor<'_>::from_hash(imij::hash::HashAlgorithm) -> Self
+pub fn imij::CheckDescriptor<'_>::verify_bytes(self, &[u8], &[u8]) -> core::result::Result<(), imij::Error>
+pub fn imij::CheckDescriptor<'_>::verify_bytes_with_provider(self, &[u8], &[u8], core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<(), imij::Error>
+pub fn imij::CheckDescriptor<'_>::xxh3(imij::hash::HashAlgorithm) -> core::result::Result<Self, imij::Error>
 #[non_exhaustive] pub struct imij::v4::CheckLimits
 pub imij::v4::CheckLimits::checks: usize
 pub imij::v4::CheckLimits::parameter_bytes: usize
@@ -1231,16 +1287,16 @@ pub fn imij::v4::CheckLimits::default() -> Self
 pub struct imij::v4::CheckList<'a>
 impl<'a> imij::v4::CheckList<'a>
 pub const fn imij::v4::CheckList<'a>::is_empty(self) -> bool
-pub fn imij::v4::CheckList<'a>::iter(self) -> impl core::iter::traits::iterator::Iterator<Item = imij::v4::CheckDescriptor<'a>>
+pub fn imij::v4::CheckList<'a>::iter(self) -> impl core::iter::traits::iterator::Iterator<Item = imij::CheckDescriptor<'a>>
 pub const fn imij::v4::CheckList<'a>::len(self) -> usize
 pub const fn imij::v4::CheckList<'a>::result_bytes(self) -> usize
 pub fn imij::v4::CheckList<'a>::results(self, &'a [u8]) -> core::result::Result<impl core::iter::traits::iterator::Iterator<Item = imij::v4::CheckResult<'a>>, imij::Error>
 pub struct imij::v4::CheckResult<'a>
 pub imij::v4::CheckResult::bytes: &'a [u8]
-pub imij::v4::CheckResult::check: imij::v4::CheckDescriptor<'a>
+pub imij::v4::CheckResult::check: imij::CheckDescriptor<'a>
 pub struct imij::v4::Checks<'a>
 impl<'a> imij::v4::Checks<'a>
-pub fn imij::v4::Checks<'a>::append(&mut alloc::vec::Vec<u8>, [&[imij::v4::CheckDescriptor<'_>]; 4], imij::v4::CheckLimits) -> core::result::Result<(), imij::Error>
+pub fn imij::v4::Checks<'a>::append(&mut alloc::vec::Vec<u8>, [&[imij::CheckDescriptor<'_>]; 4], imij::v4::CheckLimits) -> core::result::Result<(), imij::Error>
 pub const fn imij::v4::Checks<'a>::list(self, imij::v4::CheckScope) -> imij::v4::CheckList<'a>
 pub fn imij::v4::Checks<'a>::read(&'a [u8], imij::v4::CheckLimits) -> core::result::Result<(Self, usize), imij::Error>
 pub struct imij::v4::ChecksummedNumericFileEncoder<W, I, C>
@@ -1461,15 +1517,18 @@ pub imij::v4::PixelCheckIdentity::y: u32
 pub struct imij::v4::PixelChecks<'a>
 impl<'a> imij::v4::PixelChecks<'a>
 pub fn imij::v4::PixelChecks<'a>::new(imij::v4::CheckList<'a>, imij::v4::CheckScope, imij::v4::PixelCheckIdentity, &imij::ImageInfo) -> core::result::Result<Self, imij::Error>
+pub fn imij::v4::PixelChecks<'a>::new_with_provider(imij::v4::CheckList<'a>, imij::v4::CheckScope, imij::v4::PixelCheckIdentity, &imij::ImageInfo, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<Self, imij::Error>
 pub fn imij::v4::PixelChecks<'a>::results(&mut self) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
 pub fn imij::v4::PixelChecks<'a>::rows(&mut self, imij::ImageRef<'_>) -> core::result::Result<(), imij::Error>
 pub fn imij::v4::PixelChecks<'a>::rows_checked(&mut self, imij::ImageRef<'_>, impl core::ops::function::FnMut() -> core::result::Result<(), imij::Error>) -> core::result::Result<(), imij::Error>
 pub fn imij::v4::PixelChecks<'a>::verify(&mut self, &[u8]) -> core::result::Result<imij::v4::CheckCoverage, imij::Error>
-pub struct imij::v4::SetupContext(_, _, _)
+pub struct imij::v4::SetupContext
 impl imij::v4::SetupContext
 pub const fn imij::v4::SetupContext::as_bytes(&self) -> &[u8; 16]
 pub fn imij::v4::SetupContext::from_declaration(&[u8]) -> Self
+pub fn imij::v4::SetupContext::from_declaration_with_provider(&[u8], core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<Self, imij::Error>
 pub fn imij::v4::SetupContext::from_image_declaration(&imij::ImageInfo, imij::Coding, core::option::Option<imij::LossyColor>, &[u8]) -> core::result::Result<Self, imij::Error>
+pub fn imij::v4::SetupContext::from_image_declaration_with_provider(&imij::ImageInfo, imij::Coding, core::option::Option<imij::LossyColor>, &[u8], core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<Self, imij::Error>
 pub struct imij::v4::SpatialConfig
 pub imij::v4::SpatialConfig::integrity: imij::v4::ObjectIntegrity
 pub imij::v4::SpatialConfig::limits: imij::v4::TileLimits
@@ -1672,17 +1731,21 @@ pub imij::FrameKind::Still
 pub imij::GainMapColor::Cicp(imij::Cicp, core::option::Option<&'a imij::ParametricCicp>)
 pub imij::GainMapColor::Icc(&'a [u8])
 #[non_exhaustive] pub enum imij::HashAlgorithm
-pub imij::HashAlgorithm::Blake3_1024
 pub imij::HashAlgorithm::Blake3_256
-pub imij::HashAlgorithm::Blake3_512
 pub imij::HashAlgorithm::Sha256
+pub imij::HashAlgorithm::Sha384
 pub imij::HashAlgorithm::Sha512
 pub imij::HashAlgorithm::Xxh3_128
-pub imij::HashAlgorithm::Xxh3_64
 impl imij::hash::HashAlgorithm
 pub const imij::hash::HashAlgorithm::DEFAULT: Self
-pub fn imij::hash::HashAlgorithm::digest(self, &[u8]) -> imij::hash::Digest
+pub const fn imij::hash::HashAlgorithm::descriptor(self) -> imij::CheckDescriptor<'static>
 pub const fn imij::hash::HashAlgorithm::from_wire(u8) -> core::option::Option<Self>
+pub const fn imij::hash::HashAlgorithm::is_builtin(self) -> bool
+pub const fn imij::hash::HashAlgorithm::is_cryptographic(self) -> bool
+pub fn imij::hash::HashAlgorithm::is_supported(self, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<bool, imij::Error>
+pub const fn imij::hash::HashAlgorithm::name(self) -> &'static str
+pub fn imij::hash::HashAlgorithm::try_digest(self, &[u8], core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<imij::hash::Digest, imij::Error>
+pub fn imij::hash::HashAlgorithm::try_digest_many(self, &[&[u8]], core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<alloc::vec::Vec<imij::hash::Digest>, imij::Error>
 pub const fn imij::hash::HashAlgorithm::width(self) -> usize
 pub const fn imij::hash::HashAlgorithm::wire(self) -> u8
 impl core::default::Default for imij::hash::HashAlgorithm
@@ -1813,6 +1876,15 @@ pub imij::AnalysisConfig::threads: usize
 pub imij::AnalysisConfig::value_tables: bool
 impl core::default::Default for imij::AnalysisConfig
 pub fn imij::AnalysisConfig::default() -> Self
+pub struct imij::CheckDescriptor<'a>
+pub imij::CheckDescriptor::parameters: &'a [u8]
+pub imij::CheckDescriptor::result_bytes: usize
+pub imij::CheckDescriptor::suite_id: u64
+impl imij::CheckDescriptor<'_>
+pub const fn imij::CheckDescriptor<'_>::from_hash(imij::hash::HashAlgorithm) -> Self
+pub fn imij::CheckDescriptor<'_>::verify_bytes(self, &[u8], &[u8]) -> core::result::Result<(), imij::Error>
+pub fn imij::CheckDescriptor<'_>::verify_bytes_with_provider(self, &[u8], &[u8], core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<(), imij::Error>
+pub fn imij::CheckDescriptor<'_>::xxh3(imij::hash::HashAlgorithm) -> core::result::Result<Self, imij::Error>
 pub struct imij::Chromaticity
 impl imij::Chromaticity
 pub const imij::Chromaticity::C: Self
@@ -1876,12 +1948,14 @@ pub const imij::hash::Digest::MAX_RESULT_WIDTH: usize
 pub const imij::hash::Digest::MAX_WIDTH: usize
 pub const fn imij::hash::Digest::algorithm(&self) -> imij::hash::HashAlgorithm
 pub fn imij::hash::Digest::as_bytes(&self) -> &[u8]
+pub fn imij::hash::Digest::blake3_256(&[u8]) -> Self
 pub fn imij::hash::Digest::from_bytes(imij::hash::HashAlgorithm, &[u8]) -> core::option::Option<Self>
 pub fn imij::hash::Digest::from_slot(imij::hash::HashAlgorithm, &[u8; 32]) -> core::option::Option<Self>
 pub fn imij::hash::Digest::low_u64(&self) -> u64
 pub fn imij::hash::Digest::matches_prefix(&self, &[u8]) -> bool
 pub const fn imij::hash::Digest::to_slot(&self) -> [u8; 32]
 pub const fn imij::hash::Digest::try_to_slot(&self) -> core::option::Option<[u8; 32]>
+pub fn imij::hash::Digest::xxh3_128(&[u8]) -> Self
 impl core::fmt::Debug for imij::hash::Digest
 pub fn imij::hash::Digest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::fmt::LowerHex for imij::hash::Digest
@@ -1941,6 +2015,7 @@ pub fn imij::FrameDecoder<'a>::pixel_checksum_status(&self) -> imij::PixelChecks
 pub fn imij::FrameDecoder<'a>::reference_index(&self) -> core::option::Option<usize>
 pub fn imij::FrameDecoder<'a>::resolved_frame_metadata(&self, usize) -> core::result::Result<core::option::Option<imij::Metadata>, imij::Error>
 pub fn imij::FrameDecoder<'a>::seek_frame(&mut self, usize) -> core::result::Result<imij::FrameHeader, imij::Error>
+pub fn imij::FrameDecoder<'a>::with_hash_provider(self, alloc::rcs::arc::Arc<dyn imij::hash::HashProvider>) -> Self
 pub fn imij::FrameDecoder<'a>::with_limits(&'a [u8], &imij::Limits) -> core::result::Result<imij::FrameDecoder<'a>, imij::Error>
 pub struct imij::FrameDuration
 pub imij::FrameDuration::den: u32
@@ -1995,10 +2070,13 @@ pub fn imij::Gamma::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Resu
 pub struct imij::Hasher
 impl imij::hash::Hasher
 pub const fn imij::hash::Hasher::algorithm(&self) -> imij::hash::HashAlgorithm
-pub fn imij::hash::Hasher::finish(&self) -> imij::hash::Digest
-pub fn imij::hash::Hasher::new(imij::hash::HashAlgorithm) -> Self
-pub fn imij::hash::Hasher::reset(&mut self)
-pub fn imij::hash::Hasher::update(&mut self, &[u8])
+pub fn imij::hash::Hasher::blake3_256() -> Self
+pub fn imij::hash::Hasher::finish(&self) -> core::result::Result<imij::hash::Digest, imij::Error>
+pub fn imij::hash::Hasher::reset(&mut self) -> core::result::Result<(), imij::Error>
+pub fn imij::hash::Hasher::try_new(imij::hash::HashAlgorithm, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<Self, imij::Error>
+pub fn imij::hash::Hasher::try_start_optional(imij::hash::HashAlgorithm, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<core::option::Option<Self>, imij::Error>
+pub fn imij::hash::Hasher::update(&mut self, &[u8]) -> core::result::Result<(), imij::Error>
+pub fn imij::hash::Hasher::xxh3_128() -> Self
 #[non_exhaustive] pub struct imij::Header
 pub imij::Header::coding: imij::Coding
 pub imij::Header::decode_speed: imij::DecodeSpeed
@@ -2023,6 +2101,14 @@ pub const fn imij::HlgRendering::system_gamma(self) -> f32
 pub const fn imij::HlgRendering::to_wire_bytes(self) -> [u8; 12]
 impl core::fmt::Debug for imij::HlgRendering
 pub fn imij::HlgRendering::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub struct imij::ImageDigests
+impl imij::facets::ImageDigests
+pub const fn imij::facets::ImageDigests::content(&self) -> core::option::Option<imij::hash::Digest>
+pub fn imij::facets::ImageDigests::content_binding(&self) -> core::result::Result<core::option::Option<alloc::vec::Vec<u8>>, imij::Error>
+pub const fn imij::facets::ImageDigests::interpretation(&self) -> imij::hash::Digest
+pub const fn imij::facets::ImageDigests::metadata(&self) -> imij::hash::Digest
+pub const fn imij::facets::ImageDigests::raw(&self) -> imij::hash::Digest
+pub const fn imij::facets::ImageDigests::samples(&self) -> core::option::Option<imij::hash::Digest>
 #[non_exhaustive] pub struct imij::ImageInfo
 impl imij::ImageInfo
 pub const fn imij::ImageInfo::alpha_mode(&self) -> zenpixels::color::AlphaMode
@@ -2078,6 +2164,7 @@ pub fn imij::ImiEncoderConfig::encode_with_previews(&self, &zenpixels::pixel::vi
 pub fn imij::ImiEncoderConfig::estimated_decoder_memory(&self, &imij::ImageInfo) -> core::result::Result<u64, imij::Error>
 pub fn imij::ImiEncoderConfig::fidelity(&self) -> core::option::Option<zencodec::fidelity::Fidelity>
 pub const fn imij::ImiEncoderConfig::hash_algorithm(&self) -> imij::hash::HashAlgorithm
+pub fn imij::ImiEncoderConfig::hash_provider(&self) -> core::option::Option<&dyn imij::hash::HashProvider>
 pub fn imij::ImiEncoderConfig::is_exact(&self) -> bool
 pub fn imij::ImiEncoderConfig::lossless() -> Self
 pub fn imij::ImiEncoderConfig::lossless_tuning(&self) -> core::option::Option<&imij::LosslessTuning>
@@ -2096,6 +2183,7 @@ pub fn imij::ImiEncoderConfig::with_decode_speed(self, impl core::convert::Into<
 pub fn imij::ImiEncoderConfig::with_decoder_memory_limit(self, impl core::convert::Into<core::option::Option<imij::DecoderMemoryLimit>>) -> Self
 pub fn imij::ImiEncoderConfig::with_effort(self, f32) -> Self
 pub fn imij::ImiEncoderConfig::with_hash_algorithm(self, imij::hash::HashAlgorithm) -> Self
+pub fn imij::ImiEncoderConfig::with_hash_provider(self, alloc::rcs::arc::Arc<dyn imij::hash::HashProvider>) -> Self
 pub fn imij::ImiEncoderConfig::with_lossless_tuning(self, imij::LosslessTuning) -> Self
 pub fn imij::ImiEncoderConfig::with_lossy_tuning(self, imij::LossyTuning) -> Self
 pub fn imij::ImiEncoderConfig::with_quality(self, impl core::convert::Into<imij::LossyQuality>) -> Self
@@ -2340,6 +2428,7 @@ pub fn imij::PlanarFrameDecoder<'a>::loop_count(&self) -> u32
 pub fn imij::PlanarFrameDecoder<'a>::new(&'a [u8]) -> core::result::Result<Self, imij::Error>
 pub fn imij::PlanarFrameDecoder<'a>::next_frame(&mut self) -> core::result::Result<core::option::Option<imij::PlanarFrameHeader>, imij::Error>
 pub fn imij::PlanarFrameDecoder<'a>::pixel_checksum_status(&self) -> imij::PixelChecksumStatus
+pub fn imij::PlanarFrameDecoder<'a>::with_hash_provider(self, alloc::rcs::arc::Arc<dyn imij::hash::HashProvider>) -> Self
 pub fn imij::PlanarFrameDecoder<'a>::with_limits(&'a [u8], imij::Limits) -> core::result::Result<Self, imij::Error>
 pub struct imij::PlanarFrameEncoder
 impl imij::PlanarFrameEncoder
@@ -2489,17 +2578,45 @@ pub fn imij::StreamDecoder<'a>::next_row(&mut self, &mut [u8]) -> core::result::
 pub fn imij::StreamDecoder<'a>::pixel_checksum_status(&self) -> imij::PixelChecksumStatus
 pub fn imij::StreamDecoder<'a>::rows_decoded(&self) -> u32
 pub fn imij::StreamDecoder<'a>::with_limits(&'a [u8], &imij::Limits) -> core::result::Result<Self, whereat::at::At<imij::Error>>
+pub struct imij::StreamHasher
+impl imij::hash::StreamHasher
+pub fn imij::hash::StreamHasher::finish_into(&self, &mut [u8]) -> core::result::Result<usize, imij::Error>
+pub fn imij::hash::StreamHasher::is_supported(imij::CheckDescriptor<'_>, core::option::Option<&dyn imij::hash::HashProvider>, bool) -> core::result::Result<bool, imij::Error>
+pub fn imij::hash::StreamHasher::reset(&mut self) -> core::result::Result<(), imij::Error>
+pub const fn imij::hash::StreamHasher::result_bytes(&self) -> usize
+pub fn imij::hash::StreamHasher::start(imij::CheckDescriptor<'_>, core::option::Option<&dyn imij::hash::HashProvider>, bool) -> core::result::Result<Self, imij::Error>
+pub const fn imij::hash::StreamHasher::suite_id(&self) -> u64
+pub fn imij::hash::StreamHasher::try_start_optional(imij::CheckDescriptor<'_>, core::option::Option<&dyn imij::hash::HashProvider>, bool) -> core::result::Result<core::option::Option<Self>, imij::Error>
+pub fn imij::hash::StreamHasher::update(&mut self, &[u8]) -> core::result::Result<(), imij::Error>
+pub const imij::PIXEL_CHUNK_BYTES: usize
+pub const imij::PIXEL_CHUNK_LOG2: u8
+pub trait imij::HashProvider: core::marker::Send + core::marker::Sync
+pub fn imij::HashProvider::digest_into(&self, imij::CheckDescriptor<'_>, &[u8], &mut [u8]) -> core::result::Result<core::option::Option<usize>, imij::Error>
+pub fn imij::HashProvider::digest_many_into(&self, imij::CheckDescriptor<'_>, &[&[u8]], &mut [&mut [u8]]) -> core::result::Result<core::option::Option<()>, imij::Error>
+pub fn imij::HashProvider::start(&self, imij::CheckDescriptor<'_>) -> core::result::Result<core::option::Option<alloc::boxed::Box<dyn imij::hash::HashStream>>, imij::Error>
+pub fn imij::HashProvider::supports(&self, imij::CheckDescriptor<'_>) -> core::result::Result<bool, imij::Error>
+pub trait imij::HashStream: core::marker::Send
+pub fn imij::HashStream::finish_into(&self, &mut [u8]) -> core::result::Result<usize, imij::Error>
+pub fn imij::HashStream::reset(&mut self) -> core::result::Result<(), imij::Error>
+pub fn imij::HashStream::update(&mut self, &[u8]) -> core::result::Result<(), imij::Error>
 pub fn imij::add_pixel_checksum(alloc::vec::Vec<u8>) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
 pub fn imij::add_pixel_checksum_with(alloc::vec::Vec<u8>, imij::hash::HashAlgorithm) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::add_pixel_checksum_with_provider(alloc::vec::Vec<u8>, imij::hash::HashAlgorithm, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
 pub fn imij::add_planar_pixel_checksum(alloc::vec::Vec<u8>) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
 pub fn imij::add_planar_pixel_checksum_with(alloc::vec::Vec<u8>, imij::hash::HashAlgorithm) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::add_planar_pixel_checksum_with_provider(alloc::vec::Vec<u8>, imij::hash::HashAlgorithm, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
 pub fn imij::analyze(&[u8], usize, &imij::ImageInfo, &imij::AnalysisConfig) -> core::result::Result<imij::Analysis, imij::Error>
+pub fn imij::attach_smdt(alloc::vec::Vec<u8>, &imij::science::StructuredMetadata, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::canonical_interpretation_preimage(&imij::ImageInfo, core::option::Option<&imij::planar::PlanarInfo>, &imij::Metadata, &imij::Limits, core::option::Option<(imij::hash::Digest, imij::hash::Digest)>) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
 pub fn imij::check_indexed_frame_prefix(&[u8], u8, u64, u64, core::option::Option<(u64, imij::hash::Digest)>) -> core::result::Result<(), imij::Error>
 pub fn imij::compress_metadata(&[u8], usize) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::content_digest_from_parts(imij::hash::Digest, imij::hash::Digest, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<imij::hash::Digest, imij::Error>
 pub fn imij::decode(&[u8]) -> core::result::Result<(imij::ImageInfo, alloc::vec::Vec<u8>), whereat::at::At<imij::Error>>
 pub fn imij::decode_indexed_nested(&[u8], &imij::Header, core::option::Option<imij::IndexedReference<'_>>, &mut [u8], usize, usize) -> core::result::Result<imij::ImageInfo, imij::Error>
 pub fn imij::decode_indexed_nested_with_icc(&[u8], &imij::Header, core::option::Option<imij::IndexedReference<'_>>, &mut [u8], usize, usize, usize) -> core::result::Result<(imij::ImageInfo, core::option::Option<alloc::vec::Vec<u8>>), imij::Error>
+pub fn imij::decode_indexed_nested_with_icc_and_provider(&[u8], &imij::Header, core::option::Option<imij::IndexedReference<'_>>, &mut [u8], usize, usize, usize, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<(imij::ImageInfo, core::option::Option<alloc::vec::Vec<u8>>), imij::Error>
 pub fn imij::decode_indexed_nested_with_metadata(&[u8], &imij::Header, core::option::Option<imij::IndexedReference<'_>>, &mut [u8], usize, usize, core::option::Option<imij::planes::Rect>) -> core::result::Result<(imij::ImageInfo, imij::Metadata), imij::Error>
+pub fn imij::decode_indexed_nested_with_provider(&[u8], &imij::Header, core::option::Option<imij::IndexedReference<'_>>, &mut [u8], usize, usize, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<imij::ImageInfo, imij::Error>
 pub fn imij::decode_into(&[u8], &mut [u8], usize) -> core::result::Result<imij::ImageInfo, whereat::at::At<imij::Error>>
 pub fn imij::decode_into_threads(&[u8], &mut [u8], usize, usize) -> core::result::Result<imij::ImageInfo, whereat::at::At<imij::Error>>
 pub fn imij::decode_into_threads_with_limits(&[u8], &mut [u8], usize, usize, &imij::Limits) -> core::result::Result<imij::ImageInfo, whereat::at::At<imij::Error>>
@@ -2513,12 +2630,21 @@ pub fn imij::decode_reader<R: alloc::io::read::Read>(R, &imij::Limits, impl core
 pub fn imij::decode_with_limits(&[u8], &imij::Limits) -> core::result::Result<(imij::ImageInfo, alloc::vec::Vec<u8>), whereat::at::At<imij::Error>>
 pub fn imij::default_lanes(u32) -> u32
 pub fn imij::digest_planar(imij::hash::HashAlgorithm, &imij::planar::PlanarInfo, u64, &[imij::planar::PlaneSlice<'_>]) -> core::result::Result<imij::hash::Digest, imij::Error>
+pub fn imij::digest_planar_with_provider(imij::hash::HashAlgorithm, &imij::planar::PlanarInfo, u64, &[imij::planar::PlaneSlice<'_>], core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<imij::hash::Digest, imij::Error>
 pub fn imij::encode_planar(&imij::planar::PlanarInfo, &[imij::planar::PlaneSlice<'_>], &imij::Metadata, &imij::ImiEncoderConfig) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
 pub fn imij::encode_planar_with_configs(&imij::planar::PlanarInfo, &[imij::planar::PlaneSlice<'_>], &imij::Metadata, &[imij::ImiEncoderConfig], imij::v4::DirectoryPlacement, bool) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<imij::Error>>
 pub fn imij::header(&[u8]) -> core::result::Result<imij::Header, whereat::at::At<imij::Error>>
+pub fn imij::image_digests(&[u8], imij::hash::HashAlgorithm, &imij::Limits, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<imij::facets::ImageDigests, imij::Error>
+pub fn imij::image_digests_from_decoded(&[u8], &imij::ImageInfo, &[u8], usize, &imij::Metadata, imij::hash::HashAlgorithm, &imij::Limits, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<imij::facets::ImageDigests, imij::Error>
+pub fn imij::interpretation_digest_from_parts(&imij::ImageInfo, &imij::Metadata, imij::hash::HashAlgorithm, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<imij::hash::Digest, imij::Error>
+pub fn imij::metadata_digest_from_parts(&imij::Metadata, imij::hash::HashAlgorithm, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<imij::hash::Digest, imij::Error>
 pub fn imij::previews(&[u8]) -> core::result::Result<alloc::vec::Vec<&[u8]>, whereat::at::At<imij::Error>>
 pub fn imij::probe(&[u8]) -> core::result::Result<(imij::ImageInfo, imij::Metadata), whereat::at::At<imij::Error>>
+pub fn imij::probe_digests(&[u8], imij::hash::HashAlgorithm, &imij::Limits, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<imij::facets::ImageDigests, imij::Error>
 pub fn imij::probe_indexed_nested(&[u8], &imij::Header) -> core::result::Result<(imij::ImageInfo, imij::Metadata), imij::Error>
 pub fn imij::probe_indexed_nested_summary(&mut dyn imij::planes::ReadAt, u64, &[u8], &imij::Header, imij::IndexedMetadataQuery<'_>, imij::decode_resources::DecodePolicy) -> core::result::Result<imij::IndexedMetadataSummary, imij::Error>
+pub fn imij::replace_smdt(alloc::vec::Vec<u8>, &imij::science::StructuredMetadata, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<alloc::vec::Vec<u8>, imij::Error>
+pub fn imij::samples_digest_from_pixels(&imij::ImageInfo, &[u8], usize, imij::hash::HashAlgorithm, core::option::Option<&dyn imij::hash::HashProvider>) -> core::result::Result<imij::hash::Digest, imij::Error>
+pub fn imij::samples_root_header(&imij::ImageInfo, u64) -> core::result::Result<[u8; 43], imij::Error>
 pub fn imij::supported_features() -> imij::Features
 pub fn imij::validate_planar_subrect(&imij::planar::PlanarInfo, &imij::planar::PlanarInfo, u32, u32) -> core::result::Result<alloc::vec::Vec<(u32, u32, u32, u32)>, imij::Error>

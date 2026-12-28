@@ -1,6 +1,7 @@
 //! Counted V4 integrity declarations and results. Cryptographic suites remain
 //! opaque until their immutable message and trust contracts are implemented.
 
+use crate::hash::{HashProvider, StreamHasher};
 use crate::{ByteReader, Error, HashAlgorithm};
 use alloc::vec::Vec;
 use alloc::{boxed::Box, sync::Arc};
@@ -43,7 +44,7 @@ pub struct CheckDescriptor<'a> {
 }
 
 impl CheckDescriptor<'_> {
-    /// A built-in digest declaration using the unified `HashAlgorithm` wire registry (`0..=6`).
+    /// A registered digest declaration using the unified `HashAlgorithm` wire registry (`1..=5`).
     pub const fn from_hash(algorithm: HashAlgorithm) -> Self {
         Self {
             suite_id: algorithm.wire() as u64,
@@ -52,10 +53,10 @@ impl CheckDescriptor<'_> {
         }
     }
 
-    /// A built-in XXH3 declaration, using its frozen seed/default secret.
+    /// A built-in `XXH3-128` declaration, using its frozen seed/default secret.
     pub fn xxh3(algorithm: HashAlgorithm) -> Result<Self, Error> {
-        if !matches!(algorithm, HashAlgorithm::Xxh3_64 | HashAlgorithm::Xxh3_128) {
-            return Err(Error::InvalidInput("V4 check requires an XXH3 algorithm"));
+        if !matches!(algorithm, HashAlgorithm::Xxh3_128) {
+            return Err(Error::InvalidInput("V4 check requires XXH3-128"));
         }
         Ok(Self::from_hash(algorithm))
     }
@@ -73,15 +74,15 @@ impl CheckDescriptor<'_> {
         if self.result_bytes == 0 {
             return Err(Error::Corrupt("empty V4 integrity result"));
         }
-        // Suite IDs 0..=6 match HashAlgorithm::wire() 1-to-1; 7..=15 are
-        // reserved for future unkeyed hashes; 16+ are opaque keyed/signature suites.
+        // Suite IDs 1..=5 match HashAlgorithm::wire() 1-to-1; 0 (retired) and
+        // 6..=15 are reserved for unkeyed hashes (parameters must be empty);
+        // 16+ are extension / keyed / signature suites.
         let invalid = match self.suite_id {
-            0 => self.result_bytes != 8 || !self.parameters.is_empty(),
             1 => self.result_bytes != 16 || !self.parameters.is_empty(),
             2 | 3 => self.result_bytes != 32 || !self.parameters.is_empty(),
-            4 | 5 => self.result_bytes != 64 || !self.parameters.is_empty(),
-            6 => self.result_bytes != 128 || !self.parameters.is_empty(),
-            7..=15 => !self.parameters.is_empty(),
+            4 => self.result_bytes != 48 || !self.parameters.is_empty(),
+            5 => self.result_bytes != 64 || !self.parameters.is_empty(),
+            0 | 6..=15 => !self.parameters.is_empty(),
             _ => false,
         };
         if invalid {
@@ -99,18 +100,41 @@ impl CheckDescriptor<'_> {
         Ok(())
     }
 
-    /// Check a supplied canonical byte preimage. Pixel callers must supply the
-    /// specified pixel preimage, not compressed bytes or a strided allocation.
-    /// Unsupported suites never succeed, including opaque signature slots.
+    /// Check a supplied canonical byte preimage using built-in algorithms only.
+    /// Pixel callers must supply the specified pixel preimage, not compressed
+    /// bytes or a strided allocation. Unsupported or DI-only suites return
+    /// [`Error::Unsupported`]; use [`Self::verify_bytes_with_provider`] to
+    /// supply an external [`HashProvider`].
     pub fn verify_bytes(self, preimage: &[u8], expected: &[u8]) -> Result<(), Error> {
-        let algorithm = self
-            .algorithm()
-            .ok_or(Error::Unsupported("V4 integrity suite"))?;
+        self.verify_bytes_with_provider(preimage, expected, None)
+    }
+
+    /// Like [`Self::verify_bytes`], consulting `provider` for DI-only suites
+    /// (`SHA-256`, `SHA-384`, `SHA-512`), overrides, and extension suites (`>= 16`).
+    pub fn verify_bytes_with_provider(
+        self,
+        preimage: &[u8],
+        expected: &[u8],
+        provider: Option<&dyn HashProvider>,
+    ) -> Result<(), Error> {
         self.admit(&mut CheckLimits::default())?;
         if expected.len() != self.result_bytes {
             return Err(Error::Corrupt("V4 integrity result width"));
         }
-        if algorithm.digest(preimage).as_bytes() != expected {
+        let mut h = StreamHasher::start(self, provider, true)?;
+        h.update(preimage)?;
+        let mut stack = [0u8; crate::Digest::MAX_RESULT_WIDTH];
+        let mut heap = Vec::new();
+        let out: &mut [u8] = if self.result_bytes <= stack.len() {
+            &mut stack[..self.result_bytes]
+        } else {
+            heap.try_reserve_exact(self.result_bytes)
+                .map_err(|_| Error::TooLarge)?;
+            heap.resize(self.result_bytes, 0);
+            &mut heap
+        };
+        h.finish_into(out)?;
+        if out != expected {
             return Err(Error::Corrupt("V4 integrity mismatch"));
         }
         Ok(())
@@ -231,15 +255,20 @@ impl<'a> Checks<'a> {
 
     #[cfg(feature = "std")]
     pub(crate) fn require_supported(self) -> Result<(), Error> {
-        if self
-            .lists
-            .iter()
-            .flat_map(|list| list.iter())
-            .any(|check| check.algorithm().is_none())
-        {
-            return Err(Error::Unsupported(
-                "V4 integrity suite in strict validation",
-            ));
+        self.require_supported_with_provider(None)
+    }
+
+    #[cfg(feature = "std")]
+    pub(crate) fn require_supported_with_provider(
+        self,
+        provider: Option<&dyn HashProvider>,
+    ) -> Result<(), Error> {
+        for check in self.lists.iter().flat_map(|list| list.iter()) {
+            if !StreamHasher::is_supported(check, provider, true)? {
+                return Err(Error::Unsupported(
+                    "V4 integrity suite in strict validation",
+                ));
+            }
         }
         Ok(())
     }
@@ -364,7 +393,7 @@ impl OwnedChecks {
                 .iter()
                 .find(|check| check.suite_id == suite_id)
                 .ok_or(Error::Unsupported("required V4 integrity suite is absent"))?;
-            if descriptor.algorithm().is_none() {
+            if !StreamHasher::is_supported(descriptor, session.hash_provider(), true)? {
                 return Err(Error::Unsupported(
                     "required V4 integrity suite is unsupported",
                 ));
@@ -510,19 +539,22 @@ impl OwnedChecks {
     pub(crate) fn tile_hashers(
         &self,
         context: &super::SetupContext,
-    ) -> Result<Vec<(u64, crate::Hasher)>, Error> {
+        provider: Option<&dyn HashProvider>,
+    ) -> Result<Vec<(usize, StreamHasher)>, Error> {
         let list = self.get().list(CheckScope::EncodedTile);
         if list.is_empty() {
             return Ok(Vec::new());
         }
         let mut out = Vec::new();
-        for descriptor in list.iter() {
-            if let Some(algorithm) = descriptor.algorithm() {
-                let mut hash = crate::Hasher::new(algorithm);
-                hash.update(b"IMI/v1/tile-check\0");
-                hash.update(context.for_encoded_suite(descriptor.suite_id));
+        for (idx, descriptor) in list.iter().enumerate() {
+            if let Some(ctx) = context.for_encoded_suite(descriptor.suite_id)
+                && let Some(mut hash) =
+                    StreamHasher::try_start_optional(descriptor, provider, true)?
+            {
+                hash.update(b"IMI/v1/tile-check\0")?;
+                hash.update(ctx)?;
                 out.try_reserve(1).map_err(|_| Error::TooLarge)?;
-                out.push((descriptor.suite_id, hash));
+                out.push((idx, hash));
             }
         }
         Ok(out)
@@ -531,7 +563,8 @@ impl OwnedChecks {
     pub(crate) fn tile_hashers_strict(
         &self,
         context: &super::SetupContext,
-    ) -> Result<Vec<(u64, crate::Hasher)>, Error> {
+        provider: Option<&dyn HashProvider>,
+    ) -> Result<Vec<(usize, StreamHasher)>, Error> {
         let list = self.get().list(CheckScope::EncodedTile);
         if list.is_empty() {
             return Ok(Vec::new());
@@ -539,21 +572,21 @@ impl OwnedChecks {
         let mut out = Vec::new();
         out.try_reserve_exact(list.len())
             .map_err(|_| Error::TooLarge)?;
-        for descriptor in list.iter() {
-            let algorithm = descriptor
-                .algorithm()
+        for (idx, descriptor) in list.iter().enumerate() {
+            let ctx = context
+                .for_encoded_suite(descriptor.suite_id)
                 .ok_or(Error::Unsupported("V4 integrity suite"))?;
-            let mut hash = crate::Hasher::new(algorithm);
-            hash.update(b"IMI/v1/tile-check\0");
-            hash.update(context.for_encoded_suite(descriptor.suite_id));
-            out.push((descriptor.suite_id, hash));
+            let mut hash = StreamHasher::start(descriptor, provider, true)?;
+            hash.update(b"IMI/v1/tile-check\0")?;
+            hash.update(ctx)?;
+            out.push((idx, hash));
         }
         Ok(out)
     }
 
     pub(crate) fn encoded_tile_results(
         &self,
-        hashers: &[(u64, crate::Hasher)],
+        hashers: &mut [(usize, StreamHasher)],
         tail_prefix: &[u8],
     ) -> Result<Vec<u8>, Error> {
         let list = self.get().list(CheckScope::EncodedTile);
@@ -561,21 +594,19 @@ impl OwnedChecks {
         values
             .try_reserve_exact(list.result_bytes())
             .map_err(|_| Error::TooLarge)?;
-        for (descriptor, (_, hash)) in list.iter().zip(hashers.iter()) {
-            debug_assert_eq!(
-                descriptor.algorithm().map(|a| u64::from(a.wire())),
-                Some(descriptor.suite_id)
-            );
-            let mut h = hash.clone();
-            h.update(tail_prefix);
-            values.extend_from_slice(h.finish().as_bytes());
+        for (descriptor, (_, hash)) in list.iter().zip(hashers.iter_mut()) {
+            debug_assert_eq!(descriptor.suite_id, hash.suite_id());
+            hash.update(tail_prefix)?;
+            let start = values.len();
+            values.resize(start + descriptor.result_bytes, 0);
+            hash.finish_into(&mut values[start..])?;
         }
         Ok(values)
     }
 
     pub(crate) fn verify_encoded_tile<C: Fn() -> bool + Sync>(
         &self,
-        hashers: &[(u64, crate::Hasher)],
+        hashers: &mut [(usize, StreamHasher)],
         tail_prefix: &[u8],
         values: &[u8],
         session: &crate::decode_resources::DecodeSession<C>,
@@ -588,13 +619,24 @@ impl OwnedChecks {
         if !list.is_empty() {
             session.adapter_work(tail_prefix.len() as u128 + list.len() as u128)?;
         }
-        let mut idx = 0usize;
-        for result in results {
-            if result.check.algorithm().is_some() {
-                let mut h = hashers[idx].1.clone();
-                idx += 1;
-                h.update(tail_prefix);
-                if h.finish().as_bytes() != result.bytes {
+        let mut h_pos = 0usize;
+        let mut stack = [0u8; crate::Digest::MAX_RESULT_WIDTH];
+        let mut heap = Vec::new();
+        for (idx, result) in results.enumerate() {
+            if let Some((_, hash)) = hashers.get_mut(h_pos).filter(|(i, _)| *i == idx) {
+                h_pos += 1;
+                hash.update(tail_prefix)?;
+                let n = result.check.result_bytes;
+                let out: &mut [u8] = if n <= stack.len() {
+                    &mut stack[..n]
+                } else {
+                    heap.clear();
+                    heap.try_reserve_exact(n).map_err(|_| Error::TooLarge)?;
+                    heap.resize(n, 0);
+                    &mut heap
+                };
+                hash.finish_into(out)?;
+                if out != result.bytes {
                     return Err(Error::Corrupt("V4 tile checksum mismatch"));
                 }
             }
@@ -638,6 +680,7 @@ impl OwnedChecks {
         &self,
         context: &super::SetupContext,
         parts: impl Iterator<Item = &'a [u8]> + Clone,
+        provider: Option<&dyn HashProvider>,
     ) -> Result<Vec<u8>, Error> {
         let list = self.get().list(CheckScope::EncodedObject);
         let mut values = Vec::new();
@@ -645,16 +688,18 @@ impl OwnedChecks {
             .try_reserve_exact(list.result_bytes())
             .map_err(|_| Error::TooLarge)?;
         for descriptor in list.iter() {
-            let algorithm = descriptor
-                .algorithm()
+            let ctx = context
+                .for_encoded_suite(descriptor.suite_id)
                 .ok_or(Error::Unsupported("V4 integrity suite"))?;
-            let mut hash = crate::Hasher::new(algorithm);
-            hash.update(b"IMI/v1/encoded-check\0");
-            hash.update(context.for_encoded_suite(descriptor.suite_id));
+            let mut hash = StreamHasher::start(descriptor, provider, true)?;
+            hash.update(b"IMI/v1/encoded-check\0")?;
+            hash.update(ctx)?;
             for part in parts.clone() {
-                hash.update(part);
+                hash.update(part)?;
             }
-            values.extend_from_slice(hash.finish().as_bytes());
+            let start = values.len();
+            values.resize(start + descriptor.result_bytes, 0);
+            hash.finish_into(&mut values[start..])?;
         }
         Ok(values)
     }
@@ -672,19 +717,34 @@ impl OwnedChecks {
             return Ok(false);
         }
         session.adapter_work(list.len() as u128)?;
+        let provider = session.hash_provider();
         let mut all_known = true;
+        let mut stack = [0u8; crate::Digest::MAX_RESULT_WIDTH];
+        let mut heap = Vec::new();
         for result in results {
-            if let Some(algorithm) = result.check.algorithm() {
-                let mut hash = crate::Hasher::new(algorithm);
-                hash.update(b"IMI/v1/encoded-check\0");
-                hash.update(context.for_encoded_suite(result.check.suite_id));
+            if let Some(ctx) = context.for_encoded_suite(result.check.suite_id)
+                && let Some(mut hash) =
+                    StreamHasher::try_start_optional(result.check, provider, true)?
+            {
+                hash.update(b"IMI/v1/encoded-check\0")?;
+                hash.update(ctx)?;
                 for part in parts {
                     for chunk in part.chunks(64 << 10) {
                         session.adapter_work(chunk.len() as u128)?;
-                        hash.update(chunk);
+                        hash.update(chunk)?;
                     }
                 }
-                if hash.finish().as_bytes() != result.bytes {
+                let n = result.check.result_bytes;
+                let out: &mut [u8] = if n <= stack.len() {
+                    &mut stack[..n]
+                } else {
+                    heap.clear();
+                    heap.try_reserve_exact(n).map_err(|_| Error::TooLarge)?;
+                    heap.resize(n, 0);
+                    &mut heap
+                };
+                hash.finish_into(out)?;
+                if out != result.bytes {
                     return Err(Error::Corrupt("V4 encoded check mismatch"));
                 }
             } else {
@@ -715,16 +775,18 @@ impl OwnedChecks {
                 ..Default::default()
             });
         }
-        let known = list.iter().filter(|d| d.algorithm().is_some()).count();
+        let provider = session.hash_provider();
+        let mut state =
+            super::PixelChecks::new_with_provider(list, scope, identity, image.info, provider)?;
+        let active = state.active_count();
         session.adapter_work(
             u128::from(image.info.width)
                 * u128::from(image.info.height)
                 * image.info.bytes_per_pixel() as u128
-                * known as u128
+                * active as u128
                 + list.len() as u128,
         )?;
         let _working = session.v4_working(super::PixelChecks::working_bytes(list) as u128)?;
-        let mut state = super::PixelChecks::new(list, scope, identity, image.info)?;
         use crate::parse::limits::Admission;
         state.rows_checked(image, || session.v4_models().check())?;
         state.verify(expected)
@@ -840,8 +902,8 @@ mod tests {
 
     #[test]
     fn independent_scopes_match_the_wire_example_and_keep_following_setup() {
-        let group = [CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64).unwrap()];
-        let tile = [CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128).unwrap()];
+        let group = [CheckDescriptor::from_hash(HashAlgorithm::Xxh3_128)];
+        let tile = [CheckDescriptor::from_hash(HashAlgorithm::Blake3_256)];
         let mut encoded = Vec::new();
         Checks::append(
             &mut encoded,
@@ -849,7 +911,7 @@ mod tests {
             CheckLimits::default(),
         )
         .unwrap();
-        assert_eq!(encoded, [3, 1, 0, 8, 0, 1, 1, 16, 0]);
+        assert_eq!(encoded, [3, 1, 1, 16, 0, 1, 2, 32, 0]);
         let length = encoded.len();
         encoded.extend_from_slice(b"following setup");
         let (checks, used) = Checks::read(&encoded, CheckLimits::default()).unwrap();
@@ -894,7 +956,7 @@ mod tests {
     #[test]
     fn opaque_64_byte_signature_slots_do_not_claim_verification() {
         let descriptors = [
-            CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64).unwrap(),
+            CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128).unwrap(),
             CheckDescriptor {
                 suite_id: 1 << 40,
                 result_bytes: 64,
@@ -910,18 +972,18 @@ mod tests {
         .unwrap();
         let (checks, _) = Checks::read(&bytes, CheckLimits::default()).unwrap();
         let list = checks.list(CheckScope::GroupPixels);
-        assert_eq!(list.result_bytes(), 72);
-        let values = [0xa7; 72];
+        assert_eq!(list.result_bytes(), 80);
+        let values = [0xa7; 80];
         let results = list.results(&values).unwrap().collect::<Vec<_>>();
-        assert_eq!(results[0].bytes.len(), 8);
+        assert_eq!(results[0].bytes.len(), 16);
         assert_eq!(results[1].bytes.len(), 64);
         assert_eq!(results[1].check.parameters, b"public key reference");
         assert!(matches!(
             results[1].check.verify_bytes(b"payload", results[1].bytes),
             Err(Error::Unsupported(_))
         ));
-        assert!(list.results(&values[..71]).is_err());
-        assert!(list.results(&[0; 73]).is_err());
+        assert!(list.results(&values[..79]).is_err());
+        assert!(list.results(&[0; 81]).is_err());
     }
 
     #[test]
@@ -929,26 +991,27 @@ mod tests {
         for bytes in [
             &[1, 0][..],
             &[16],
-            &[1, 1, 0, 16, 0],
             &[1, 1, 1, 8, 0],
-            &[1, 1, 0, 8, 1, 0],
+            &[1, 1, 1, 16, 1, 0],
+            &[1, 1, 2, 16, 0],
             &[1, 1, 3, 64, 0],
             &[1, 1, 3, 32, 1, 0],
-            &[1, 1, 4, 32, 0],
-            &[1, 1, 5, 32, 0],
-            &[1, 1, 6, 64, 0],
+            &[1, 1, 4, 64, 0],
+            &[1, 1, 5, 48, 0],
+            &[1, 1, 0, 8, 1, 0],
+            &[1, 1, 6, 32, 1, 0],
             &[1, 1, 7, 32, 1, 0],
-            &[1, 2, 1, 16, 0, 0, 8, 0],
-            &[1, 2, 0, 8, 0, 0, 8, 0],
+            &[1, 2, 2, 32, 0, 1, 16, 0],
+            &[1, 2, 1, 16, 0, 1, 16, 0],
             &[1, 1, 2, 0, 0],
-            &[1, 1, 0, 0x88, 0, 0],
+            &[1, 1, 1, 0x90, 0, 0],
         ] {
             assert!(
                 Checks::read(bytes, CheckLimits::default()).is_err(),
                 "{bytes:?}"
             );
         }
-        let valid = [3, 1, 0, 8, 0, 1, 1, 16, 0];
+        let valid = [3, 1, 1, 16, 0, 1, 2, 32, 0];
         for end in 0..valid.len() {
             assert!(Checks::read(&valid[..end], CheckLimits::default()).is_err());
         }
@@ -958,7 +1021,7 @@ mod tests {
         };
         assert!(matches!(Checks::read(&valid, limits), Err(Error::TooLarge)));
         let limits = CheckLimits {
-            result_bytes: 23,
+            result_bytes: 47,
             ..CheckLimits::default()
         };
         assert!(matches!(Checks::read(&valid, limits), Err(Error::TooLarge)));
@@ -968,7 +1031,7 @@ mod tests {
             Err(Error::TooLarge)
         ));
         let mut out = vec![0xaa];
-        let duplicate = [CheckDescriptor::xxh3(HashAlgorithm::Xxh3_64).unwrap(); 2];
+        let duplicate = [CheckDescriptor::xxh3(HashAlgorithm::Xxh3_128).unwrap(); 2];
         assert!(
             Checks::append(
                 &mut out,
@@ -1019,47 +1082,56 @@ mod tests {
     #[test]
     fn unified_hash_algorithm_registry_matches_all_enabled_suites() {
         let input = b"unified hash suite preimage";
-        for id in 0u8..=6 {
-            if let Some(algo) = HashAlgorithm::from_wire(id) {
-                let desc = CheckDescriptor::from_hash(algo);
-                assert_eq!(desc.suite_id, u64::from(id));
-                assert_eq!(desc.result_bytes, algo.width());
-                assert_eq!(desc.algorithm(), Some(algo));
-                let expected = algo.digest(input);
+        for id in 1u8..=5 {
+            let algo = HashAlgorithm::from_wire(id).unwrap();
+            let desc = CheckDescriptor::from_hash(algo);
+            assert_eq!(desc.suite_id, u64::from(id));
+            assert_eq!(desc.result_bytes, algo.width());
+            assert_eq!(desc.algorithm(), Some(algo));
+            if algo.is_builtin() {
+                let expected = algo.try_digest(input, None).unwrap();
                 desc.verify_bytes(input, expected.as_bytes()).unwrap();
+            } else {
+                let dummy = vec![0u8; algo.width()];
+                assert!(matches!(
+                    desc.verify_bytes(input, &dummy),
+                    Err(Error::Unsupported(_))
+                ));
             }
         }
+        assert_eq!(HashAlgorithm::from_wire(0), None);
+        assert_eq!(HashAlgorithm::from_wire(6), None);
     }
 
-    #[cfg(feature = "blake3")]
     #[test]
     fn xxh3_constructor_refuses_other_families() {
         assert!(matches!(
             CheckDescriptor::xxh3(HashAlgorithm::Blake3_256),
             Err(Error::InvalidInput(_))
         ));
+        assert!(matches!(
+            CheckDescriptor::xxh3(HashAlgorithm::Sha256),
+            Err(Error::InvalidInput(_))
+        ));
     }
 
     #[test]
-    fn both_xxh3_definitions_check_actual_bytes_and_reject_corruption() {
+    fn builtin_definitions_check_actual_bytes_and_reject_corruption() {
         let input = b"canonical native sample bytes";
-        for algorithm in [HashAlgorithm::Xxh3_64, HashAlgorithm::Xxh3_128] {
-            let expected = algorithm.digest(input);
-            CheckDescriptor::xxh3(algorithm)
-                .unwrap()
+        for algorithm in [HashAlgorithm::Xxh3_128, HashAlgorithm::Blake3_256] {
+            let expected = algorithm.try_digest(input, None).unwrap();
+            CheckDescriptor::from_hash(algorithm)
                 .verify_bytes(input, expected.as_bytes())
                 .unwrap();
             assert!(
-                CheckDescriptor::xxh3(algorithm)
-                    .unwrap()
+                CheckDescriptor::from_hash(algorithm)
                     .verify_bytes(b"altered pixels", expected.as_bytes())
                     .is_err()
             );
             let mut corrupt = expected.as_bytes().to_vec();
             corrupt[0] ^= 1;
             assert!(
-                CheckDescriptor::xxh3(algorithm)
-                    .unwrap()
+                CheckDescriptor::from_hash(algorithm)
                     .verify_bytes(input, &corrupt)
                     .is_err()
             );

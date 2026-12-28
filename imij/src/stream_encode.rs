@@ -159,7 +159,7 @@ pub(crate) fn encode_row_groups(
         session.push_group(slice, stride)?;
     }
     session.finish()?;
-    crate::checksum::finish_file(out, cfg.checksum_algorithm())
+    crate::checksum::finish_file_with_provider(out, cfg.checksum_algorithm(), cfg.hash_provider())
 }
 
 #[cfg(all(test, feature = "encode", feature = "std"))]
@@ -227,8 +227,8 @@ mod row_group_adapter_tests {
         let info = ImageInfo::new(65, 17, crate::Channels::Gray, crate::SampleType::U8);
         let pixels: Vec<_> = (0..65 * 17).map(|n| (n * 73) as u8).collect();
         for algorithm in [
-            crate::HashAlgorithm::Xxh3_64,
             crate::HashAlgorithm::Xxh3_128,
+            crate::HashAlgorithm::Blake3_256,
         ] {
             let cfg = crate::ImiEncoderConfig::lossless()
                 .with_row_groups(crate::RowGroups::new(32, 8, 16 << 20))

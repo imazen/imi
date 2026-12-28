@@ -266,7 +266,7 @@ mod session_terminal_tests {
             }
             assert_eq!(drive.spool.len, offset + record.len() as u64);
         }
-        let digest = crate::checksum::digest_of(crate::HashAlgorithm::Xxh3_64, [&record[..]]);
+        let digest = crate::Digest::xxh3_128(&record);
         assert_eq!(drive.exact_at, [(0, record.len(), digest)]);
         assert_eq!(drive.dc_at, [(record.len() as u64, record.len(), digest)]);
         assert!(drive.failure.is_none());

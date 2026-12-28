@@ -36,11 +36,13 @@ Follow the wire in file order:
 
 ## Find a file or measurement in an archive
 
-Start with the last 136 bytes of an `.imijset` file. The footer locates the
-root index page that maps numeric keys to blob offsets, lengths, digests, and
-metadata.
+Start with the trailing 16-byte EOF trailer of an `.imijset` file (`IMIJSET\x03`),
+which names the exact commit footer length (`68..=1024` bytes). The footer
+locates the root index page that maps numeric keys to blob offsets, lengths,
+full-width digests, and metadata, and hash-chains previous generations.
 
-- [Archive index (`IMIJSET\x02`)](imij-set/FORMAT.md) — commit footer, kind-6
+- [Archive index (`IMIJSET\x03`)](imij-set/FORMAT.md) — hash-chained commit
+  footer, tombstones (kind 9), `commit_meta` + detached signatures, kind-6
   branches, leaf columns, and kind-8 MinLZ packed pages.
 - [Metadata & attachments](docs/spec/metadata.md) — shared typed maps, `kVAL`,
   `sMDT`, `mCMP`, and `sDEF`.

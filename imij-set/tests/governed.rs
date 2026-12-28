@@ -76,10 +76,7 @@ impl Gate {
         assert_eq!(access.run.purpose, self.purpose);
         assert_eq!(access.entry_key, 1);
         assert_eq!(access.archive_generation, 1);
-        assert_eq!(
-            access.entry_digest,
-            imij_set::HashAlgorithm::DEFAULT.digest(&nested())
-        );
+        assert_eq!(access.entry_digest, imij::Digest::xxh3_128(&nested()));
         assert!(!self.authorized.get());
         self.order.push(name);
         if self.fail == Some(name) {

@@ -84,8 +84,14 @@ pub(crate) fn verify_interval<R: ReadAt, C: Fn() -> bool + Sync>(
         .0
         .checked_add(tile.1.len() as u64)
         .ok_or(Error::TooLarge)?;
-    for i in pending {
-        let mut hash = crate::Hasher::new(pieces.algo());
+    let Some(mut hash) = crate::Hasher::try_start_optional(pieces.algo(), session.hash_provider())?
+    else {
+        return Ok(());
+    };
+    for (idx, i) in pending.into_iter().enumerate() {
+        if idx != 0 {
+            hash.reset()?;
+        }
         for (mut at, end) in pieces.segments(i) {
             while at < end {
                 session.adapter_work(0)?;
@@ -93,7 +99,7 @@ pub(crate) fn verify_interval<R: ReadAt, C: Fn() -> bool + Sync>(
                     let n = (end.min(tile_end) - at) as usize;
                     let start = (at - tile.0) as usize;
                     session.adapter_work(n as u128 + 1)?;
-                    hash.update(&tile.1[start..start + n]);
+                    hash.update(&tile.1[start..start + n])?;
                     at += n as u64;
                 } else {
                     let next = if at < tile.0 { end.min(tile.0) } else { end };
@@ -109,12 +115,12 @@ pub(crate) fn verify_interval<R: ReadAt, C: Fn() -> bool + Sync>(
                     session.v4_input(n)?;
                     session.adapter_work(n as u128 + 1)?;
                     source.read_exact_at(at, &mut buffer[..n])?;
-                    hash.update(&buffer[..n]);
+                    hash.update(&buffer[..n])?;
                     at += n as u64;
                 }
             }
         }
-        pieces.check(i, &hash.finish())?;
+        pieces.check(i, &hash.finish()?)?;
     }
     drop(buffer_memory);
     Ok(())
@@ -261,6 +267,7 @@ pub(crate) struct IndexedFile<R> {
     checksum_chunk: Option<(u64, u64)>,
     sequence_defaults: Option<Range<u64>>,
     pixel_expected: Option<crate::Digest>,
+    pixel_version: Option<crate::pixelsum::Version>,
     pixel_table: Option<crate::pixelsum::LocatedTable>,
     pixel_status: crate::PixelChecksumStatus,
 }
@@ -382,6 +389,7 @@ impl<R: ReadAt> IndexedFile<R> {
         let mut checksum = None;
         let mut sequence_defaults = None;
         let mut pixel_expected = None;
+        let mut pixel_version = None;
         let mut pixel_table = None;
         let mut pixel_count = None;
         let mut frames = 0u64;
@@ -424,21 +432,26 @@ impl<R: ReadAt> IndexedFile<R> {
             mode.locate_icc(tag, &bytes[..prefix], input.at - prefix as u64, len);
             if tag == crate::pixelsum::PSUM {
                 pixel_status = crate::PixelChecksumStatus::Unsupported;
-                if let Some((count, offset, algo)) = crate::pixelsum::prefix(&bytes[..prefix], len)?
+                if let Some((count, offset, algo, version)) =
+                    crate::pixelsum::prefix(&bytes[..prefix], len)?
                 {
                     pixel_count = Some(count);
-                    pixel_table = Some(crate::pixelsum::LocatedTable {
-                        first: input.at - prefix as u64 + offset as u64,
-                        count,
-                        algo,
-                    });
-                    pixel_expected = crate::Digest::from_bytes(
-                        algo,
-                        bytes
-                            .get(offset..offset + algo.width())
-                            .ok_or(Error::Corrupt("short pSUM"))?,
-                    );
-                    pixel_status = crate::PixelChecksumStatus::Pending;
+                    if algo.is_supported(session.hash_provider())? {
+                        pixel_version = Some(version);
+                        pixel_table = Some(crate::pixelsum::LocatedTable {
+                            first: input.at - prefix as u64 + offset as u64,
+                            count,
+                            algo,
+                            version,
+                        });
+                        pixel_expected = crate::Digest::from_bytes(
+                            algo,
+                            bytes
+                                .get(offset..offset + algo.width())
+                                .ok_or(Error::Corrupt("short pSUM"))?,
+                        );
+                        pixel_status = crate::PixelChecksumStatus::Pending;
+                    }
                 }
             }
             if kind == chunks::Kind::Anim {
@@ -488,11 +501,13 @@ impl<R: ReadAt> IndexedFile<R> {
                     &setup,
                     session,
                 )?);
-                let context = super::SetupContext::from_image_declaration(
+                let context = super::SetupContext::from_image_declaration_for_checks(
                     &parsed.header.info,
                     crate::Coding::Lossy,
                     Some(color),
                     &setup,
+                    semantic.checks.as_deref(),
+                    session.hash_provider(),
                 )?;
                 Root::Lossy {
                     setup: semantic,
@@ -656,16 +671,20 @@ impl<R: ReadAt> IndexedFile<R> {
             mode.locate_icc(tag, &bytes[..prefix], input.at - prefix as u64, len);
             if tag == crate::pixelsum::PSUM {
                 pixel_status = crate::PixelChecksumStatus::Unsupported;
-                if let Some((count, offset, algo)) = crate::pixelsum::prefix(&bytes[..prefix], len)?
+                if let Some((count, offset, algo, version)) =
+                    crate::pixelsum::prefix(&bytes[..prefix], len)?
                 {
                     pixel_count = Some(count);
-                    pixel_expected = crate::Digest::from_bytes(
-                        algo,
-                        bytes
-                            .get(offset..offset + algo.width())
-                            .ok_or(Error::Corrupt("short pSUM"))?,
-                    );
-                    pixel_status = crate::PixelChecksumStatus::Pending;
+                    if algo.is_supported(session.hash_provider())? {
+                        pixel_version = Some(version);
+                        pixel_expected = crate::Digest::from_bytes(
+                            algo,
+                            bytes
+                                .get(offset..offset + algo.width())
+                                .ok_or(Error::Corrupt("short pSUM"))?,
+                        );
+                        pixel_status = crate::PixelChecksumStatus::Pending;
+                    }
                 }
             }
             if kind == chunks::Kind::Anim {
@@ -685,6 +704,7 @@ impl<R: ReadAt> IndexedFile<R> {
         }
         if !session.verifies_bitmap_checks() && pixel_status != crate::PixelChecksumStatus::Absent {
             pixel_expected = None;
+            pixel_version = None;
             pixel_table = None;
             pixel_status = crate::PixelChecksumStatus::Skipped;
         }
@@ -730,7 +750,7 @@ impl<R: ReadAt> IndexedFile<R> {
                     usize::try_from(count).map_err(|_| Error::TooLarge)?,
                     &table_memory,
                 )?;
-                if pieces.set_table(&table)? {
+                if pieces.set_table_with_provider(&table, session.hash_provider())? {
                     Some(FileCheck {
                         pieces,
                         opened: input.used.take().unwrap_or_default(),
@@ -768,6 +788,7 @@ impl<R: ReadAt> IndexedFile<R> {
             checksum_chunk: checksum,
             sequence_defaults,
             pixel_expected,
+            pixel_version,
             pixel_table,
             pixel_status,
         };
@@ -886,8 +907,12 @@ impl<R: ReadAt> IndexedFile<R> {
     }
     pub(crate) fn pixel_checksum(
         &self,
-    ) -> (Option<crate::Digest>, Option<crate::pixelsum::LocatedTable>) {
-        (self.pixel_expected, self.pixel_table)
+    ) -> (
+        Option<crate::Digest>,
+        Option<crate::pixelsum::Version>,
+        Option<crate::pixelsum::LocatedTable>,
+    ) {
+        (self.pixel_expected, self.pixel_version, self.pixel_table)
     }
     pub(crate) fn read_verified_at<C: Fn() -> bool + Sync>(
         &mut self,
@@ -955,26 +980,26 @@ impl<R: ReadAt> IndexedFile<R> {
         stride: usize,
         session: &DecodeSession<C>,
     ) -> Result<(), Error> {
-        if let Some(expected) = self.pixel_expected {
-            self.pixel_status = crate::PixelChecksumStatus::Pending;
+        if let (Some(expected), Some(version)) = (self.pixel_expected, self.pixel_version) {
+            let table =
+                crate::pixelsum::Table::Known(expected.as_bytes(), expected.algorithm(), version);
+            self.pixel_status = table.status_with_provider(session.hash_provider());
             if !session.verifies_bitmap_checks() {
                 return Ok(());
             }
             let info = &self.header.info;
             if rect == crate::planes::Rect::new(0, 0, info.width, info.height) {
                 session.admission().pixel_checksum(info)?;
-                let got = crate::pixelsum::digest_checked(
-                    expected.algorithm(),
-                    info,
+                if table.verify_checked_with_provider(
                     0,
+                    info,
                     pixels,
                     stride,
-                    &mut || session.adapter_work(64 * 1024),
-                )?;
-                if got != expected {
-                    return Err(crate::pixelsum::MISMATCH);
+                    session.hash_provider(),
+                    || session.adapter_work(64 * 1024),
+                )? {
+                    self.pixel_status = crate::PixelChecksumStatus::Verified;
                 }
-                self.pixel_status = crate::PixelChecksumStatus::Verified;
             }
         }
         Ok(())

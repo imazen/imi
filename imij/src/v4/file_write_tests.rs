@@ -357,8 +357,8 @@ fn checked_forward_files_preserve_pixels_scratch_prefixes_and_sparse_checksums()
     use crate::stream_encode::ChecksummedGroupConfig;
     for quick in [false, true] {
         for algorithm in [
-            crate::HashAlgorithm::Xxh3_64,
             crate::HashAlgorithm::Xxh3_128,
+            crate::HashAlgorithm::Blake3_256,
         ] {
             for piece_log2 in [10, 20] {
                 let info = ImageInfo::new(41, 31, Channels::Rgba, SampleType::U16);

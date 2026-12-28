@@ -304,11 +304,13 @@ impl<'s, C: Fn() -> bool + Sync> LossyGroupDecoder<'s, C> {
         let body = r.bytes_len(length)?;
         session.v4_setup(r.pos)?;
         let setup = Arc::new(LossySetup::read(info, color, declared, body, session)?);
-        let context = SetupContext::from_image_declaration(
+        let context = SetupContext::from_image_declaration_for_checks(
             &stored_info,
             crate::Coding::Lossy,
             Some(color),
             body,
+            setup.checks.as_deref(),
+            session.hash_provider(),
         )?;
         crate::trace::exit_addr(r.mark());
         let storage = DirectoryPrefix::read(&input[r.pos..], session)?;

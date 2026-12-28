@@ -1,5 +1,6 @@
 use crate::EntryMetadata;
-use imij::{Digest, HashAlgorithm};
+use crate::commit::MAX_COMMIT_META_BYTES;
+use imij::{Digest, HashAlgorithm, HashProvider, Hasher};
 use std::io::{self, ErrorKind};
 use std::sync::Arc;
 
@@ -7,13 +8,43 @@ pub(crate) const FANOUT: usize = 128;
 pub(crate) const LEAF: usize = 256;
 pub(crate) const MAX_PAGE: usize = 64 * 1024;
 pub(crate) const PACKED_PAGE: u8 = 8;
-/// Version 2 footer: fixed 32-byte digest slots and the algorithm id.
-pub(crate) const FOOTER: usize = 136;
-pub(crate) const MAGIC: &[u8; 8] = b"IMIJSET\x02";
+pub(crate) const TOMBSTONE_LEAF_KIND: u8 = 9;
+
+/// Version 3 footer: variable-length full-width body + full-width footer digest + 16-byte EOF trailer.
+pub(crate) const MAGIC_V3: &[u8; 8] = b"IMIJSET\x03";
+pub(crate) const TRAILER_V3: usize = 16;
+pub(crate) const MIN_FOOTER_V3: usize = 68;
+pub(crate) const MAX_FOOTER_V3: usize = 1024;
+pub(crate) const FLAG_COMMIT_META: u32 = 1 << 0;
+
 pub(crate) const NONE: u64 = u64::MAX;
 
 pub(crate) fn bad(message: &'static str) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, message)
+}
+
+pub(crate) fn hash_err(error: imij::Error) -> io::Error {
+    match error {
+        imij::Error::Unsupported(msg) => io::Error::new(ErrorKind::Unsupported, msg),
+        other => io::Error::new(ErrorKind::InvalidData, other),
+    }
+}
+
+pub(crate) fn hash_parts(
+    algo: HashAlgorithm,
+    parts: &[&[u8]],
+    provider: Option<&dyn HashProvider>,
+) -> io::Result<Digest> {
+    let mut h = Hasher::try_new(algo, provider).map_err(hash_err)?;
+    for part in parts {
+        h.update(part).map_err(hash_err)?;
+    }
+    h.finish().map_err(hash_err)
+}
+
+pub(crate) fn zero_digest(algo: HashAlgorithm) -> Digest {
+    let zeros = [0u8; Digest::MAX_RESULT_WIDTH];
+    Digest::from_bytes(algo, &zeros[..algo.width()]).expect("valid zero digest")
 }
 
 /// Compact `O(n log n)` unstable heapsort over an arbitrary slice without
@@ -50,70 +81,11 @@ pub(crate) fn sort_slice_by<T>(s: &mut [T], less: fn(&T, &T) -> bool) {
 
 pub(crate) const SLOT: usize = Digest::MAX_WIDTH;
 
-pub(crate) fn digest_slot(digest: Digest) -> [u8; SLOT] {
-    let width = digest.algorithm().width().min(SLOT);
-    let mut slot = [0; SLOT];
-    slot[..width].copy_from_slice(&digest.as_bytes()[..width]);
-    slot
-}
-
-/// Check a fixed archive slot against a complete digest. Short digests
-/// require canonical zero padding. Wide digests store a prefix.
-pub(crate) fn slot_matches(slot: &[u8], digest: Digest) -> bool {
-    let width = digest.algorithm().width().min(SLOT);
-    slot.len() == SLOT
-        && slot[width..].iter().all(|&byte| byte == 0)
-        && digest.matches_prefix(&slot[..width])
-}
-
-/// Child nodes carry complete digests. A root read from a footer can
-/// only have the prefix that fits in its slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PageHash {
-    Full(Digest),
-    Prefix {
-        algorithm: HashAlgorithm,
-        bytes: [u8; SLOT],
-    },
-}
-
-impl From<Digest> for PageHash {
-    fn from(digest: Digest) -> Self {
-        Self::Full(digest)
-    }
-}
-
-impl PageHash {
-    fn from_slot(algorithm: HashAlgorithm, bytes: [u8; SLOT]) -> io::Result<Self> {
-        if algorithm.width() > SLOT {
-            Ok(Self::Prefix { algorithm, bytes })
-        } else {
-            Digest::from_slot(algorithm, &bytes)
-                .map(Self::Full)
-                .ok_or_else(|| bad("archive footer root digest padding"))
-        }
-    }
-
-    fn slot(self) -> [u8; SLOT] {
-        match self {
-            Self::Full(digest) => digest_slot(digest),
-            Self::Prefix { bytes, .. } => bytes,
-        }
-    }
-
-    pub(crate) fn matches(self, digest: Digest) -> bool {
-        match self {
-            Self::Full(expected) => expected == digest,
-            Self::Prefix { algorithm, bytes } => {
-                algorithm == digest.algorithm() && digest.matches_prefix(&bytes)
-            }
-        }
-    }
-}
 pub(crate) fn add(a: u64, b: u64) -> io::Result<u64> {
     a.checked_add(b)
         .ok_or_else(|| bad("archive offset overflow"))
 }
+
 pub(crate) fn put(out: &mut Vec<u8>, mut n: u64) {
     while n >= 128 {
         out.push((n as u8 & 127) | 128);
@@ -121,6 +93,7 @@ pub(crate) fn put(out: &mut Vec<u8>, mut n: u64) {
     }
     out.push(n as u8);
 }
+
 pub(crate) struct Cursor<'a>(pub &'a [u8]);
 impl<'a> Cursor<'a> {
     pub fn take(&mut self, n: usize) -> io::Result<&'a [u8]> {
@@ -141,7 +114,6 @@ impl<'a> Cursor<'a> {
     pub fn digest(&mut self, algo: HashAlgorithm) -> io::Result<Digest> {
         Digest::from_bytes(algo, self.take(algo.width())?).ok_or_else(|| bad("index digest"))
     }
-    /// A 32-byte digest slot: `algo.width()` bytes then zeros.
     pub fn var(&mut self) -> io::Result<u64> {
         let mut n = 0;
         for shift in (0..70).step_by(7) {
@@ -187,7 +159,7 @@ pub struct Summary {
 }
 
 /// An immutable indexed byte range. Keys are unsigned 64-bit application IDs.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct Entry {
     pub(crate) owner: Option<Arc<()>>,
     pub(crate) key: u64,
@@ -196,6 +168,18 @@ pub struct Entry {
     pub(crate) head: u64,
     pub(crate) checksum: Digest,
     pub(crate) fields: crate::BlobMetadata,
+    pub(crate) tombstone: bool,
+}
+impl PartialEq for Entry {
+    fn eq(&self, other: &Self) -> bool {
+        self.key == other.key
+            && self.offset == other.offset
+            && self.length == other.length
+            && self.head == other.head
+            && self.checksum == other.checksum
+            && self.fields == other.fields
+            && self.tombstone == other.tombstone
+    }
 }
 impl Entry {
     /// The published access profile and split policy, if this entry is governed.
@@ -206,6 +190,24 @@ impl Entry {
     pub(crate) fn bind(mut self, owner: &Arc<()>) -> Self {
         self.owner = Some(Arc::clone(owner));
         self
+    }
+
+    pub(crate) fn unbind(mut self) -> Self {
+        self.owner = None;
+        self
+    }
+
+    pub(crate) fn tombstone(key: u64, algo: HashAlgorithm) -> Self {
+        Self {
+            owner: None,
+            key,
+            offset: 0,
+            length: 0,
+            head: 0,
+            checksum: zero_digest(algo),
+            fields: crate::BlobMetadata::default(),
+            tombstone: true,
+        }
     }
 
     pub fn key(&self) -> u64 {
@@ -223,7 +225,7 @@ impl Entry {
     pub fn head_size(&self) -> u64 {
         self.head
     }
-    /// The blob's digest, under the segment's algorithm.
+    /// The blob's full-width digest under the segment's algorithm.
     pub fn checksum(&self) -> Digest {
         self.checksum
     }
@@ -235,16 +237,17 @@ impl Entry {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Node {
     pub max: Option<u64>,
     pub offset: u64,
     pub len: u64,
-    pub hash: PageHash,
+    pub hash: Digest,
     pub bounds: Option<Bounds>,
     pub cicp_bounds: Option<CicpBounds>,
     pub filename_bounds: Option<FilenameBounds>,
 }
+
 /// Conservative first-16-byte UTF-8 prefix range. Exact equality is checked
 /// at the leaf; prefixes that collide only cause extra page reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,12 +266,19 @@ impl FilenameBounds {
         u128::from_be_bytes(prefix)
     }
     pub fn from_entries(entries: &[Entry]) -> Option<Self> {
-        let first = Self::key(entries.first()?.fields.metadata.filename());
+        if entries.is_empty() {
+            return None;
+        }
+        let mut live = entries.iter().filter(|e| !e.tombstone);
+        let Some(first_entry) = live.next() else {
+            return Some(Self { min: 0, max: 0 });
+        };
+        let first = Self::key(first_entry.fields.metadata.filename());
         let mut out = Self {
             min: first,
             max: first,
         };
-        for entry in &entries[1..] {
+        for entry in live {
             let key = Self::key(entry.fields.metadata.filename());
             out.min = out.min.min(key);
             out.max = out.max.max(key);
@@ -301,6 +311,7 @@ impl FilenameBounds {
         self.min <= key && key <= self.max
     }
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CicpBounds {
     pub min: u32,
@@ -318,12 +329,19 @@ impl CicpBounds {
         })
     }
     pub fn from_entries(entries: &[Entry]) -> Option<Self> {
-        let first = Self::key(entries.first()?.fields.summary.cicp);
+        if entries.is_empty() {
+            return None;
+        }
+        let mut live = entries.iter().filter(|e| !e.tombstone);
+        let Some(first_entry) = live.next() else {
+            return Some(Self { min: 0, max: 0 });
+        };
+        let first = Self::key(first_entry.fields.summary.cicp);
         let mut out = Self {
             min: first,
             max: first,
         };
-        for entry in &entries[1..] {
+        for entry in live {
             let key = Self::key(entry.fields.summary.cicp);
             out.min = out.min.min(key);
             out.max = out.max.max(key);
@@ -356,6 +374,7 @@ impl CicpBounds {
         self.min <= key && key <= self.max
     }
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Bounds {
     pub width_min: u32,
@@ -365,14 +384,25 @@ pub(crate) struct Bounds {
 }
 impl Bounds {
     pub fn from_entries(entries: &[Entry]) -> Option<Self> {
-        let first = entries.first()?;
+        if entries.is_empty() {
+            return None;
+        }
+        let mut live = entries.iter().filter(|e| !e.tombstone);
+        let Some(first) = live.next() else {
+            return Some(Self {
+                width_min: 0,
+                width_max: 0,
+                height_min: 0,
+                height_max: 0,
+            });
+        };
         let mut out = Self {
             width_min: first.fields.summary.width,
             width_max: first.fields.summary.width,
             height_min: first.fields.summary.height,
             height_max: first.fields.summary.height,
         };
-        for entry in &entries[1..] {
+        for entry in live {
             out.include(entry.fields.summary.width, entry.fields.summary.height);
         }
         Some(out)
@@ -424,22 +454,20 @@ impl Bounds {
             && height.0 <= self.height_max
     }
 }
+
 impl Node {
-    pub fn write(self, out: &mut Vec<u8>) {
+    pub fn write(&self, out: &mut Vec<u8>) {
         for n in [self.max.expect("child maximum"), self.offset, self.len] {
             out.extend_from_slice(&n.to_le_bytes());
         }
-        let PageHash::Full(hash) = self.hash else {
-            unreachable!("writer child nodes carry full digests");
-        };
-        out.extend_from_slice(hash.as_bytes());
+        out.extend_from_slice(self.hash.as_bytes());
     }
     pub fn read(c: &mut Cursor<'_>, algo: HashAlgorithm) -> io::Result<Self> {
         Ok(Self {
             max: Some(c.fixed()?),
             offset: c.fixed()?,
             len: c.fixed()?,
-            hash: c.digest(algo)?.into(),
+            hash: c.digest(algo)?,
             bounds: None,
             cicp_bounds: None,
             filename_bounds: None,
@@ -447,7 +475,15 @@ impl Node {
     }
 }
 
-/// A committed archive generation. Obtained by reading or finishing a writer.
+/// Authenticated byte location of a v3 `commit_meta` CBOR blob.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CommitMetaRef {
+    pub offset: u64,
+    pub len: u64,
+    pub digest: Digest,
+}
+
+/// A committed `IMIJSET\x03` archive generation. Obtained by reading or finishing a writer.
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     pub(crate) end: u64,
@@ -456,125 +492,337 @@ pub struct Snapshot {
     pub(crate) entries: u64,
     pub(crate) level: u8,
     pub(crate) generation: u64,
-    /// The digest algorithm of this generation's pages and blobs.
+    /// The digest algorithm of this generation's pages, blobs, and footer.
     pub(crate) algo: HashAlgorithm,
+    pub(crate) footer_len: u64,
+    /// Full-width digest of this generation's footer.
+    pub(crate) footer_digest: Digest,
+    /// Hash-chain link to the preceding footer's raw bytes (present on generations > 1).
+    pub(crate) prev_footer_digest: Option<Digest>,
+    /// Optional authenticated `commit_meta` blob location.
+    pub(crate) commit_meta: Option<CommitMetaRef>,
+    /// Exact raw bytes of this footer so subsequent appends can hash-chain onto it under any algorithm.
+    pub(crate) raw_footer: Arc<[u8]>,
 }
+
 impl Snapshot {
+    /// Archive container format version (`3` for `IMIJSET\x03`).
+    pub fn format_version(&self) -> u8 {
+        3
+    }
     pub fn end(&self) -> u64 {
         self.end
     }
-    /// The digest algorithm of this generation's pages and blobs.
+    /// Committed end offset of the immediately preceding generation, if any.
+    pub fn previous_end(&self) -> Option<u64> {
+        (self.previous != NONE).then_some(self.previous)
+    }
+    /// The digest algorithm of this generation's pages, blobs, and footer.
     pub fn algorithm(&self) -> HashAlgorithm {
         self.algo
     }
-    /// This footer's length in bytes (always 136 for version 2).
+    /// This footer's self-describing length in bytes (`68..=1024`).
     pub fn footer_len(&self) -> u64 {
-        FOOTER as u64
+        self.footer_len
+    }
+    /// Full-width digest of this generation's footer (uniquely identifies this commit).
+    pub fn footer_digest(&self) -> Digest {
+        self.footer_digest
+    }
+    /// Full-width hash-chain digest of the preceding generation's raw footer bytes
+    /// (always `Some` on generations `> 1`, `None` on generation 1).
+    pub fn prev_footer_digest(&self) -> Option<Digest> {
+        self.prev_footer_digest
+    }
+    /// Whether this generation carries an authenticated `commit_meta` CBOR blob.
+    pub fn has_commit_metadata(&self) -> bool {
+        self.commit_meta.is_some()
+    }
+    /// Byte length of this generation's `commit_meta` blob, if present.
+    pub fn commit_metadata_len(&self) -> Option<u64> {
+        self.commit_meta.map(|m| m.len)
+    }
+    /// Full-width digest of this generation's `commit_meta` blob, if present.
+    pub fn commit_metadata_digest(&self) -> Option<Digest> {
+        self.commit_meta.map(|m| m.digest)
+    }
+    /// Full-width digest of this generation's root index page.
+    pub fn root_digest(&self) -> Digest {
+        self.root.hash
     }
     /// The committed bytes before this footer.
     pub(crate) fn before(&self) -> u64 {
-        self.end - self.footer_len()
+        self.end - self.footer_len
     }
-    /// Entries in this append segment, including keys that replace older keys.
+    /// Entries in this append segment, including replacements and tombstones.
     pub fn segment_entries(&self) -> u64 {
         self.entries
     }
     pub fn generation(&self) -> u64 {
         self.generation
     }
-    /// The version 2 footer: magic, end, previous, root offset, root length,
-    /// root digest (32-byte slot), entries, level, generation, algorithm id
-    /// (padded to 8), then the footer's own digest (32-byte slot) of the
-    /// 104 bytes before it.
-    pub(crate) fn encode(&self) -> io::Result<Vec<u8>> {
-        let mut out = MAGIC.to_vec();
-        for n in [self.end, self.previous, self.root.offset, self.root.len] {
-            out.extend_from_slice(&n.to_le_bytes());
+
+    /// Encode a v3 (`IMIJSET\x03`) footer starting at byte offset `at`, returning
+    /// the finalized [`Snapshot`] and raw footer bytes to write.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn build_v3(
+        at: u64,
+        previous: u64,
+        root: Node,
+        entries: u64,
+        level: u8,
+        generation: u64,
+        algo: HashAlgorithm,
+        prev_footer_digest: Option<Digest>,
+        commit_meta: Option<CommitMetaRef>,
+        provider: Option<&dyn HashProvider>,
+    ) -> io::Result<(Self, Vec<u8>)> {
+        if (generation == 1) != (previous == NONE)
+            || (previous == NONE) != prev_footer_digest.is_none()
+        {
+            return Err(bad("v3 footer generation/chain invariant"));
         }
-        out.extend_from_slice(&self.root.hash.slot());
-        for n in [self.entries, u64::from(self.level), self.generation] {
-            out.extend_from_slice(&n.to_le_bytes());
+        let mut flags = 0u32;
+        if commit_meta.is_some() {
+            flags |= FLAG_COMMIT_META;
         }
-        out.push(self.algo.wire());
-        out.extend_from_slice(&[0; 7]);
-        out.extend_from_slice(&digest_slot(self.algo.digest(&out)));
-        debug_assert_eq!(out.len(), FOOTER);
-        Ok(out)
+        let width = algo.width();
+        let body_len = 6 * 8
+            + 2
+            + width
+            + if prev_footer_digest.is_some() {
+                width
+            } else {
+                0
+            }
+            + if commit_meta.is_some() { 16 + width } else { 0 };
+        let footer_len = body_len + width + TRAILER_V3;
+        if !(MIN_FOOTER_V3..=MAX_FOOTER_V3).contains(&footer_len) {
+            return Err(bad("v3 footer length out of bounds"));
+        }
+        let end = add(at, footer_len as u64)?;
+        let mut body = Vec::with_capacity(body_len);
+        for n in [end, previous, root.offset, root.len, entries, generation] {
+            body.extend_from_slice(&n.to_le_bytes());
+        }
+        body.push(level);
+        body.push(algo.wire());
+        body.extend_from_slice(root.hash.as_bytes());
+        if let Some(prev_digest) = prev_footer_digest {
+            if prev_digest.algorithm() != algo {
+                return Err(bad("v3 prev_footer_digest algorithm mismatch"));
+            }
+            body.extend_from_slice(prev_digest.as_bytes());
+        }
+        if let Some(cm) = commit_meta {
+            if cm.digest.algorithm() != algo {
+                return Err(bad("v3 commit_meta digest algorithm mismatch"));
+            }
+            body.extend_from_slice(&cm.offset.to_le_bytes());
+            body.extend_from_slice(&cm.len.to_le_bytes());
+            body.extend_from_slice(cm.digest.as_bytes());
+        }
+        debug_assert_eq!(body.len(), body_len);
+
+        let mut trailer = [0u8; TRAILER_V3];
+        trailer[..8].copy_from_slice(MAGIC_V3);
+        trailer[8..12].copy_from_slice(&(footer_len as u32).to_le_bytes());
+        trailer[12..16].copy_from_slice(&flags.to_le_bytes());
+
+        let footer_digest = hash_parts(algo, &[&body, &trailer], provider)?;
+        let mut out = Vec::with_capacity(footer_len);
+        out.extend_from_slice(&body);
+        out.extend_from_slice(footer_digest.as_bytes());
+        out.extend_from_slice(&trailer);
+        debug_assert_eq!(out.len(), footer_len);
+
+        let raw_footer: Arc<[u8]> = Arc::from(out.as_slice());
+        let snapshot = Self {
+            end,
+            previous,
+            root,
+            entries,
+            level,
+            generation,
+            algo,
+            footer_len: footer_len as u64,
+            footer_digest,
+            prev_footer_digest,
+            commit_meta,
+            raw_footer,
+        };
+        Ok((snapshot, out))
     }
-    pub(crate) fn parse(bytes: &[u8], at: u64) -> io::Result<Self> {
-        if bytes.len() != FOOTER || !bytes.starts_with(MAGIC) {
-            return Err(bad("archive footer magic/version"));
+
+    /// Inspect the trailing bytes of a committed `IMIJSET\x03` archive or generation
+    /// and return the exact raw footer slice. Fails closed on retired v1 and v2 footers.
+    pub(crate) fn locate_tail_footer(tail: &[u8]) -> io::Result<&[u8]> {
+        if tail.len() >= TRAILER_V3 {
+            let trailer = &tail[tail.len() - TRAILER_V3..];
+            if &trailer[..8] == MAGIC_V3 {
+                let len = u32::from_le_bytes(trailer[8..12].try_into().unwrap()) as usize;
+                if !(MIN_FOOTER_V3..=MAX_FOOTER_V3).contains(&len) || len > tail.len() {
+                    return Err(bad("archive v3 footer length out of bounds"));
+                }
+                return Ok(&tail[tail.len() - len..]);
+            }
         }
-        let mut c = Cursor(&bytes[8..]);
-        let end = c.fixed()?;
-        let previous = c.fixed()?;
-        let (root_offset, root_len) = (c.fixed()?, c.fixed()?);
-        let slot: [u8; Digest::MAX_WIDTH] = c.take(Digest::MAX_WIDTH)?.try_into().unwrap();
-        let entries = c.fixed()?;
-        let level = c.fixed()?;
-        let generation = c.fixed()?;
-        let id = c.take(8)?;
-        let Some(algo) = HashAlgorithm::from_wire(id[0]) else {
+        if tail.len() >= 136 && tail[tail.len() - 136..].starts_with(b"IMIJSET\x02") {
             return Err(io::Error::new(
                 ErrorKind::Unsupported,
-                format!(
-                    "archive digest algorithm ID {} is not supported by this build",
-                    id[0]
-                ),
+                "archive v2 (IMIJSET\\x02) is retired; rewrite to v3 with imij_set::rewrite_v2_to_v3 or `imij-set upgrade-v2`",
+            ));
+        }
+        Err(bad("archive footer magic/version"))
+    }
+
+    /// Parse a trailing buffer ending at byte offset `end` (`IMIJSET\x03` only).
+    pub(crate) fn parse_tail_with_provider(
+        tail: &[u8],
+        end: u64,
+        provider: Option<&dyn HashProvider>,
+    ) -> io::Result<Self> {
+        let raw = Self::locate_tail_footer(tail)?;
+        let at = end
+            .checked_sub(raw.len() as u64)
+            .ok_or_else(|| bad("archive footer offset underflow"))?;
+        Self::parse_v3_with_provider(raw, at, provider)
+    }
+
+    pub(crate) fn parse_v3_with_provider(
+        bytes: &[u8],
+        at: u64,
+        provider: Option<&dyn HashProvider>,
+    ) -> io::Result<Self> {
+        if !(MIN_FOOTER_V3..=MAX_FOOTER_V3).contains(&bytes.len()) {
+            return Err(bad("archive v3 footer length"));
+        }
+        let trailer = &bytes[bytes.len() - TRAILER_V3..];
+        if &trailer[..8] != MAGIC_V3 {
+            return Err(bad("archive v3 footer magic"));
+        }
+        let declared_len = u32::from_le_bytes(trailer[8..12].try_into().unwrap()) as usize;
+        let flags = u32::from_le_bytes(trailer[12..16].try_into().unwrap());
+        if declared_len != bytes.len() {
+            return Err(bad("archive v3 footer length mismatch"));
+        }
+        if flags & !FLAG_COMMIT_META != 0 {
+            return Err(bad("archive v3 footer unknown flags"));
+        }
+        let has_commit_meta = (flags & FLAG_COMMIT_META) != 0;
+
+        let payload = &bytes[..bytes.len() - TRAILER_V3];
+        let mut c = Cursor(payload);
+        let end = c.fixed()?;
+        let previous = c.fixed()?;
+        let root_offset = c.fixed()?;
+        let root_len = c.fixed()?;
+        let entries = c.fixed()?;
+        let generation = c.fixed()?;
+        let level = c.byte()?;
+        let wire_algo = c.byte()?;
+
+        // Check cheap fixed-offset structural bounds before algorithm dispatch
+        // or hashing so random `IMIJSET\x03` magic bytes inside blob payloads
+        // fail immediately as InvalidData during `Reader::recover` without
+        // triggering false Unsupported errors or wasted hash work.
+        if end != add(at, bytes.len() as u64)?
+            || level > 15
+            || generation == 0
+            || (generation == 1) != (previous == NONE)
+            || (previous != NONE && (previous >= at || previous < MIN_FOOTER_V3 as u64))
+            || root_len < 4
+            || root_len > MAX_PAGE as u64
+            || add(root_offset, root_len)? > at
+        {
+            return Err(bad("archive footer bounds/checksum"));
+        }
+
+        let Some(algo) = HashAlgorithm::from_wire(wire_algo) else {
+            return Err(io::Error::new(
+                ErrorKind::Unsupported,
+                format!("archive digest algorithm ID {wire_algo} is not supported by this build"),
             ));
         };
-        if id[1..] != [0; 7] {
-            return Err(bad("archive footer reserved bytes"));
+        let width = algo.width();
+        let root_digest = c.digest(algo)?;
+        let prev_footer_digest = if previous != NONE {
+            Some(c.digest(algo)?)
+        } else {
+            None
+        };
+        let commit_meta = if has_commit_meta {
+            let offset = c.fixed()?;
+            let len = c.fixed()?;
+            let digest = c.digest(algo)?;
+            if len == 0 || len > MAX_COMMIT_META_BYTES as u64 || add(offset, len)? > at {
+                return Err(bad("archive footer bounds/checksum"));
+            }
+            Some(CommitMetaRef {
+                offset,
+                len,
+                digest,
+            })
+        } else {
+            None
+        };
+        // Remaining bytes in `c` must be the exact trailing footer_digest.
+        if c.0.len() != width {
+            return Err(bad("archive v3 footer body length mismatch"));
         }
-        let root_hash = PageHash::from_slot(algo, slot)?;
-        let hash = c.take(SLOT)?;
-        let checked = slot_matches(hash, algo.digest(&bytes[..FOOTER - SLOT]));
+        let body_len = payload.len() - width;
+        let stored_footer_digest = c.digest(algo)?;
         c.end()?;
+
+        let computed = hash_parts(algo, &[&payload[..body_len], trailer], provider)?;
+        if computed != stored_footer_digest {
+            return Err(bad("archive footer bounds/checksum"));
+        }
+
         let root = Node {
             max: None,
             offset: root_offset,
             len: root_len,
-            hash: root_hash,
+            hash: root_digest,
             bounds: None,
             cicp_bounds: None,
             filename_bounds: None,
         };
-        if end != add(at, FOOTER as u64)?
-            || level > 15
-            || generation == 0
-            || (previous != NONE && (previous >= at || previous < FOOTER as u64))
-            || root.len < 4
-            || root.len > MAX_PAGE as u64
-            || add(root.offset, root.len)? > at
-            || !checked
-        {
-            return Err(bad("archive footer bounds/checksum"));
-        }
         Ok(Self {
             end,
             previous,
             root,
             entries,
-            level: level as u8,
+            level,
             generation,
             algo,
+            footer_len: bytes.len() as u64,
+            footer_digest: stored_footer_digest,
+            prev_footer_digest,
+            commit_meta,
+            raw_footer: Arc::from(bytes),
         })
     }
 }
 
 pub(crate) fn leaf(entries: &[Entry]) -> Vec<u8> {
-    let extended = entries.iter().any(|e| {
-        e.fields.summary.cicp.is_some()
-            || e.fields.summary.image_count.is_some()
-            || !e.fields.metadata.is_empty()
-    });
+    let has_tombstone = entries.iter().any(|e| e.tombstone);
+    let extended = has_tombstone
+        || entries.iter().any(|e| {
+            e.fields.summary.cicp.is_some()
+                || e.fields.summary.image_count.is_some()
+                || !e.fields.metadata.is_empty()
+        });
     let governed = entries.iter().any(|e| {
-        e.fields
-            .metadata
-            .attributes()
-            .contains_key(crate::policy::PROFILE)
+        !e.tombstone
+            && e.fields
+                .metadata
+                .attributes()
+                .contains_key(crate::policy::PROFILE)
     });
-    let kind = if governed {
+    let kind = if has_tombstone {
+        TOMBSTONE_LEAF_KIND
+    } else if governed {
         crate::policy::LEAF_KIND
     } else if extended {
         2
@@ -583,43 +831,67 @@ pub(crate) fn leaf(entries: &[Entry]) -> Vec<u8> {
     };
     let mut out = vec![kind, 0];
     out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-    // Six basic columns, plus two optional metadata columns; keys/offsets delta-coded.
-    let mut cols: [Vec<u8>; 8] = std::array::from_fn(|_| Vec::new());
+    // Six basic columns, two optional metadata columns, plus optional tombstone flag column.
+    let mut cols: [Vec<u8>; 9] = std::array::from_fn(|_| Vec::new());
     let (mut key, mut offset) = (0, 0);
     for e in entries {
         put(&mut cols[0], e.key - key);
         key = e.key;
-        put(&mut cols[1], e.offset - offset);
-        offset = e.offset;
-        put(&mut cols[2], e.length);
-        put(&mut cols[3], e.head);
-        cols[4].extend_from_slice(e.checksum.as_bytes());
-        put(&mut cols[5], u64::from(e.fields.summary.width));
-        put(&mut cols[5], u64::from(e.fields.summary.height));
-        cols[5].extend_from_slice(&[
-            e.fields.summary.channels,
-            e.fields.summary.sample,
-            e.fields.summary.coding,
-        ]);
-        put(&mut cols[5], e.fields.summary.features);
-        if extended {
-            cols[6].push(u8::from(e.fields.summary.cicp.is_some()));
-            if let Some(c) = e.fields.summary.cicp {
-                cols[6].extend_from_slice(&[
-                    c.color_primaries,
-                    c.transfer_characteristics,
-                    c.matrix_coefficients,
-                    u8::from(c.full_range),
-                ]);
+        if e.tombstone {
+            put(&mut cols[1], 0);
+            put(&mut cols[2], 0);
+            put(&mut cols[3], 0);
+            cols[4].extend_from_slice(e.checksum.as_bytes());
+            put(&mut cols[5], 0);
+            put(&mut cols[5], 0);
+            cols[5].extend_from_slice(&[0, 0, 0]);
+            put(&mut cols[5], 0);
+            cols[6].push(0);
+            put(&mut cols[6], 0);
+            put(&mut cols[7], 0);
+            cols[8].push(1);
+        } else {
+            put(&mut cols[1], e.offset - offset);
+            offset = e.offset;
+            put(&mut cols[2], e.length);
+            put(&mut cols[3], e.head);
+            cols[4].extend_from_slice(e.checksum.as_bytes());
+            put(&mut cols[5], u64::from(e.fields.summary.width));
+            put(&mut cols[5], u64::from(e.fields.summary.height));
+            cols[5].extend_from_slice(&[
+                e.fields.summary.channels,
+                e.fields.summary.sample,
+                e.fields.summary.coding,
+            ]);
+            put(&mut cols[5], e.fields.summary.features);
+            if extended {
+                cols[6].push(u8::from(e.fields.summary.cicp.is_some()));
+                if let Some(c) = e.fields.summary.cicp {
+                    cols[6].extend_from_slice(&[
+                        c.color_primaries,
+                        c.transfer_characteristics,
+                        c.matrix_coefficients,
+                        u8::from(c.full_range),
+                    ]);
+                }
+                put(&mut cols[6], e.fields.summary.image_count.unwrap_or(0));
+                let metadata =
+                    crate::metadata::encode(&e.fields.metadata).expect("writer validated metadata");
+                put(&mut cols[7], metadata.len() as u64);
+                cols[7].extend_from_slice(&metadata);
             }
-            put(&mut cols[6], e.fields.summary.image_count.unwrap_or(0));
-            let metadata =
-                crate::metadata::encode(&e.fields.metadata).expect("writer validated metadata");
-            put(&mut cols[7], metadata.len() as u64);
-            cols[7].extend_from_slice(&metadata);
+            if has_tombstone {
+                cols[8].push(0);
+            }
         }
     }
-    let columns = if extended { 8 } else { 6 };
+    let columns = if has_tombstone {
+        9
+    } else if extended {
+        8
+    } else {
+        6
+    };
     for col in &cols[..columns] {
         put(&mut out, col.len() as u64);
     }
@@ -628,6 +900,7 @@ pub(crate) fn leaf(entries: &[Entry]) -> Vec<u8> {
     }
     out
 }
+
 pub(crate) fn page_header(bytes: &[u8], level: u8) -> io::Result<(usize, Cursor<'_>)> {
     let mut c = Cursor(bytes);
     let kind = c.byte()?;
@@ -636,7 +909,7 @@ pub(crate) fn page_header(bytes: &[u8], level: u8) -> io::Result<(usize, Cursor<
     if bytes.len() > MAX_PAGE
         || got != level
         || if level == 0 {
-            !matches!(kind, 0 | 2 | crate::policy::LEAF_KIND)
+            !matches!(kind, 0 | 2 | crate::policy::LEAF_KIND | TOMBSTONE_LEAF_KIND)
         } else {
             kind != 6
         }
@@ -647,12 +920,23 @@ pub(crate) fn page_header(bytes: &[u8], level: u8) -> io::Result<(usize, Cursor<
     }
     Ok((count, c))
 }
+
 pub(crate) fn entries(bytes: &[u8], at: u64, algo: HashAlgorithm) -> io::Result<Vec<Entry>> {
     let (count, mut c) = page_header(bytes, 0)?;
-    let extended = bytes[0] >= 2;
-    let governed = bytes[0] == crate::policy::LEAF_KIND;
+    let kind = bytes[0];
+    let has_tombstone_col = kind == TOMBSTONE_LEAF_KIND;
+    let extended = kind >= 2;
+    let governed = kind == crate::policy::LEAF_KIND;
     let mut has_governed_entry = false;
-    let mut lengths = vec![0; if extended { 8 } else { 6 }];
+    let mut has_tombstone_entry = false;
+    let col_count = if has_tombstone_col {
+        9
+    } else if extended {
+        8
+    } else {
+        6
+    };
+    let mut lengths = vec![0; col_count];
     for n in &mut lengths {
         *n = usize::try_from(c.var()?).map_err(|_| bad("column size"))?;
     }
@@ -662,14 +946,14 @@ pub(crate) fn entries(bytes: &[u8], at: u64, algo: HashAlgorithm) -> io::Result<
     }
     c.end()?;
     let mut out = Vec::with_capacity(count);
-    let (mut key, mut offset, mut prior_end) = (0, 0, 0);
+    let (mut key, mut offset, mut prior_end) = (0u64, 0u64, 0u64);
     for i in 0..count {
         let dk = cols[0].var()?;
         if i > 0 && dk == 0 {
             return Err(bad("unordered archive keys"));
         }
         key = add(key, dk)?;
-        offset = add(offset, cols[1].var()?)?;
+        let doff = cols[1].var()?;
         let length = cols[2].var()?;
         let head = cols[3].var()?;
         let checksum = cols[4].digest(algo)?;
@@ -700,34 +984,69 @@ pub(crate) fn entries(bytes: &[u8], at: u64, algo: HashAlgorithm) -> io::Result<
                 }
                 _ => return Err(bad("CICP presence flag")),
             };
-            let count = cols[6].var()?;
-            summary.image_count = (count != 0).then_some(count);
+            let image_count = cols[6].var()?;
+            summary.image_count = (image_count != 0).then_some(image_count);
             let len = usize::try_from(cols[7].var()?).map_err(|_| bad("index metadata size"))?;
             let encoded = cols[7].take(len)?;
             crate::metadata::decode(encoded)?
         } else {
             EntryMetadata::default()
         };
-        if crate::policy::declaration(&metadata)?.is_some() {
-            if !governed {
-                return Err(bad("governed entry requires a governed index leaf"));
+        let tombstone = if has_tombstone_col {
+            match cols[8].byte()? {
+                0 => false,
+                1 => true,
+                _ => return Err(bad("invalid tombstone flag byte")),
             }
-            has_governed_entry = true;
+        } else {
+            false
+        };
+
+        if tombstone {
+            has_tombstone_entry = true;
+            if doff != 0
+                || length != 0
+                || head != 0
+                || checksum.as_bytes().iter().any(|&b| b != 0)
+                || summary != Summary::default()
+                || !metadata.is_empty()
+            {
+                return Err(bad("noncanonical tombstone entry"));
+            }
+            out.push(Entry {
+                owner: None,
+                key,
+                offset: 0,
+                length: 0,
+                head: 0,
+                checksum,
+                fields: crate::BlobMetadata { summary, metadata },
+                tombstone: true,
+            });
+        } else {
+            if crate::policy::declaration(&metadata)?.is_some() {
+                if !governed && !has_tombstone_col {
+                    return Err(bad("governed entry requires a governed index leaf"));
+                }
+                has_governed_entry = true;
+            }
+            offset = add(offset, doff)?;
+            let end = add(offset, length)?;
+            if head > length || end > at || offset < prior_end {
+                return Err(bad("entry bounds"));
+            }
+            prior_end = end;
+            out.push(Entry {
+                owner: None,
+                key,
+                offset,
+                length,
+                head,
+                checksum,
+                fields: crate::BlobMetadata { summary, metadata },
+                tombstone: false,
+            });
         }
-        let end = add(offset, length)?;
-        if head > length || end > at || offset < prior_end {
-            return Err(bad("entry bounds"));
-        }
-        prior_end = end;
-        out.push(Entry {
-            owner: None,
-            key,
-            offset,
-            length,
-            head,
-            checksum,
-            fields: crate::BlobMetadata { summary, metadata },
-        });
     }
     for c in cols {
         c.end()?;
@@ -735,8 +1054,12 @@ pub(crate) fn entries(bytes: &[u8], at: u64, algo: HashAlgorithm) -> io::Result<
     if governed && !has_governed_entry {
         return Err(bad("governed index leaf has no declaration"));
     }
+    if has_tombstone_col && !has_tombstone_entry {
+        return Err(bad("tombstone index leaf has no tombstone"));
+    }
     Ok(out)
 }
+
 pub(crate) fn children(
     bytes: &[u8],
     level: u8,
@@ -767,6 +1090,7 @@ pub(crate) fn children(
 mod leaf_tests {
     use super::*;
     use crate::Value;
+    use imij::HashAlgorithm;
 
     fn entry(key: u64, metadata: EntryMetadata) -> Entry {
         Entry {
@@ -780,10 +1104,13 @@ mod leaf_tests {
                 summary: Summary::default(),
                 metadata,
             },
+            tombstone: false,
         }
     }
+
     #[test]
     fn basic_and_metadata_leaves_roundtrip_and_retired_kind_3_fails_closed() {
+        let algo = HashAlgorithm::Xxh3_128;
         let basic = leaf(&[entry(0, EntryMetadata::default())]);
         let mut expected = vec![0, 0, 1, 0, 1, 1, 1, 1, 16, 6, 0, 0, 1, 0];
         expected.extend_from_slice(&[0; 22]);
@@ -795,14 +1122,11 @@ mod leaf_tests {
         let bytes = leaf(&original);
         assert_eq!(bytes[0], 2);
         assert!(bytes.len() <= MAX_PAGE);
-        assert_eq!(
-            entries(&bytes, 256, HashAlgorithm::Xxh3_128).unwrap(),
-            original
-        );
+        assert_eq!(entries(&bytes, 256, algo).unwrap(), original);
         // Retired dictionary leaf kind 3 fails closed.
         let mut retired = bytes.clone();
         retired[0] = 3;
-        assert!(entries(&retired, 256, HashAlgorithm::Xxh3_128).is_err());
+        assert!(entries(&retired, 256, algo).is_err());
     }
 
     #[test]
@@ -833,5 +1157,29 @@ mod leaf_tests {
         assert_eq!(page[0], 2);
         page[0] = LEAF_KIND;
         assert!(entries(&page, 1, algo).is_err());
+    }
+
+    #[test]
+    fn tombstone_leaf_kind_9_roundtrips_and_enforces_canonical_tombstones() {
+        let algo = HashAlgorithm::Xxh3_128;
+        let rows = vec![
+            entry(1, EntryMetadata::default()),
+            Entry::tombstone(5, algo),
+            entry(9, EntryMetadata::default()),
+        ];
+        let mut page = leaf(&rows);
+        assert_eq!(page[0], TOMBSTONE_LEAF_KIND);
+        let parsed = entries(&page, 100, algo).unwrap();
+        assert_eq!(parsed, rows);
+
+        // Corrupting tombstone flag byte fails closed.
+        let last = page.len() - 1;
+        page[last] = 2;
+        assert!(entries(&page, 100, algo).is_err());
+
+        // Kind 9 without any tombstones fails closed.
+        let mut no_tomb = leaf(&[entry(1, EntryMetadata::default())]);
+        no_tomb[0] = TOMBSTONE_LEAF_KIND;
+        assert!(entries(&no_tomb, 100, algo).is_err());
     }
 }

@@ -1,9 +1,12 @@
 #![forbid(unsafe_code)]
 
-use imij_set::{EntryMetadata, HashAlgorithm, IndexPlacement, Reader, Summary, Writer};
+use imij_set::{
+    EntryMetadata, FileSource, HashAlgorithm, IndexPlacement, Limits, OpenOptions, Summary, Writer,
+    rewrite_v2_to_v3,
+};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -45,7 +48,11 @@ impl StagedCreate {
         for _ in 0..64 {
             let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
             let part = parent.join(format!(".{stem}.{pid}.{seq}.imijset.part"));
-            match OpenOptions::new().write(true).create_new(true).open(&part) {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&part)
+            {
                 Ok(file) => {
                     return Ok(Self {
                         target: target.to_path_buf(),
@@ -132,41 +139,52 @@ impl Drop for StagedCreate {
 }
 
 const HELP: &str = "\
-Inspect, verify, and package IMIJ-set archives.
+Inspect, verify, and package IMIJ-set v3 archives.
 
 Usage:
-  imij-set list ARCHIVE
-  imij-set verify ARCHIVE
+  imij-set list [--max-segments N] [--] ARCHIVE
+  imij-set verify [--all-generations] [--max-segments N] [--] ARCHIVE
   imij-set pack [--hash ALGORITHM] [--pack-index | --no-pack-index]
                 [--interleaved] [--] NEW_ARCHIVE INPUT...
+  imij-set upgrade-v2 [--] INPUT_V2 OUTPUT_V3
 
 list writes a TSV inventory of the latest entries and their complete digests.
-verify checks the archive index and every latest entry's encoded bytes.
+verify checks the archive index and every latest entry's encoded bytes; pass
+--all-generations to verify the full generation hash chain, commit metadata
+digests, and every historical/superseded blob across all generations.
 Governed scopes require an application with an audit grant.
 pack keeps input bytes unchanged, uses basenames as entry names, stages through
 a 4 MiB buffered .part file with sync_data + close-before-rename, and refuses to
 overwrite an existing archive. Default: xxh3-128, AtCommit + packed index.
 --interleaved emits index pages between blobs (lower writer RAM).
+upgrade-v2 rewrites a retired IMIJSET\\x02 archive into a hash-chained
+IMIJSET\\x03 archive, verifying every page and blob digest while staging
+atomically without overwriting OUTPUT_V3.
 
-Algorithms: xxh3-64, xxh3-128, blake3-256, blake3-512, blake3-1024,
-            sha256, sha512
+Algorithms: xxh3-128 (default), blake3-256 (built-in);
+            sha256, sha384, sha512 (recognized on inspection; require a HashProvider)
 ";
 
-const ALGORITHMS: [(&str, HashAlgorithm); 7] = [
-    ("xxh3-64", HashAlgorithm::Xxh3_64),
+const ALGORITHMS: [(&str, HashAlgorithm); 5] = [
     ("xxh3-128", HashAlgorithm::Xxh3_128),
     ("blake3-256", HashAlgorithm::Blake3_256),
-    ("blake3-512", HashAlgorithm::Blake3_512),
-    ("blake3-1024", HashAlgorithm::Blake3_1024),
     ("sha256", HashAlgorithm::Sha256),
+    ("sha384", HashAlgorithm::Sha384),
     ("sha512", HashAlgorithm::Sha512),
 ];
 
 enum Command {
     Help,
     Version,
-    List(PathBuf),
-    Verify(PathBuf),
+    List {
+        path: PathBuf,
+        max_segments: Option<usize>,
+    },
+    Verify {
+        path: PathBuf,
+        all_generations: bool,
+        max_segments: Option<usize>,
+    },
     Pack {
         algorithm: HashAlgorithm,
         pack_index: bool,
@@ -174,6 +192,50 @@ enum Command {
         output: PathBuf,
         inputs: Vec<PathBuf>,
     },
+    UpgradeV2 {
+        input: PathBuf,
+        output: PathBuf,
+    },
+}
+
+fn parse_inspect_flags(
+    mut args: &[OsString],
+    allow_all_generations: bool,
+) -> Result<(PathBuf, bool, Option<usize>), String> {
+    let mut all_generations = false;
+    let mut max_segments = None;
+    while let Some((flag, rest)) = args.split_first() {
+        match flag.to_str() {
+            Some("--all-generations") if allow_all_generations && !all_generations => {
+                all_generations = true;
+                args = rest;
+            }
+            Some("--max-segments") if max_segments.is_none() => {
+                let Some((val, rest)) = rest.split_first() else {
+                    return Err("--max-segments requires a positive integer".into());
+                };
+                let n: usize = val
+                    .to_str()
+                    .and_then(|s| s.parse().ok())
+                    .filter(|&n| n > 0)
+                    .ok_or_else(|| format!("invalid --max-segments value {:?}", val))?;
+                max_segments = Some(n);
+                args = rest;
+            }
+            Some("--") => {
+                args = rest;
+                break;
+            }
+            _ if flag.as_encoded_bytes().starts_with(b"-") => {
+                return Err(format!("unknown option {:?}", flag));
+            }
+            _ => break,
+        }
+    }
+    match args {
+        [path] => Ok((path.into(), all_generations, max_segments)),
+        _ => Err("supply exactly one archive path".into()),
+    }
 }
 
 impl Command {
@@ -187,9 +249,18 @@ impl Command {
         match (command.to_str(), args) {
             (Some("-h" | "--help"), []) => Ok(Self::Help),
             (Some("-V" | "--version"), []) => Ok(Self::Version),
-            (Some("list"), [path]) => Ok(Self::List(path.into())),
-            (Some("verify"), [path]) => Ok(Self::Verify(path.into())),
-            (Some("list" | "verify"), _) => Err("supply exactly one archive path".into()),
+            (Some("list"), rest) => {
+                let (path, _, max_segments) = parse_inspect_flags(rest, false)?;
+                Ok(Self::List { path, max_segments })
+            }
+            (Some("verify"), rest) => {
+                let (path, all_generations, max_segments) = parse_inspect_flags(rest, true)?;
+                Ok(Self::Verify {
+                    path,
+                    all_generations,
+                    max_segments,
+                })
+            }
             (Some("pack"), _) => {
                 let mut args = args;
                 let mut algorithm = None;
@@ -243,6 +314,26 @@ impl Command {
                     output: output.into(),
                     inputs: inputs.iter().map(PathBuf::from).collect(),
                 })
+            }
+            (Some("upgrade-v2"), rest) => {
+                let rest = if let Some((arg, tail)) = rest.split_first() {
+                    if arg == "--" {
+                        tail
+                    } else if arg.to_str().is_some_and(|s| s.starts_with('-')) {
+                        return Err(format!("unknown option {:?}", arg));
+                    } else {
+                        rest
+                    }
+                } else {
+                    rest
+                };
+                match rest {
+                    [input, output] => Ok(Self::UpgradeV2 {
+                        input: input.into(),
+                        output: output.into(),
+                    }),
+                    _ => Err("upgrade-v2 requires INPUT_V2 and OUTPUT_V3 paths".into()),
+                }
             }
             _ => Err(format!("unknown command {:?}", command)),
         }
@@ -324,9 +415,99 @@ fn pack(
     Ok(())
 }
 
-fn inspect(path: &Path, verify: bool, out: &mut impl Write) -> io::Result<()> {
-    let mut reader = Reader::open_file(path)
+fn upgrade_v2(input: &Path, output: &Path, out: &mut impl Write) -> io::Result<()> {
+    let source = FileSource::open(input)
+        .map_err(|error| path_error("open", input, imij_set::SetError::into_io(error)))?;
+    let staged = StagedCreate::open(output).map_err(|error| path_error("create", output, error))?;
+    let (staged, snap) = rewrite_v2_to_v3(source, staged)
+        .map_err(|error| path_error("upgrade-v2", input, imij_set::SetError::into_io(error)))?;
+    staged
+        .publish()
+        .map_err(|error| path_error("publish", output, error))?;
+    writeln!(
+        out,
+        "Upgraded v2 archive to v3 ({} generation(s), {} bytes).",
+        snap.generation(),
+        snap.end()
+    )?;
+    Ok(())
+}
+
+fn inspect(
+    path: &Path,
+    verify: bool,
+    all_generations: bool,
+    max_segments: Option<usize>,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let mut limits = Limits::default();
+    if let Some(n) = max_segments {
+        limits.max_segments = n;
+    }
+    let mut reader = OpenOptions::new()
+        .limits(limits)
+        .open_file(path)
         .map_err(|error| path_error("read", path, imij_set::SetError::into_io(error)))?;
+
+    if verify && all_generations {
+        let chain = reader
+            .verify_generation_chain()
+            .map_err(|error| path_error("verify", path, imij_set::SetError::into_io(error)))?;
+        let mut total_entries = 0u64;
+        let mut total_bytes = 0u64;
+        let mut prev_reader: Option<imij_set::Reader<FileSource>> = None;
+        for snap in &chain {
+            let mut gen_reader = reader
+                .clone_shared()
+                .into_generation(snap.generation())
+                .map_err(|error| path_error("verify", path, imij_set::SetError::into_io(error)))?;
+            let mut listing = gen_reader.listing().map_err(imij_set::SetError::into_io)?;
+            while let Some(entry) = listing
+                .next(&mut gen_reader)
+                .map_err(imij_set::SetError::into_io)?
+            {
+                let start = snap.previous_end().unwrap_or(0);
+                // Only skip re-reading an entry pointing before this generation's
+                // start if the immediately preceding generation already verified
+                // the exact same key -> (offset, len, checksum) binding.
+                let already_verified = if entry.offset() < start && snap.generation() > 1 {
+                    if let Some(prev) = prev_reader.as_mut() {
+                        prev.get(entry.key())
+                            .map_err(imij_set::SetError::into_io)?
+                            .is_some_and(|p| {
+                                p.offset() == entry.offset()
+                                    && p.len() == entry.len()
+                                    && p.checksum() == entry.checksum()
+                            })
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if !already_verified {
+                    gen_reader
+                        .copy_to(&entry, &mut io::sink())
+                        .map_err(|error| {
+                            io::Error::new(
+                                error.error().kind(),
+                                format!("gen {} entry {}: {error}", snap.generation(), entry.key()),
+                            )
+                        })?;
+                    total_entries += 1;
+                    total_bytes += entry.len();
+                }
+            }
+            prev_reader = Some(gen_reader);
+        }
+        writeln!(
+            out,
+            "Verified {} generation(s), {total_entries} live-at-generation entries ({total_bytes} payload bytes).",
+            chain.len()
+        )?;
+        return Ok(());
+    }
+
     let mut listing = reader.listing().map_err(imij_set::SetError::into_io)?;
     let mut count = 0u64;
     let mut bytes = 0u64;
@@ -348,17 +529,13 @@ fn inspect(path: &Path, verify: bool, out: &mut impl Write) -> io::Result<()> {
             bytes += entry.len();
         } else {
             let digest = entry.checksum();
-            let algorithm = ALGORITHMS
-                .iter()
-                .find(|(_, algorithm)| *algorithm == digest.algorithm())
-                .map_or("unknown", |(name, _)| *name);
             let name = entry.metadata().filename().unwrap_or("");
             writeln!(
                 out,
                 "{}\t{}\t{}\t{:x}\t{:?}",
                 entry.key(),
                 entry.len(),
-                algorithm,
+                digest.algorithm().name(),
                 digest,
                 name
             )?;
@@ -383,8 +560,14 @@ fn main() -> ExitCode {
     let result = match command {
         Command::Help => write!(out, "{HELP}"),
         Command::Version => writeln!(out, "imij-set {}", env!("CARGO_PKG_VERSION")),
-        Command::List(path) => inspect(&path, false, &mut out),
-        Command::Verify(path) => inspect(&path, true, &mut out),
+        Command::List { path, max_segments } => {
+            inspect(&path, false, false, max_segments, &mut out)
+        }
+        Command::Verify {
+            path,
+            all_generations,
+            max_segments,
+        } => inspect(&path, true, all_generations, max_segments, &mut out),
         Command::Pack {
             algorithm,
             pack_index,
@@ -392,6 +575,7 @@ fn main() -> ExitCode {
             output,
             inputs,
         } => pack(algorithm, pack_index, placement, &output, inputs),
+        Command::UpgradeV2 { input, output } => upgrade_v2(&input, &output, &mut out),
     };
     match result.and_then(|()| out.flush()) {
         Ok(()) => ExitCode::SUCCESS,
