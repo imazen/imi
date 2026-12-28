@@ -454,7 +454,7 @@ pub(super) async fn merge_prices<I: PassIo>(
     Error,
 > {
     let effort = crate::effort::Effort::new(cfg.effort)?;
-    let mut base_hist = TokenHistogram::new(opts.split_huf);
+    let mut base_hist = TokenHistogram::for_mode(opts.entropy);
     let mut band = Vec::new();
     let mut open_stream = if p.needs_open_lambda() {
         Some(adaptive_rdo::OpenLoopLambdaStream::new(
@@ -510,9 +510,8 @@ pub(super) async fn merge_prices<I: PassIo>(
     };
     if !p.plan.two_pass_pilot {
         return Ok((
-            superblock::select::Selector::from_counts(
-                &base_hist.rl,
-                &base_hist.freqs,
+            superblock::select::Selector::from_histogram_learned(
+                &base_hist,
                 p.pw,
                 p.gcols / 8,
                 &p.steps,
@@ -520,6 +519,8 @@ pub(super) async fn merge_prices<I: PassIo>(
                 cfg,
                 effort,
                 opts,
+                None,
+                None,
             ),
             open_model,
         ));
@@ -530,9 +531,8 @@ pub(super) async fn merge_prices<I: PassIo>(
     // post-1-pass-trellis token histograms; both hold only ~25 KiB retained state.
     let mut pilot_opts = opts;
     pilot_opts.rdo.trellis_select = false;
-    let pilot_sel = superblock::select::Selector::from_counts(
-        &base_hist.rl,
-        &base_hist.freqs,
+    let pilot_sel = superblock::select::Selector::from_histogram_learned(
+        &base_hist,
         p.pw,
         p.gcols / 8,
         &p.steps,
@@ -540,16 +540,22 @@ pub(super) async fn merge_prices<I: PassIo>(
         cfg,
         effort,
         pilot_opts,
+        None,
+        None,
     );
-    let pilot_huf_model = opts.split_huf && trellis::huf_rate(cfg);
-    let want_pilot_huf = if p.trellis.is_some() {
-        pilot_huf_model
+    let pilot_trellis_entropy = match opts.entropy {
+        LossyEntropy::SplitHuf if trellis::huf_rate(cfg) => LossyEntropy::SplitHuf,
+        LossyEntropy::TernaryHuf if trellis::huf_rate(cfg) => LossyEntropy::TernaryHuf,
+        _ => LossyEntropy::RunLevel,
+    };
+    let pilot_hist_mode = if p.trellis.is_some() {
+        pilot_trellis_entropy
     } else {
-        opts.split_huf
+        opts.entropy
     };
     let mut map_stats = adaptive_rdo::MapBitStats::default();
     let mut flag_stats = adaptive_rdo::FlagStats::default();
-    let mut pilot_hist = TokenHistogram::new(want_pilot_huf);
+    let mut pilot_hist = TokenHistogram::for_mode(pilot_hist_mode);
     let mut open_cursor = open_model.as_ref().map(|m| m.cursor(p.pw)).transpose()?;
     let mut band_open_lambda = Vec::new();
     if let Some(sel) = sel {
@@ -586,8 +592,8 @@ pub(super) async fn merge_prices<I: PassIo>(
 
     let final_hist = if let Some(mut t_set) = p.trellis {
         t_set.passes = 1;
-        let pilot_pass = pilot_hist.trellis_pass(&t_set, cfg, effort, pilot_huf_model);
-        let mut learned_hist = TokenHistogram::new(opts.split_huf);
+        let pilot_pass = pilot_hist.trellis_pass(&t_set, cfg, effort, pilot_trellis_entropy);
+        let mut learned_hist = TokenHistogram::for_mode(opts.entropy);
         if let Some(sel) = sel {
             sel.begin();
         }
@@ -644,9 +650,8 @@ pub(super) async fn merge_prices<I: PassIo>(
     };
 
     Ok((
-        superblock::select::Selector::from_counts_learned(
-            &final_hist.rl,
-            &final_hist.freqs,
+        superblock::select::Selector::from_histogram_learned(
+            &final_hist,
             p.pw,
             p.gcols / 8,
             &p.steps,
@@ -1000,10 +1005,18 @@ pub(super) async fn pass1<I: PassIo>(
         let mut freqs: trellis::Freqs = ac_hist.freqs.clone();
         let mut band_closed_lambda = Vec::new();
         for k in 0..n {
-            passes.push(if huf_model {
-                trellis::Pass::split_huf(&freqs, &set, cfg, effort)
-            } else {
-                trellis::Pass::run_level(&ac_hist.rl, &set, cfg, effort)
+            passes.push(match entropy {
+                LossyEntropy::SplitHuf => trellis::Pass::split_huf(&freqs, &set, cfg, effort),
+                LossyEntropy::TernaryHuf => trellis::Pass::ternary_huf(
+                    &ac_hist.freqs[0],
+                    &ac_hist.freqs[1],
+                    &ac_hist.tri,
+                    &ac_hist.twid,
+                    &set,
+                    cfg,
+                    effort,
+                ),
+                LossyEntropy::RunLevel => trellis::Pass::run_level(&ac_hist.rl, &set, cfg, effort),
             });
             let last = k + 1 == n;
             let mut next = trellis::freqs_new();
@@ -1018,7 +1031,7 @@ pub(super) async fn pass1<I: PassIo>(
                 None
             };
             ac_hist.clear_rl();
-            if last {
+            if last || entropy == LossyEntropy::TernaryHuf {
                 ac_hist.clear_freqs();
                 ac_hist.clear_ternary();
             }
@@ -1061,7 +1074,7 @@ pub(super) async fn pass1<I: PassIo>(
                 }
                 for sc in stripes {
                     let mut units = p.units(sc);
-                    let emit = (huf_model && !last).then_some(&mut next);
+                    let emit = (entropy == LossyEntropy::SplitHuf && !last).then_some(&mut next);
                     p.rewrite(
                         cfg,
                         &passes,
@@ -1077,7 +1090,7 @@ pub(super) async fn pass1<I: PassIo>(
                     )?;
                     for u in &units {
                         ac_hist.add_rl(u);
-                        if last {
+                        if last || entropy == LossyEntropy::TernaryHuf {
                             ac_hist.add_huf(u);
                         }
                     }

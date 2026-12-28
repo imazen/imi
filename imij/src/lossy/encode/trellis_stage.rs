@@ -168,6 +168,13 @@ pub(super) fn run_trellis_and_rdoq(
 
     // The AC trellis re-decides the AC coefficients from each stripe's
     // recomputed transform.
+    let trellis_entropy = if resolved.tier_huf {
+        LossyEntropy::SplitHuf
+    } else if cfg.decode_speed.is_none() && trellis::huf_rate(cfg) {
+        cfg.entropy
+    } else {
+        LossyEntropy::RunLevel
+    };
     let stripes = match &resolved.trellis {
         Some(t) => trellis::optimize(
             stripes,
@@ -181,13 +188,7 @@ pub(super) fn run_trellis_and_rdoq(
             t,
             trellis_aq,
             open_lambda_map,
-            resolved.tier_huf
-                || (cfg.decode_speed.is_none()
-                    && matches!(
-                        cfg.entropy,
-                        LossyEntropy::SplitHuf | LossyEntropy::TernaryHuf
-                    )
-                    && trellis::huf_rate(cfg)),
+            trellis_entropy,
             pulse,
         )?,
         None => stripes,
@@ -207,7 +208,7 @@ pub(super) fn run_trellis_and_rdoq(
             t,
             trellis_aq,
             open_lambda_map,
-            true,
+            LossyEntropy::SplitHuf,
             pulse,
         )?),
         (p, _) => p,

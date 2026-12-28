@@ -163,6 +163,16 @@ impl TokenHistogram {
                 }
             }
         }
+        for (drow, srow) in self.tri.iter_mut().zip(other.tri) {
+            for (d, s) in drow.iter_mut().zip(srow) {
+                *d += s;
+            }
+        }
+        for (drow, srow) in self.twid.iter_mut().zip(other.twid) {
+            for (d, s) in drow.iter_mut().zip(srow) {
+                *d += s;
+            }
+        }
     }
 
     /// Zeroes run-level counts in place without reallocating.
@@ -196,12 +206,22 @@ impl TokenHistogram {
         set: &super::trellis::LossyTrellis,
         cfg: &LossyConfig,
         effort: crate::effort::Effort,
-        split_huf: bool,
+        entropy: LossyEntropy,
     ) -> super::trellis::Pass {
-        if split_huf {
-            super::trellis::Pass::split_huf(&self.freqs, set, cfg, effort)
-        } else {
-            super::trellis::Pass::run_level(&self.rl, set, cfg, effort)
+        match entropy {
+            LossyEntropy::SplitHuf => {
+                super::trellis::Pass::split_huf(&self.freqs, set, cfg, effort)
+            }
+            LossyEntropy::TernaryHuf => super::trellis::Pass::ternary_huf(
+                &self.freqs[0],
+                &self.freqs[1],
+                &self.tri,
+                &self.twid,
+                set,
+                cfg,
+                effort,
+            ),
+            LossyEntropy::RunLevel => super::trellis::Pass::run_level(&self.rl, set, cfg, effort),
         }
     }
 
@@ -210,9 +230,9 @@ impl TokenHistogram {
         &self,
         cfg: &LossyConfig,
         effort: crate::effort::Effort,
-        split_huf: bool,
+        entropy: LossyEntropy,
     ) -> super::superblock::select::Coder {
-        super::superblock::select::Coder::of_counts(&self.rl, &self.freqs, cfg, effort, split_huf)
+        super::superblock::select::Coder::of_histogram(self, cfg, effort, entropy)
     }
 }
 

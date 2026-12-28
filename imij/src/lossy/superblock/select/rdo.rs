@@ -524,6 +524,20 @@ fn trellis_unit(
                 nz,
             );
         }
+        Coder::TernaryHuf(tp) => {
+            crate::lossy::trellis::trellis_unit_th(
+                src,
+                steps_aq,
+                ch,
+                r.count,
+                tp,
+                lam,
+                norm_override,
+                lambda_mul,
+                q,
+                nz,
+            );
+        }
     }
 }
 

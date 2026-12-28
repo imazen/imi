@@ -2,15 +2,40 @@
 //! shared by classic and adaptive RDO partition selection.
 
 use crate::lossy::superblock::*;
-use crate::lossy::trellis::{HufPrices, Prices};
+use crate::lossy::trellis::{HufPrices, Prices, TernaryPrices};
 
 /// Token prices of the file's entropy coder under frozen tables.
 pub(in crate::lossy) enum Coder {
     RunLevel(alloc::boxed::Box<Prices>),
     SplitHuf(alloc::boxed::Box<HufPrices>),
+    TernaryHuf(alloc::boxed::Box<TernaryPrices>),
 }
 
 impl Coder {
+    /// Prices from a [`TokenHistogram`] matching `entropy`.
+    pub(in crate::lossy) fn of_histogram(
+        hist: &TokenHistogram,
+        cfg: &LossyConfig,
+        effort: crate::effort::Effort,
+        entropy: LossyEntropy,
+    ) -> Self {
+        match entropy {
+            LossyEntropy::SplitHuf => Coder::SplitHuf(alloc::boxed::Box::new(
+                HufPrices::from_freqs(&hist.freqs, effort, table_k_mode(cfg)),
+            )),
+            LossyEntropy::TernaryHuf => {
+                Coder::TernaryHuf(alloc::boxed::Box::new(TernaryPrices::from_counts(
+                    &hist.freqs[0],
+                    &hist.freqs[1],
+                    &hist.tri,
+                    &hist.twid,
+                    effort,
+                )))
+            }
+            LossyEntropy::RunLevel => Self::of_counts(&hist.rl, &hist.freqs, cfg, effort, false),
+        }
+    }
+
     /// Prices from run-level token counts `hist` (`nraw * ALPHA`,
     /// context-major) or split-Huffman frequencies `freqs` of the units: what
     /// [`Self::of`] derives from the units themselves.
@@ -62,42 +87,45 @@ impl Coder {
         group_bw: usize,
         cfg: &LossyConfig,
         effort: crate::effort::Effort,
-        split: bool,
+        entropy: LossyEntropy,
     ) -> Self {
         let parts = crate::par::par_fold(
             stripes,
             cfg.threads,
-            || TokenHistogram::new(split),
+            || TokenHistogram::for_mode(entropy),
             |hist, sc| hist.add_stripe(sc, group_bw),
         );
-        let mut total = TokenHistogram::new(split);
+        let mut total = TokenHistogram::for_mode(entropy);
         for part in parts {
             total.merge(part);
         }
-        total.selector_coder(cfg, effort, split)
+        total.selector_coder(cfg, effort, entropy)
     }
 
-    /// Prices from `units`' own statistics: split-Huffman when the file is
-    /// coded with it, else run-level.
+    /// Prices from `units`' own statistics: split-Huffman, ternary-Huf4, or run-level.
     #[allow(dead_code)]
     pub(in crate::lossy) fn of(
         units: &[StripeCoefs],
         cfg: &LossyConfig,
         effort: crate::effort::Effort,
-        split: bool,
+        entropy: LossyEntropy,
     ) -> Self {
-        if split {
-            Coder::SplitHuf(alloc::boxed::Box::new(HufPrices::new(
+        match entropy {
+            LossyEntropy::SplitHuf => Coder::SplitHuf(alloc::boxed::Box::new(HufPrices::new(
                 units,
                 cfg.threads,
                 effort,
                 table_k_mode(cfg),
-            )))
-        } else {
-            let (tables, explicit) = ans_tables_for_decisions(units, cfg, effort);
-            Coder::RunLevel(alloc::boxed::Box::new(Prices::new(
-                &explicit.unwrap_or(tables),
-            )))
+            ))),
+            LossyEntropy::TernaryHuf => Coder::TernaryHuf(alloc::boxed::Box::new(
+                TernaryPrices::new(units, cfg.threads, effort),
+            )),
+            LossyEntropy::RunLevel => {
+                let (tables, explicit) = ans_tables_for_decisions(units, cfg, effort);
+                Coder::RunLevel(alloc::boxed::Box::new(Prices::new(
+                    &explicit.unwrap_or(tables),
+                )))
+            }
         }
     }
 }
@@ -194,7 +222,47 @@ pub(in crate::lossy) fn unit_bits_m(
     match coder {
         Coder::RunLevel(p) => unit_bits_rl(p, ch, q, m, r.eob),
         Coder::SplitHuf(h) => unit_bits_sh(h, ch, q, m, r.count),
+        Coder::TernaryHuf(t) => unit_bits_th(t, ch, q, m, r.count),
     }
+}
+
+/// Ternary-Huf4: count token + per-group base-3 ternary mask (0..81) + 1 sign
+/// bit per nonzero + optional residual-width token and `w2` bits per `|v|>=2` lane.
+fn unit_bits_th(t: &TernaryPrices, ch: usize, q: &[i32; 64], m: u64, ref_count: u32) -> f64 {
+    let n = eob_of_mask(m).div_ceil(4) as usize;
+    let mut bits = if ch == 0 {
+        t.luma[huf::class(ref_count)][n]
+    } else {
+        t.chroma[(ch - 1) * huf::CLASSES + huf::class(ref_count)][n]
+    };
+    let l = if ch == 0 { n as u32 } else { ref_count };
+    for gi in 0..n {
+        let len = coef::pk_len(gi);
+        let mut tri = 0usize;
+        let mut mul = 1usize;
+        let mut n_nz = 0u32;
+        let mut n_gt1 = 0u32;
+        let mut max_res = 0u32;
+        for j in 0..len {
+            let v = q[ZIGZAG[1 + 4 * gi + j] as usize].unsigned_abs();
+            if v == 1 {
+                tri += mul;
+                n_nz += 1;
+            } else if v >= 2 {
+                tri += 2 * mul;
+                n_nz += 1;
+                n_gt1 += 1;
+                max_res |= v - 2;
+            }
+            mul *= 3;
+        }
+        bits += t.tri[huf::wid_ctx(ch, gi, l)][tri] + n_nz as f64;
+        if n_gt1 > 0 {
+            let w2 = (32 - max_res.leading_zeros()) as usize;
+            bits += t.wid[ternary::w2_ctx(ch, gi)][w2] + (n_gt1 * w2 as u32) as f64;
+        }
+    }
+    bits
 }
 
 /// Run-level: the EOB token in its lane context, run-level tokens in their

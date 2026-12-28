@@ -745,6 +745,31 @@ pub(super) fn block_norm<'a>(
             }
             return Some(hw);
         }
+        Rates::Ternary(tp) => {
+            for ch in 0..NCH {
+                let (cs, pw) = match cspw {
+                    Some(c) => (c[ch].0, c[ch].1),
+                    None => {
+                        let cs = for_channel(set, ch, lab);
+                        let pw = if cs == *set { pw } else { cs.powers() };
+                        (cs, pw)
+                    }
+                };
+                let _ = super::ternary_dp::ternary_block_channel_norm(
+                    sc,
+                    b,
+                    ch,
+                    src(ch),
+                    &steps[ch],
+                    tp,
+                    &cs,
+                    pw,
+                    norm_override.map(|n| n[ch]),
+                    lambda_mul,
+                );
+            }
+            return None;
+        }
     };
     let bw = sc.bw;
     let (previous, next) = lane_neighbors(b, bw, sc.nby);

@@ -62,12 +62,14 @@
 mod huf_dp;
 mod rates;
 mod rl_dp;
+mod ternary_dp;
 #[cfg(all(test, feature = "encode"))]
 mod tests;
 
 pub(in crate::lossy) use huf_dp::trellis_unit_sh;
-pub(in crate::lossy) use rates::{Freqs, HufPrices, Prices, freqs_new};
+pub(in crate::lossy) use rates::{Freqs, HufPrices, Prices, TernaryPrices, freqs_new};
 pub(in crate::lossy) use rl_dp::{Cands, lane_neighbors, support, trellis_unit_rl};
+pub(in crate::lossy) use ternary_dp::trellis_unit_th;
 
 use super::adaptive_rdo::{try_push, try_vec, try_vec_cap};
 use super::*;
@@ -350,6 +352,27 @@ impl Pass {
                 freqs,
                 effort,
                 super::table_k_mode(cfg),
+            ))),
+            set,
+            cfg,
+            true,
+        )
+    }
+
+    /// A Ternary-Huf4 pass priced from accumulated count, ternary-mask, and
+    /// residual-width histograms.
+    pub(in crate::lossy) fn ternary_huf(
+        luma: &[Vec<u64>],
+        chroma: &[Vec<u64>],
+        tri: &[Vec<u64>],
+        wid: &[Vec<u64>],
+        set: &LossyTrellis,
+        cfg: &LossyConfig,
+        effort: crate::effort::Effort,
+    ) -> Self {
+        Self::new(
+            Rates::Ternary(alloc::boxed::Box::new(TernaryPrices::from_counts(
+                luma, chroma, tri, wid, effort,
             ))),
             set,
             cfg,
@@ -794,10 +817,11 @@ pub(in crate::lossy) fn optimize(
     set: &LossyTrellis,
     aq: &[f32],
     open_lambda_map: &[f32],
-    huf_model: bool,
+    entropy: LossyEntropy,
     stop: &dyn how_far::Stop,
 ) -> Result<Vec<StripeCoefs>, Error> {
     stop.check().map_err(|_| Error::Cancelled)?;
+    let huf_model = entropy == LossyEntropy::SplitHuf;
     let groups = if group_bw == 0 {
         1
     } else {
@@ -836,17 +860,25 @@ pub(in crate::lossy) fn optimize(
         stop.check().map_err(|_| Error::Cancelled)?;
         // Price explicit frequencies using the usual table-count decision,
         // independently of the bank selected for the written file.
-        let rates = if huf_model {
-            let hp = match freqs.take() {
-                Some(f) => HufPrices::from_freqs(&f, effort, super::table_k_mode(cfg)),
-                None => HufPrices::new(&units, cfg.threads, effort, super::table_k_mode(cfg)),
-            };
-            Rates::Huf(alloc::boxed::Box::new(hp))
-        } else {
-            let (tables, explicit) = super::ans_tables_for_decisions(&units, cfg, effort);
-            Rates::RunLevel(Prices::new(&explicit.unwrap_or(tables)))
+        let rates = match entropy {
+            LossyEntropy::SplitHuf => {
+                let hp = match freqs.take() {
+                    Some(f) => HufPrices::from_freqs(&f, effort, super::table_k_mode(cfg)),
+                    None => HufPrices::new(&units, cfg.threads, effort, super::table_k_mode(cfg)),
+                };
+                Rates::Huf(alloc::boxed::Box::new(hp))
+            }
+            LossyEntropy::TernaryHuf => Rates::Ternary(alloc::boxed::Box::new(TernaryPrices::new(
+                &units,
+                cfg.threads,
+                effort,
+            ))),
+            LossyEntropy::RunLevel => {
+                let (tables, explicit) = super::ans_tables_for_decisions(&units, cfg, effort);
+                Rates::RunLevel(Prices::new(&explicit.unwrap_or(tables)))
+            }
         };
-        let pass = Pass::new(rates, set, cfg, huf_model);
+        let pass = Pass::new(rates, set, cfg, entropy != LossyEntropy::RunLevel);
         // A stripe's column groups share each block row's transform.
         let mut stripes = Vec::with_capacity(units.len() / groups);
         let mut it = units.into_iter();

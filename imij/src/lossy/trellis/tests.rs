@@ -57,7 +57,7 @@ fn trellis_cancellation_interrupts_inside_the_first_stripe() {
         &set,
         &[],
         &[],
-        false,
+        LossyEntropy::RunLevel,
         &stop,
     );
     assert!(matches!(result, Err(Error::Cancelled)));
