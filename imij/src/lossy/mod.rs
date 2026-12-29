@@ -88,6 +88,8 @@ mod quality_scale_tables;
 mod rawbits;
 #[cfg(feature = "lab")]
 mod rdoq_lab;
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+mod recon_fused;
 #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
 mod recon_v4;
 mod small;
