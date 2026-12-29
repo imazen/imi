@@ -121,6 +121,7 @@ mod entropy_encode;
 #[cfg(feature = "encode")]
 mod partition;
 mod qparams;
+mod recon_xyb_f32;
 mod simd;
 #[cfg(target_arch = "x86_64")]
 mod split_avx2;

@@ -1252,7 +1252,137 @@ fn try_recon_qybr_u8_v4x<const INLINE_DC: bool>(
         }
         return true;
     }
-    #[cfg(not(all(target_arch = "x86_64", feature = "avx512")))]
+
+    // Fused L1 XYB -> linear F32 RGB (0-ULP bit-identical, skips planes + lin buffers).
+    #[cfg(any(
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    ))]
+    if simd
+        && p.color == LossyColor::Xyb
+        && !p.rgba8
+        && !crate::v1::force_scalar()
+        && kind == InputKind::F32
+        && !precision::custom_color(p.info)
+        && n == n_blk * 8
+    {
+        #[cfg(feature = "lab")]
+        let use_fma = super::super::IDCT_FMA.load(core::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(feature = "lab"))]
+        let use_fma = false;
+
+        #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+        if !crate::v1::force_avx2()
+            && n_blk.is_multiple_of(2)
+            && let Some(tok) = <archmage::X64V4xToken as archmage::SimdToken>::summon()
+        {
+            if use_fma {
+                recon_xyb_f32::recon_xyb_f32_v4x::<true, INLINE_DC>(
+                    tok,
+                    q,
+                    dc,
+                    eobs,
+                    n_blk,
+                    p.dq,
+                    p.inv_scale,
+                    out,
+                    r0,
+                    x0,
+                    rows,
+                    eob_4x4_max,
+                );
+            } else {
+                recon_xyb_f32::recon_xyb_f32_v4x::<false, INLINE_DC>(
+                    tok,
+                    q,
+                    dc,
+                    eobs,
+                    n_blk,
+                    p.dq,
+                    p.inv_scale,
+                    out,
+                    r0,
+                    x0,
+                    rows,
+                    eob_4x4_max,
+                );
+            }
+            return true;
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        if let Some(tok) = <archmage::X64V3Token as archmage::SimdToken>::summon() {
+            if use_fma {
+                recon_xyb_f32::recon_xyb_f32_v3::<true, INLINE_DC>(
+                    tok,
+                    q,
+                    dc,
+                    eobs,
+                    n_blk,
+                    p.dq,
+                    p.inv_scale,
+                    out,
+                    r0,
+                    x0,
+                    rows,
+                    eob_4x4_max,
+                );
+            } else {
+                recon_xyb_f32::recon_xyb_f32_v3::<false, INLINE_DC>(
+                    tok,
+                    q,
+                    dc,
+                    eobs,
+                    n_blk,
+                    p.dq,
+                    p.inv_scale,
+                    out,
+                    r0,
+                    x0,
+                    rows,
+                    eob_4x4_max,
+                );
+            }
+            return true;
+        }
+
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        if let Some(tok) = <archmage::NeonToken as archmage::SimdToken>::summon() {
+            if use_fma {
+                recon_xyb_f32::recon_xyb_f32_neon::<true, INLINE_DC>(
+                    tok,
+                    q,
+                    dc,
+                    eobs,
+                    n_blk,
+                    p.dq,
+                    p.inv_scale,
+                    out,
+                    r0,
+                    x0,
+                    rows,
+                    eob_4x4_max,
+                );
+            } else {
+                recon_xyb_f32::recon_xyb_f32_neon::<false, INLINE_DC>(
+                    tok,
+                    q,
+                    dc,
+                    eobs,
+                    n_blk,
+                    p.dq,
+                    p.inv_scale,
+                    out,
+                    r0,
+                    x0,
+                    rows,
+                    eob_4x4_max,
+                );
+            }
+            return true;
+        }
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     let _ = (
         p,
         kind,
