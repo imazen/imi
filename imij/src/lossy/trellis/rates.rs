@@ -207,13 +207,12 @@ pub(super) fn emit_huf(
     }
 }
 
-/// Ternary-Huf4 code lengths in bits per context, from the tables the writer
-/// would build for the units. Absent symbols cost `ternary::LOG` / `LOG_TRI`.
+/// QSH-123 (`TernaryHuf`) code lengths in bits per context, from the tables
+/// the writer would build for the units. Absent symbols cost `ternary::LOG`.
 pub(in crate::lossy) struct TernaryPrices {
     pub(in crate::lossy) luma: [[f64; huf::CNT_ALPHA]; huf::LUMA_CTX],
     pub(in crate::lossy) chroma: [[f64; huf::CNT_ALPHA]; huf::CHROMA_CTX],
-    pub(in crate::lossy) tri: [[f64; ternary::TRI_ALPHA]; ternary::TRI_CTX],
-    pub(in crate::lossy) wid: [[f64; huf::WID_ALPHA]; ternary::WID_CTX],
+    pub(in crate::lossy) sym: [[f64; ternary::SYM_ALPHA]; ternary::SYM_CTX],
 }
 
 impl TernaryPrices {
@@ -232,50 +231,34 @@ impl TernaryPrices {
         for p in parts {
             hist.merge(p);
         }
-        Self::from_counts(
-            &hist.freqs[0],
-            &hist.freqs[1],
-            &hist.tri,
-            &hist.twid,
-            effort,
-        )
+        Self::from_counts(&hist.freqs[0], &hist.freqs[1], &hist.tri, effort)
     }
 
     pub(in crate::lossy) fn from_counts(
         luma: &[Vec<u64>],
         chroma: &[Vec<u64>],
-        tri: &[Vec<u64>],
-        wid: &[Vec<u64>],
+        sym: &[Vec<u64>],
         effort: crate::effort::Effort,
     ) -> Self {
-        let (t, _) = ternary::TernaryTables::build(luma, chroma, tri, wid, effort, None);
+        let (t, _) = ternary::TernaryTables::build(luma, chroma, sym, effort, None);
         Self::from_tables(&t)
     }
 
     pub(super) fn from_tables(t: &ternary::TernaryTables) -> Self {
-        let n_cnt = t.cnt_lens.len();
         let cnt_bits = |table: u8, s: usize| match t.cnt_lens[table as usize].get(s) {
             Some(&n) if n > 0 => n as f64,
             _ => ternary::LOG as f64,
         };
-        let tri_bits = |table: u8, s: usize| match t.tri_lens[table as usize].get(s) {
+        let sym_bits = |table: u8, s: usize| match t.sym_lens[table as usize].get(s) {
             Some(&n) if n > 0 => n as f64,
-            _ => ternary::LOG_TRI as f64,
-        };
-        let wid_bits = |global_table: u8, s: usize| {
-            let idx = (global_table as usize).saturating_sub(n_cnt);
-            match t.wid_lens[idx].get(s) {
-                Some(&n) if n > 0 => n as f64,
-                _ => ternary::LOG as f64,
-            }
+            _ => ternary::LOG as f64,
         };
         Self {
             luma: core::array::from_fn(|c| core::array::from_fn(|s| cnt_bits(t.luma_map[c], s))),
             chroma: core::array::from_fn(|c| {
                 core::array::from_fn(|s| cnt_bits(t.chroma_map[c], s))
             }),
-            tri: core::array::from_fn(|c| core::array::from_fn(|s| tri_bits(t.tri_map[c], s))),
-            wid: core::array::from_fn(|c| core::array::from_fn(|s| wid_bits(t.wid_map[c], s))),
+            sym: core::array::from_fn(|c| core::array::from_fn(|s| sym_bits(t.sym_map[c], s))),
         }
     }
 }

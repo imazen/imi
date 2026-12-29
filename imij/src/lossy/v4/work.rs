@@ -643,7 +643,7 @@ impl<'a> LossyUnit<'a> {
         let split_streams =
             model.decode_split_side(&g, entropy, &mut ac.eobs, &mut ac.wid, &mut ac.huf)?;
         let ternary_streams = if split_streams.is_none() {
-            model.decode_ternary_side(&g, entropy, &mut ac.eobs, &mut ac.wid, &mut ac.ternary)?
+            model.decode_ternary_side(&g, entropy, &mut ac.eobs, &mut ac.ternary)?
         } else {
             None
         };
@@ -822,8 +822,7 @@ impl<'a> LossyUnit<'a> {
                     sgn,
                     blocks,
                     &ac.eobs,
-                    &ac.ternary.tris,
-                    &ac.wid,
+                    &ac.ternary.syms,
                     &mut ac.q,
                     true,
                 )?;
@@ -932,8 +931,7 @@ impl<'a> LossyUnit<'a> {
                 true,
                 &mut ac.q_chunk,
                 &ac.eobs,
-                &ac.ternary.tris,
-                &ac.wid,
+                &ac.ternary.syms,
                 &mut ac.planes,
                 &mut ac.linear,
             )?;

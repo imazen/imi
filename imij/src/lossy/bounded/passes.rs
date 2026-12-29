@@ -1011,7 +1011,6 @@ pub(super) async fn pass1<I: PassIo>(
                     &ac_hist.freqs[0],
                     &ac_hist.freqs[1],
                     &ac_hist.tri,
-                    &ac_hist.twid,
                     &set,
                     cfg,
                     effort,
@@ -1124,17 +1123,7 @@ pub(super) async fn pass1<I: PassIo>(
         }
         LossyEntropy::TernaryHuf => {
             let [luma, chroma, _] = &ac_hist.freqs;
-            Ac::Ternary(
-                ternary::TernaryTables::build(
-                    luma,
-                    chroma,
-                    &ac_hist.tri,
-                    &ac_hist.twid,
-                    effort,
-                    None,
-                )
-                .0,
-            )
+            Ac::Ternary(ternary::TernaryTables::build(luma, chroma, &ac_hist.tri, effort, None).0)
         }
     };
     let tb = {

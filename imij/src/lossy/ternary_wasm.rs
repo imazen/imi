@@ -1,7 +1,7 @@
 //! Wasm SIMD128 unpack of [`LossyEntropy::TernaryHuf`](super::coef::LossyEntropy::TernaryHuf)
-//! bit streams using hoisted 64-bit magnitude and 128-bit sign windows
-//! (`ternary::unpack_bc_fast`) with branchless `ONE_ONLY_VALS` lookup for
-//! pure-ternary `{0, ±1}` groups. Bit-identical to scalar [`super::ternary::unpack_bc`].
+//! (`QSH-123`) using hoisted 64-bit magnitude + 128-bit sign windows and 1-lookup
+//! `QUINARY_VALS` (`unpack_bc_fast`, matching `split_wasm.rs`). Bit-identical to
+//! scalar `unpack_bc`.
 
 use super::coef::PK_GROUPS;
 use super::ternary::{unpack_bc, unpack_bc_fast};
@@ -9,22 +9,20 @@ use archmage::prelude::*;
 
 #[cold]
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 fn unpack_bc_fast_full(
     mag: &[u8],
     sgn: &[u8],
     n: usize,
-    tris: &[u8],
-    w2: &[u8],
+    syms: &[u8],
     qb: &mut [i32; 64],
     om: u64,
     os: u64,
-) -> (u64, u64, usize) {
-    unpack_bc_fast::<true>(mag, sgn, n, tris, w2, qb, om, os)
+) -> (u64, u64) {
+    unpack_bc_fast::<true>(mag, sgn, n, syms, qb, om, os)
 }
 
-/// Unpacks `nbc` block-channels starting at `(om, os)` from flat packed `tris`
-/// and `w2` into zeroed `q[..nbc * 64]`. Returns `(om, os, ti_used, wi_used)`.
+/// Unpacks `nbc` block-channels starting at `(om, os)` from flat packed `syms`
+/// into zeroed `q[..nbc * 64]`. Returns `(om, os, si_used)`.
 #[arcane]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn unpack_range(
@@ -33,15 +31,13 @@ pub(crate) fn unpack_range(
     sgn: &[u8],
     nbc: usize,
     counts: &[u8],
-    tris: &[u8],
-    w2: &[u8],
+    syms: &[u8],
     q: &mut [i32],
     om: u64,
     os: u64,
-) -> (u64, u64, usize, usize) {
+) -> (u64, u64, usize) {
     let (mut om, mut os) = (om, os);
-    let mut ti = 0usize;
-    let mut wi = 0usize;
+    let mut si = 0usize;
     let mag_safe = mag.len().saturating_sub(128) as u64 * 8;
     let sgn_safe = sgn.len().saturating_sub(16) as u64 * 8;
     let counts = &counts[..nbc];
@@ -52,20 +48,16 @@ pub(crate) fn unpack_range(
             continue;
         }
         let qb = &mut qbs[bc];
-        let wi_used;
         if om < mag_safe && os < sgn_safe {
             if n < PK_GROUPS {
-                (om, os, wi_used) =
-                    unpack_bc_fast::<false>(mag, sgn, n, &tris[ti..], &w2[wi..], qb, om, os);
+                (om, os) = unpack_bc_fast::<false>(mag, sgn, n, &syms[si..], qb, om, os);
             } else {
-                (om, os, wi_used) =
-                    unpack_bc_fast_full(mag, sgn, n, &tris[ti..], &w2[wi..], qb, om, os);
+                (om, os) = unpack_bc_fast_full(mag, sgn, n, &syms[si..], qb, om, os);
             }
         } else {
-            (om, os, wi_used) = unpack_bc(mag, sgn, n, &tris[ti..], &w2[wi..], qb, om, os);
+            (om, os) = unpack_bc(mag, sgn, n, &syms[si..], qb, om, os);
         }
-        ti += n;
-        wi += wi_used;
+        si += n;
     }
-    (om, os, ti, wi)
+    (om, os, si)
 }

@@ -359,20 +359,19 @@ impl Pass {
         )
     }
 
-    /// A Ternary-Huf4 pass priced from accumulated count, ternary-mask, and
-    /// residual-width histograms.
+    /// A QSH-123 (`TernaryHuf`) pass priced from accumulated count and group-symbol
+    /// histograms.
     pub(in crate::lossy) fn ternary_huf(
         luma: &[Vec<u64>],
         chroma: &[Vec<u64>],
-        tri: &[Vec<u64>],
-        wid: &[Vec<u64>],
+        sym: &[Vec<u64>],
         set: &LossyTrellis,
         cfg: &LossyConfig,
         effort: crate::effort::Effort,
     ) -> Self {
         Self::new(
             Rates::Ternary(alloc::boxed::Box::new(TernaryPrices::from_counts(
-                luma, chroma, tri, wid, effort,
+                luma, chroma, sym, effort,
             ))),
             set,
             cfg,

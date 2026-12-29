@@ -521,7 +521,7 @@ pub(in crate::lossy) fn recon_stripe_split_fused(
     Ok(())
 }
 
-/// Decodes only the Ternary-Huffman side streams (`eobs`, `tris`, and `w2`) and
+/// Decodes only the QSH-123 (`TernaryHuf`) side streams (`eobs` and `syms`) and
 /// returns the raw `(mag, sgn)` slices for fused reconstruction.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::lossy) fn decode_ternary_side<'a>(
@@ -534,7 +534,6 @@ pub(in crate::lossy) fn decode_ternary_side<'a>(
         &super::super::ternary::TernaryRows,
     ),
     eobs: &mut Vec<u8>,
-    w2: &mut Vec<u8>,
     sc: &mut super::super::ternary::Scratch,
 ) -> Result<(&'a [u8], &'a [u8]), Error> {
     let (by0, by1) = g.rows(s);
@@ -544,7 +543,7 @@ pub(in crate::lossy) fn decode_ternary_side<'a>(
     let (tt, d, rows) = model;
     let t = prof::start();
     let mut r = ByteReader::new(bytes);
-    let mut sec = [&[][..]; 4];
+    let mut sec = [&[][..]; 3];
     for v in sec.iter_mut() {
         let n = r.var_usize()?;
         *v = r.bytes(n)?;
@@ -552,12 +551,12 @@ pub(in crate::lossy) fn decode_ternary_side<'a>(
     let n = r.var_usize()?;
     let mag = r.bytes(n)?;
     let sgn = r.bytes(r.remaining())?;
-    super::super::ternary::decode_side(tt, d, rows, sec, nb, eobs, w2, sc)?;
+    super::super::ternary::decode_side(tt, d, rows, sec, nb, eobs, sc)?;
     t.add(4);
     Ok((mag, sgn))
 }
 
-/// Fused L1-resident Ternary-Huffman unpack + IDCT + color reconstruction for
+/// Fused L1-resident QSH-123 (`TernaryHuf`) unpack + IDCT + color reconstruction for
 /// plain 8x8 stripes.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::lossy) fn recon_stripe_ternary_fused(
@@ -571,8 +570,7 @@ pub(in crate::lossy) fn recon_stripe_ternary_fused(
     simd: bool,
     q_chunk: &mut Vec<i32>,
     eobs: &[u8],
-    tris: &[u8],
-    w2: &[u8],
+    syms: &[u8],
     planes: &mut Vec<f32>,
     lin: &mut Vec<f32>,
 ) -> Result<(), Error> {
@@ -605,7 +603,7 @@ pub(in crate::lossy) fn recon_stripe_ternary_fused(
     let bpp = if p.rgba8 { 4 } else { 3 * bps };
     let mag_bits = mag.len() as u64 * 8;
     let sgn_bits = sgn.len() as u64 * 8;
-    let (mut om, mut os, mut ti, mut wi) = (0u64, 0u64, 0usize, 0usize);
+    let (mut om, mut os, mut si) = (0u64, 0u64, 0usize);
 
     for r in 0..by1 - by0 {
         let y0 = (by0 + r) * 8;
@@ -658,21 +656,19 @@ pub(in crate::lossy) fn recon_stripe_ternary_fused(
             }
 
             let t = prof::start();
-            let (ti_used, wi_used);
-            (om, os, ti_used, wi_used) = super::super::ternary::unpack_range(
+            let si_used;
+            (om, os, si_used) = super::super::ternary::unpack_range(
                 mag,
                 sgn,
                 nbc,
                 &eobs[bc_start..bc_start + nbc],
-                &tris[ti..],
-                &w2[wi..],
+                &syms[si..],
                 q_buf,
                 simd,
                 om,
                 os,
             );
-            ti += ti_used;
-            wi += wi_used;
+            si += si_used;
             t.add(5);
             if om > mag_bits || os > sgn_bits {
                 q_buf[..nbc * 64].fill(0);
@@ -794,10 +790,10 @@ pub(in crate::lossy) fn decode_coefficient_unit(
             return Ok((0, 0));
         }
         v4::DecodedAc::TernaryHuf(tt, d, rows) => {
-            let _ = (ch0, nchu, active);
+            let _ = (ch0, nchu, active, wid);
             let t = prof::start();
             let mut r = ByteReader::new(bytes);
-            let mut sec = [&[][..]; 4];
+            let mut sec = [&[][..]; 3];
             for v in sec.iter_mut() {
                 let n = r.var_usize()?;
                 *v = r.bytes(n)?;
@@ -806,10 +802,10 @@ pub(in crate::lossy) fn decode_coefficient_unit(
             let mag = r.bytes(n)?;
             let sgn = r.bytes(r.remaining())?;
             let nb = nby * bw;
-            super::super::ternary::decode_side(tt, d, rows, sec, nb, eobs, wid, ts)?;
+            super::super::ternary::decode_side(tt, d, rows, sec, nb, eobs, ts)?;
             t.add(4);
             let t = prof::start();
-            super::super::ternary::unpack(mag, sgn, nb, eobs, &ts.tris, wid, q, simd)?;
+            super::super::ternary::unpack(mag, sgn, nb, eobs, &ts.syms, q, simd)?;
             t.add(5);
             return Ok((0, 0));
         }
