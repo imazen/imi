@@ -118,6 +118,13 @@ impl GroupWork<'_> {
             Self::Lossy(work) => work.rect(),
         }
     }
+    #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+    pub(crate) fn encoded_bytes(&self) -> usize {
+        match self {
+            Self::Numeric(work) => usize::try_from(work.entry.entry.record_len).unwrap_or(0),
+            Self::Lossy(work) => work.encoded_bytes(),
+        }
+    }
     pub(crate) fn decode<C: Fn() -> bool + Sync>(
         &self,
         output: &mut [u8],
@@ -743,18 +750,220 @@ fn flush_bands<C: Fn() -> bool + Sync>(
         next_y = rect.y() + rect.height();
     }
 
+    #[repr(align(64))]
+    struct AlignedRange {
+        head: core::sync::atomic::AtomicUsize,
+        tail: core::sync::atomic::AtomicUsize,
+        end: usize,
+    }
+    #[repr(align(64))]
+    struct AlignedSlot<T>(std::sync::Mutex<Option<T>>);
+
+    fn partition_weighted(weights: &[u64], active: usize) -> Vec<AlignedRange> {
+        let count = weights.len();
+        let mut ranges = Vec::with_capacity(active);
+        let total: u64 = weights.iter().copied().sum();
+        let mut pos = 0usize;
+        let mut cum = 0u64;
+        for w in 0..active {
+            let start = pos;
+            let end = if w + 1 == active {
+                count
+            } else {
+                let target = total.saturating_mul((w + 1) as u64) / active as u64;
+                let max_end = count - (active - 1 - w);
+                let mut e = start + 1;
+                cum += weights[start];
+                while e < max_end && cum + (weights[e] >> 1) < target {
+                    cum += weights[e];
+                    e += 1;
+                }
+                e
+            };
+            ranges.push(AlignedRange {
+                head: core::sync::atomic::AtomicUsize::new(start),
+                tail: core::sync::atomic::AtomicUsize::new(end),
+                end,
+            });
+            pos = end;
+        }
+        ranges
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_band_ranges<
+        C: Fn() -> bool + Sync,
+        B: Send,
+        F: Fn(
+                usize,
+                B,
+                &DecodeSession<&(dyn Fn() -> bool + Sync)>,
+                &mut DecodeScratch,
+            ) -> Result<(), (usize, Error)>
+            + Sync,
+    >(
+        active: usize,
+        weights: &[u64],
+        band_slots: &[AlignedSlot<B>],
+        scratch_slots: &[AlignedSlot<&mut DecodeScratch>],
+        failure: &std::sync::Mutex<Option<(usize, Error)>>,
+        policy: crate::decode_resources::DecodePolicy,
+        cancel: Option<&C>,
+        budget: &alloc::sync::Arc<crate::decode_resources::V4WorkBudget>,
+        hash_provider: Option<alloc::sync::Arc<dyn crate::HashProvider>>,
+        run: F,
+    ) {
+        let ranges = partition_weighted(weights, active);
+        let worker_id = core::sync::atomic::AtomicUsize::new(0);
+        let claimed = core::sync::atomic::AtomicU64::new(0);
+        crate::par::scoped_reuse(active, true, || {
+            let wid = worker_id.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            let home = if active <= 64 {
+                #[cfg(feature = "rayon")]
+                let pref = rayon::current_thread_index().unwrap_or(wid) % active;
+                #[cfg(not(feature = "rayon"))]
+                let pref = wid % active;
+                let prev = claimed.fetch_or(1u64 << pref, core::sync::atomic::Ordering::Relaxed);
+                if (prev & (1u64 << pref)) == 0 {
+                    pref
+                } else {
+                    let mut chosen = wid % active;
+                    let mut cur = prev | (1u64 << pref);
+                    let valid_mask = if active == 64 {
+                        u64::MAX
+                    } else {
+                        (1u64 << active) - 1
+                    };
+                    loop {
+                        let free = (!cur) & valid_mask;
+                        if free == 0 {
+                            break;
+                        }
+                        let bit = free.trailing_zeros() as usize;
+                        let bit_mask = 1u64 << bit;
+                        match claimed.compare_exchange_weak(
+                            cur,
+                            cur | bit_mask,
+                            core::sync::atomic::Ordering::Relaxed,
+                            core::sync::atomic::Ordering::Relaxed,
+                        ) {
+                            Ok(_) => {
+                                chosen = bit;
+                                break;
+                            }
+                            Err(actual) => cur = actual,
+                        }
+                    }
+                    chosen
+                }
+            } else {
+                wid % active
+            };
+            let mut local_fallback;
+            let scratch: &mut DecodeScratch = if let Some(slot) = scratch_slots.get(home)
+                && let Some(s) = slot
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+            {
+                s
+            } else {
+                local_fallback = DecodeScratch::default();
+                &mut local_fallback
+            };
+            let check = move || cancel.is_some_and(|c| c());
+            let check_ref: &(dyn Fn() -> bool + Sync) = &check;
+            let worker = DecodeSession::v4_worker(policy, check_ref, budget)
+                .with_optional_hash_provider(hash_provider.clone());
+            let mut run_index = |index: usize| -> bool {
+                let Some(band) = band_slots[index]
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+                else {
+                    return false;
+                };
+                if let Err((err_idx, error)) = run(index, band, &worker, scratch) {
+                    let mut first = failure
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if first.as_ref().is_none_or(|(earlier, _)| err_idx < *earlier) {
+                        *first = Some((err_idx, error));
+                    }
+                }
+                true
+            };
+            let end = ranges[home].end;
+            loop {
+                let index = ranges[home]
+                    .head
+                    .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                if index >= end || !run_index(index) {
+                    break;
+                }
+            }
+            loop {
+                let mut best_v = None;
+                let mut best_rem = 0usize;
+                for step in 1..active {
+                    let v = (home + step) % active;
+                    let r = &ranges[v];
+                    let rem = r
+                        .tail
+                        .load(core::sync::atomic::Ordering::Relaxed)
+                        .saturating_sub(r.head.load(core::sync::atomic::Ordering::Relaxed));
+                    if rem > best_rem {
+                        best_rem = rem;
+                        best_v = Some(v);
+                    }
+                }
+                let Some(v) = best_v else {
+                    break;
+                };
+                let r = &ranges[v];
+                let prev = r.tail.load(core::sync::atomic::Ordering::Relaxed);
+                if prev <= r.head.load(core::sync::atomic::Ordering::Relaxed) {
+                    continue;
+                }
+                if r.tail
+                    .compare_exchange_weak(
+                        prev,
+                        prev - 1,
+                        core::sync::atomic::Ordering::Relaxed,
+                        core::sync::atomic::Ordering::Relaxed,
+                    )
+                    .is_ok()
+                {
+                    run_index(prev - 1);
+                }
+            }
+        });
+    }
+
     if full_width {
         let count = pending.len();
-        let (policy, reserved) = session.v4_worker_policy(count as u128 * 512, workers)?;
+        let active = workers.min(count).max(1);
+        let (policy, reserved) = session.v4_worker_policy(count as u128 * 512, active)?;
         let memory = session.v4_working(u128::from(reserved))?;
-        let mut bands = Vec::new();
-        bands
+        // Keep `GroupWork` owned on the parent thread so workers borrow `&works[index]`
+        // instead of dropping `Arc<LossySetup>` / `Arc<AcModel>` across CCDs per stripe.
+        let mut works = Vec::new();
+        works
+            .try_reserve_exact(count)
+            .map_err(|_| Error::TooLarge)?;
+        let mut weights = Vec::with_capacity(count);
+        let mut band_slots = Vec::new();
+        band_slots
             .try_reserve_exact(count)
             .map_err(|_| Error::TooLarge)?;
         let mut offset = 0;
         let row = target.width() as usize * info.bytes_per_pixel();
         for work in pending.drain(..) {
             let rect = work.rect()?;
+            let px_base = ((u64::from(rect.width()) * u64::from(rect.height())) >> 4).max(1);
+            weights.push(px_base.saturating_add(work.encoded_bytes() as u64));
             let start = (rect.y() - target.y()) as usize * stride;
             let len = (rect.height() as usize - 1) * stride + row;
             let rest = output
@@ -763,7 +972,8 @@ fn flush_bands<C: Fn() -> bool + Sync>(
             let (band, tail) = rest
                 .split_at_mut_checked(len)
                 .ok_or(Error::InvalidInput("V4 output stride/extent"))?;
-            bands.push((work, band));
+            works.push(work);
+            band_slots.push(AlignedSlot(std::sync::Mutex::new(Some(band))));
             output = tail;
             offset = start + len;
         }
@@ -772,35 +982,36 @@ fn flush_bands<C: Fn() -> bool + Sync>(
         let budget = DecodeSession::<C>::v4_work_budget(policy);
         let hash_provider = session.shared_hash_provider();
         let failure = std::sync::Mutex::new(None::<(usize, Error)>);
-        crate::par::scoped_work(
-            workers,
-            true,
-            bands,
-            || {
-                // Scratch can be reused across jobs in this reservation. Drop it
-                // before returning the batch allowance to the parent session.
-                (
-                    DecodeSession::v4_worker(policy, || cancel.is_some_and(|c| c()), &budget)
-                        .with_optional_hash_provider(hash_provider.clone()),
-                    DecodeScratch::default(),
-                )
-            },
-            |(worker, scratch), index, (work, band)| {
+        let mut scratch_guard = session.v4_worker_scratches(active);
+        let scratch_slots: Vec<_> = scratch_guard
+            .as_mut_slice()
+            .iter_mut()
+            .map(|s| AlignedSlot(std::sync::Mutex::new(Some(s))))
+            .collect();
+        run_band_ranges(
+            active,
+            &weights,
+            &band_slots,
+            &scratch_slots,
+            &failure,
+            policy,
+            cancel,
+            &budget,
+            hash_provider,
+            |index, band, worker, scratch| {
+                let work = &works[index];
                 let result = if inter {
                     work.decode_reference(info, band, stride, worker, scratch)
                 } else {
-                    decode_group(&work, band, stride, worker, progress, crop, scratch)
+                    decode_group(work, band, stride, worker, progress, crop, scratch)
                 };
-                if let Err(error) = result {
-                    let mut first = failure
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if first.as_ref().is_none_or(|(earlier, _)| index < *earlier) {
-                        *first = Some((index, error));
-                    }
-                }
+                result.map_err(|error| (index, error))
             },
         );
+        drop(scratch_slots);
+        drop(scratch_guard);
+        drop(band_slots);
+        drop(works);
         session.v4_charge_workers(&budget)?;
         drop(memory);
         return failure
@@ -865,12 +1076,18 @@ fn flush_bands<C: Fn() -> bool + Sync>(
     }
 
     let count = pending.len();
-    let (policy, reserved) = session.v4_worker_policy(count as u128 * 512, workers)?;
+    let active = workers.min(spans.len()).max(1);
+    let (policy, reserved) = session.v4_worker_policy(count as u128 * 512, active)?;
     let memory = session.v4_working(u128::from(reserved))?;
-    let mut bands = Vec::new();
-    bands
+    let mut band_items = Vec::new();
+    band_items
         .try_reserve_exact(spans.len())
         .map_err(|_| Error::TooLarge)?;
+    let mut band_slots = Vec::new();
+    band_slots
+        .try_reserve_exact(spans.len())
+        .map_err(|_| Error::TooLarge)?;
+    let mut weights = Vec::with_capacity(spans.len());
     let mut offset = 0usize;
     let row = target.width() as usize * bpp;
     let mut drain = pending.drain(..).enumerate();
@@ -884,13 +1101,17 @@ fn flush_bands<C: Fn() -> bool + Sync>(
             .split_at_mut_checked(len)
             .ok_or(Error::InvalidInput("V4 output stride/extent"))?;
         let mut items = Vec::with_capacity(gn);
+        let mut w = ((u64::from(target.width()) * u64::from(bh)) >> 4).max(1);
         for _ in 0..gn {
             let (idx, work) = drain.next().unwrap();
             let rect = work.rect()?;
+            w = w.saturating_add(work.encoded_bytes() as u64);
             let x_off = (rect.x() - target.x()) as usize * bpp;
             items.push((idx, x_off, work));
         }
-        bands.push((items, band));
+        weights.push(w);
+        band_items.push(items);
+        band_slots.push(AlignedSlot(std::sync::Mutex::new(Some(band))));
         output = tail;
         offset = start + len;
     }
@@ -899,25 +1120,30 @@ fn flush_bands<C: Fn() -> bool + Sync>(
     let hash_provider = session.shared_hash_provider();
     let budget = DecodeSession::<C>::v4_work_budget(policy);
     let failure = std::sync::Mutex::new(None::<(usize, Error)>);
-    crate::par::scoped_work(
-        workers,
-        true,
-        bands,
-        || {
-            (
-                DecodeSession::v4_worker(policy, || cancel.is_some_and(|c| c()), &budget)
-                    .with_optional_hash_provider(hash_provider.clone()),
-                DecodeScratch::default(),
-            )
-        },
-        |(worker, scratch), _band_idx, (items, band)| {
-            for (index, x_off, work) in items {
+    let mut scratch_guard = session.v4_worker_scratches(active);
+    let scratch_slots: Vec<_> = scratch_guard
+        .as_mut_slice()
+        .iter_mut()
+        .map(|s| AlignedSlot(std::sync::Mutex::new(Some(s))))
+        .collect();
+    run_band_ranges(
+        active,
+        &weights,
+        &band_slots,
+        &scratch_slots,
+        &failure,
+        policy,
+        cancel,
+        &budget,
+        hash_provider,
+        |band_idx, band, worker, scratch| {
+            for (index, x_off, work) in &band_items[band_idx] {
                 let result = if inter {
-                    work.decode_reference(info, &mut band[x_off..], stride, worker, scratch)
+                    work.decode_reference(info, &mut band[*x_off..], stride, worker, scratch)
                 } else {
                     decode_group(
-                        &work,
-                        &mut band[x_off..],
+                        work,
+                        &mut band[*x_off..],
                         stride,
                         worker,
                         progress,
@@ -926,17 +1152,16 @@ fn flush_bands<C: Fn() -> bool + Sync>(
                     )
                 };
                 if let Err(error) = result {
-                    let mut first = failure
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if first.as_ref().is_none_or(|(earlier, _)| index < *earlier) {
-                        *first = Some((index, error));
-                    }
-                    break;
+                    return Err((*index, error));
                 }
             }
+            Ok(())
         },
     );
+    drop(scratch_slots);
+    drop(scratch_guard);
+    drop(band_slots);
+    drop(band_items);
     session.v4_charge_workers(&budget)?;
     drop(memory);
     failure
@@ -1055,12 +1280,12 @@ fn flush_mode<C: Fn() -> bool + Sync>(
         return Ok(());
     }
     let workers = workers.min(pending.len());
-    resolve_lossy_dependencies(pending, session, workers)?;
     if flush_bands(
         pending, output, stride, info, session, progress, crop, workers, inter,
     )? {
         return Ok(());
     }
+    resolve_lossy_dependencies(pending, session, workers)?;
     if inter {
         let mut scratch = session.v4_scratch_guard();
         for work in pending.drain(..) {

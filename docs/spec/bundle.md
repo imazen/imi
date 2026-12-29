@@ -22,7 +22,7 @@ decoding behavior is.
 | `QParams::base`, matrices 0-1 (`imij/src/lossy/qparams.rs`; 2 x 3 x 64 f32, matrix then channel, raster order) | 9f58a9944fd414cc03d9dde829769b78 | the base tables of matrix ids 0-1 at scale 0.2 ([transforms.md](transforms.md#281-matrix-0-and-matrix-1-deterministic-distance-dependent-tables)) |
 | `imij/src/bits.rs` | 344e0c4d614c84c489899e049dc93b33 | shared LSB-first packing and gamma codes ([entropy.md](entropy.md#33-models)) |
 | `imij/src/lossy/coef.rs` | e5b8d3d989feec4572a3dfc24479770d | RunLevel AC tables, contexts, and schedule ([transforms.md](transforms.md#282-runlevel-ac-entropy-ac_coder--0)) |
-| `imij/src/lossy/huf.rs` | 027d1e5051fa3374298e8355ed6866f8 | SplitHuf AC layout and 4-stream Huffman ([transforms.md](transforms.md#283-splithuf-ac-entropy-ac_coder--1)) |
+| `imij/src/lossy/huf.rs` | 71824647a01258c67e6990890e130f6a | SplitHuf AC layout and 4-stream Huffman ([transforms.md](transforms.md#283-splithuf-ac-entropy-ac_coder--1)) |
 | `imij/src/lossy/ternary.rs` | 7a09d4e6cf59cacc72a59dc95bd8432b | TernaryHuf AC layout and 4-stream Huffman ([transforms.md](transforms.md#284-ternaryhuf-ac-entropy-ac_coder--2)) |
 | `imij/src/lossy/dct.rs` | 85efaf8b02efcec2eda9fde00490e695 | 8×8 dequantization factors and AAN IDCT ([transforms.md](transforms.md#28-lossy-quantization-and-matrices-0-and-1)) |
 | `imij/src/lossy/color.rs` | 601371611c4e625d153bb3951213758e | inverse color dispatch and output rounding ([settings.md](settings.md#color-admission-xyb-reconstruction-and-transfer-functions)) |

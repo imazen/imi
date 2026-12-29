@@ -261,11 +261,55 @@ pub struct DecodeSession<C = fn() -> bool> {
     // Jobs consume this allowance; live-input jobs continue charging as they run.
     v4_work_credit: Cell<u64>,
     #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
-    v4_worker_budget: Option<Arc<V4WorkBudget>>,
+    v4_worker_budget: Option<V4WorkerBudgetSlot>,
     // Lazily allocated only for V4 objects that can outlive their loader.
     retained: RefCell<Option<Arc<AtomicUsize>>>,
     // Lazily allocated reusable V4 decode scratch retained across sequential calls.
     v4_scratch: RefCell<Option<Box<crate::v4::decode::DecodeScratch>>>,
+    #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+    v4_worker_scratches: RefCell<alloc::vec::Vec<crate::v4::decode::DecodeScratch>>,
+}
+
+#[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+struct V4WorkerBudgetSlot {
+    budget: Arc<V4WorkBudget>,
+    credit: Cell<u64>,
+}
+
+#[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+impl Drop for V4WorkerBudgetSlot {
+    fn drop(&mut self) {
+        let rem = self.credit.get();
+        if rem != 0 {
+            self.budget.refund(rem);
+        }
+    }
+}
+
+/// Panic- and error-safe borrow of a session's retained V4 parallel worker scratches.
+#[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+pub(crate) struct V4WorkerScratchGuard<'a, C> {
+    session: &'a DecodeSession<C>,
+    scratches: alloc::vec::Vec<crate::v4::decode::DecodeScratch>,
+}
+
+#[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+impl<C> V4WorkerScratchGuard<'_, C> {
+    #[inline]
+    pub(crate) fn as_mut_slice(&mut self) -> &mut [crate::v4::decode::DecodeScratch] {
+        &mut self.scratches
+    }
+}
+
+#[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+impl<C> Drop for V4WorkerScratchGuard<'_, C> {
+    fn drop(&mut self) {
+        let mut pool = self.session.v4_worker_scratches.borrow_mut();
+        for mut s in self.scratches.drain(..) {
+            s.release_charge();
+            pool.push(s);
+        }
+    }
 }
 
 /// Panic- and error-safe borrow of a session's retained V4 decode scratch.
@@ -311,20 +355,39 @@ pub(crate) struct V4WorkBudget {
 
 #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
 impl V4WorkBudget {
-    fn charge(&self, amount: u128) -> Result<(), Error> {
+    fn charge_batched(&self, amount: u128) -> Result<u64, Error> {
+        // Reserve a local work-unit chunk when ample headroom remains to avoid
+        // bouncing this atomic cache line across cores on every group/block.
+        // Under tight budgets fall back to exact unbatched charges so one worker
+        // never starves another; unused credit is always refunded on Drop.
+        const MAX_BATCH: u128 = 1 << 20;
+        const BATCH_HEADROOM: u128 = 512 << 10;
         let mut spent = self.spent.load(Ordering::Relaxed);
         loop {
-            let total = add(spent, amount, self.limit)?;
+            let rem = u128::from(self.limit.saturating_sub(spent));
+            if amount > rem {
+                return Err(Error::TooLarge);
+            }
+            let grant = if rem >= BATCH_HEADROOM {
+                (rem / 16).min(MAX_BATCH).max(amount)
+            } else {
+                amount
+            };
+            let total = add(spent, grant, self.limit)?;
             match self.spent.compare_exchange_weak(
                 spent,
                 total,
                 Ordering::Relaxed,
                 Ordering::Relaxed,
             ) {
-                Ok(_) => return Ok(()),
+                Ok(_) => return Ok((grant - amount) as u64),
                 Err(actual) => spent = actual,
             }
         }
+    }
+
+    fn refund(&self, unused: u64) {
+        self.spent.fetch_sub(unused, Ordering::Relaxed);
     }
 }
 
@@ -391,6 +454,19 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         V4ScratchGuard {
             session: self,
             scratch: Some(scratch),
+        }
+    }
+
+    #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+    pub(crate) fn v4_worker_scratches(&self, count: usize) -> V4WorkerScratchGuard<'_, C> {
+        let mut pool = self.v4_worker_scratches.borrow_mut();
+        let mut scratches = alloc::vec::Vec::with_capacity(count);
+        while scratches.len() < count {
+            scratches.push(pool.pop().unwrap_or_default());
+        }
+        V4WorkerScratchGuard {
+            session: self,
+            scratches,
         }
     }
 
@@ -604,7 +680,10 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
     #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
     pub(crate) fn v4_worker(policy: DecodePolicy, cancel: C, budget: &Arc<V4WorkBudget>) -> Self {
         let mut worker = Self::with_cancel(policy, cancel);
-        worker.v4_worker_budget = Some(Arc::clone(budget));
+        worker.v4_worker_budget = Some(V4WorkerBudgetSlot {
+            budget: Arc::clone(budget),
+            credit: Cell::new(0),
+        });
         worker
     }
 
@@ -737,6 +816,8 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
             v4_worker_budget: None,
             retained: RefCell::new(None),
             v4_scratch: RefCell::new(None),
+            #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+            v4_worker_scratches: RefCell::new(alloc::vec::Vec::new()),
         }
     }
 
@@ -1098,9 +1179,15 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         usage.work_units = add(usage.work_units, amount, self.policy.work)?;
         #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
         if amount != 0
-            && let Some(budget) = &self.v4_worker_budget
+            && let Some(slot) = &self.v4_worker_budget
         {
-            budget.charge(amount)?;
+            let bc = u128::from(slot.credit.get());
+            if amount <= bc {
+                slot.credit.set((bc - amount) as u64);
+            } else {
+                let extra = slot.budget.charge_batched(amount - bc)?;
+                slot.credit.set(extra);
+            }
         }
         self.usage.set(usage);
         Ok(())

@@ -643,11 +643,33 @@ fn recon_block_row_inner(
         #[cfg(feature = "lab")]
         if super::IDCT_FMA.load(core::sync::atomic::Ordering::Relaxed) {
             return super::recon_v4::recon_block_row::<true>(
-                t, q, eobs, r, bw, bx0, bx1, dq, planes, pw, clear_q,
+                t,
+                q,
+                eobs,
+                r,
+                bw,
+                bx0,
+                bx1,
+                dq,
+                planes,
+                pw,
+                clear_q,
+                eob_4x4_max,
             );
         }
         return super::recon_v4::recon_block_row::<false>(
-            t, q, eobs, r, bw, bx0, bx1, dq, planes, pw, clear_q,
+            t,
+            q,
+            eobs,
+            r,
+            bw,
+            bx0,
+            bx1,
+            dq,
+            planes,
+            pw,
+            clear_q,
+            eob_4x4_max,
         );
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
