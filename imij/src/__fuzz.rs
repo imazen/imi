@@ -11,7 +11,7 @@
 
 use crate::{Channels, Error, SampleType};
 
-/// Raw MinLZ v1.1 block decoding (the vendored pure-safe decoder).
+/// Raw MinLZ v1.1 block decoding (backed by the Pure safe-Rust `mlz` crate).
 pub mod minlz {
     pub use crate::v4::minlz::{Decoder, Error, MAX_BLOCK_SIZE, decoded_len};
 
@@ -127,15 +127,13 @@ impl FastLzGroup {
 /// PivCo Huffman blocks (the literal coder inside MinLZ SIMD blocks):
 /// tables from code lengths, the encoder, and the decoder at a forced tier.
 pub mod pivco {
-    use crate::v4::minlz::pivco::{Decoder, Encoder, build_lengths};
+    use crate::v4::minlz::pivco::{Decoder, Encoder, build_lengths, table_from_lengths};
     pub use crate::v4::minlz::pivco::{Error, MAX_BLOCK_SIZE, MAX_CODE_LEN, Table, Tier};
     use alloc::vec::Vec;
 
     /// A table from 256 code lengths (`Err` unless a complete prefix code).
     pub fn table(lens: &[u8; 256]) -> Result<Table, Error> {
-        let mut t = Table::default();
-        t.set_lengths(lens)?;
-        Ok(t)
+        table_from_lengths(lens)
     }
 
     /// Length-limited Huffman code lengths for a histogram (`false` when none).

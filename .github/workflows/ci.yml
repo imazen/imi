@@ -194,12 +194,18 @@ jobs:
         # Resolve the unpublished crates for this assembly without changing the
         # registry dependency declarations written into their packaged manifests.
         run: |
-          cargo package --locked -p imij --no-verify
+          cargo package --locked -p imij --no-verify \
+            --config 'patch.crates-io.mlz.git="https://github.com/imazen/mlz.git"' \
+            --config 'patch.crates-io.mlz.rev="f55259b6be63212421935c64d162f3f30a8c83fa"'
           cargo package --locked -p imij-set --no-verify \
-            --config 'patch.crates-io.imij.path="imij"'
+            --config 'patch.crates-io.imij.path="imij"' \
+            --config 'patch.crates-io.mlz.git="https://github.com/imazen/mlz.git"' \
+            --config 'patch.crates-io.mlz.rev="f55259b6be63212421935c64d162f3f30a8c83fa"'
           cargo package --locked -p imij-table --no-verify \
             --config 'patch.crates-io.imij.path="imij"' \
-            --config 'patch.crates-io.imij-set.path="imij-set"'
+            --config 'patch.crates-io.imij-set.path="imij-set"' \
+            --config 'patch.crates-io.mlz.git="https://github.com/imazen/mlz.git"' \
+            --config 'patch.crates-io.mlz.rev="f55259b6be63212421935c64d162f3f30a8c83fa"'
           python3 - <<'PY'
           import json
           import subprocess

@@ -132,7 +132,10 @@ fn pivco_seeds_and_regressions_replay_on_every_tier() {
     let mut n = 0;
     for dir in ["seeds", "regression"] {
         for (name, data) in files(dir, "pivco") {
-            pivco_impl::run(&data);
+            let report = for_each_token_permutation(CompileTimePolicy::Warn, |_| {
+                pivco_impl::run(&data);
+            });
+            assert!(report.permutations_run >= 1);
             eprintln!("ok: {name}");
             n += 1;
         }

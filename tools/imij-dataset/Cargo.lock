@@ -232,6 +232,7 @@ dependencies = [
  "libm",
  "magetypes",
  "misa77",
+ "mlz",
  "num-traits",
  "whereat",
  "zencodec",
@@ -351,6 +352,19 @@ dependencies = [
  "archmage",
  "bytemuck",
  "enough",
+]
+
+[[package]]
+name = "mlz"
+version = "0.1.0"
+source = "git+https://github.com/imazen/mlz.git?rev=f55259b6be63212421935c64d162f3f30a8c83fa#f55259b6be63212421935c64d162f3f30a8c83fa"
+dependencies = [
+ "archmage",
+ "bytemuck",
+ "enough",
+ "how-far",
+ "whereat",
+ "zenhash",
 ]
 
 [[package]]

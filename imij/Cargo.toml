@@ -20,7 +20,7 @@ all-features = true
 [features]
 inventory = ["std"]
 # Encoding is optional. Whole-image writers emit V4 directly.
-encode = ["near-lossless", "misa77/compress"]
+encode = ["near-lossless", "misa77/compress", "mlz/encode-ultra"]
 # Generic perceptual patch-session RDO via `zenpsy-api` (DI only; zero metric crate coupling).
 zenpsy = ["encode", "dep:zenpsy-api"]
 default = ["encode", "std", "extended", "avx512", "rayon"]
@@ -33,13 +33,13 @@ __fuzz = []
 extended = []
 # Bounded numeric residuals. Exact-only readers can omit the reconstruction kernels.
 near-lossless = []
-std = ["archmage/std", "magetypes/std", "misa77/std", "whereat/std", "zenhash/std", "zenpixels/std", "zenpsy-api?/std", "zenzstd/std", "zenzstd/simd"]
+std = ["archmage/std", "magetypes/std", "misa77/std", "mlz/std", "whereat/std", "zenhash/std", "zenpixels/std", "zenpsy-api?/std", "zenzstd/std", "zenzstd/simd"]
 # Encoder and lossy-decode work on the current Rayon pool (global or
 # caller-installed). The lossless decode driver still uses scoped native threads.
 rayon = ["std", "dep:rayon"]
 # AVX-512 (v4x) variants of the magetypes kernels and of zenhash's XXH3 accumulator;
 # dispatch is still by runtime detection.
-avx512 = ["misa77/avx512", "zenhash/avx512"]
+avx512 = ["misa77/avx512", "mlz/avx512", "zenhash/avx512"]
 
 [dependencies]
 bytemuck = { version = "1.25.2", default-features = false, features = ["extern_crate_alloc"] }
@@ -56,6 +56,7 @@ zenpixels = { version = "0.6.0", default-features = false }
 zenpsy-api = { version = "0.1.2", default-features = false, optional = true }
 magetypes = { version = "0.9.33", default-features = false, features = ["avx512"] }
 misa77 = { version = "0.3.0", default-features = false, features = ["alloc", "decode-entropy", "heavy-batched", "simd", "forbid-unsafe"] }
+mlz = { version = "0.1.0", git = "https://github.com/imazen/mlz.git", rev = "f55259b6be63212421935c64d162f3f30a8c83fa", default-features = false, features = ["decode-classic", "decode-simd", "encode-classic", "encode-simd", "simd"] }
 rayon = { version = "1.12.0", optional = true }
 # zenzstd 0.2.5 enables archmage/std under its `simd` feature, so keep
 # `zenzstd/simd` gated on `std` until upstream disables default features.
