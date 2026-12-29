@@ -1,14 +1,14 @@
-//! AVX2 unpack of [`LossyEntropy::TernaryHuf`](super::coef::LossyEntropy::TernaryHuf)
-//! bit streams using hoisted 64-bit magnitude and 128-bit sign windows
-//! (`ternary::unpack_bc_fast`) with branchless `ONE_ONLY_VALS` lookup for
-//! pure-ternary `{0, ±1}` groups. Bit-identical to scalar [`super::ternary::unpack_bc`].
+//! AVX2 (`X64V3Token`) unpack of [`LossyEntropy::TernaryHuf`](super::coef::LossyEntropy::TernaryHuf)
+//! (`QSH-123`) using hoisted 64-bit magnitude + 128-bit sign windows and 1-lookup
+//! `QUINARY_VALS` (`unpack_bc_fast`, matching `split_avx2.rs` to avoid XMM
+//! roundtrips and per-group bounds checks). Bit-identical to scalar `unpack_bc`.
 
 use super::coef::PK_GROUPS;
 use super::ternary::{unpack_bc, unpack_bc_fast};
 use archmage::prelude::*;
 
-/// Unpacks `nbc` block-channels starting at `(om, os)` from flat packed `tris`
-/// and `w2` into zeroed `q[..nbc * 64]`. Returns `(om, os, ti_used, wi_used)`.
+/// Unpacks `nbc` block-channels starting at `(om, os)` from flat packed `syms`
+/// into zeroed `q[..nbc * 64]`. Returns `(om, os, si_used)`.
 #[arcane(import_intrinsics)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn unpack_range(
@@ -17,36 +17,31 @@ pub(crate) fn unpack_range(
     sgn: &[u8],
     nbc: usize,
     counts: &[u8],
-    tris: &[u8],
-    w2: &[u8],
+    syms: &[u8],
     q: &mut [i32],
     om: u64,
     os: u64,
-) -> (u64, u64, usize, usize) {
+) -> (u64, u64, usize) {
     let (mut om, mut os) = (om, os);
-    let mut ti = 0usize;
-    let mut wi = 0usize;
+    let mut si = 0usize;
     let mag_safe = mag.len().saturating_sub(128) as u64 * 8;
     let sgn_safe = sgn.len().saturating_sub(16) as u64 * 8;
-    for (bc, qb) in q[..nbc * 64].as_chunks_mut::<64>().0.iter_mut().enumerate() {
+    for bc in 0..nbc {
         let n = (counts[bc] as usize).min(PK_GROUPS);
         if n == 0 {
             continue;
         }
-        let wi_used;
+        let qb: &mut [i32; 64] = (&mut q[bc * 64..bc * 64 + 64]).try_into().unwrap();
         if om < mag_safe && os < sgn_safe {
             if n < PK_GROUPS {
-                (om, os, wi_used) =
-                    unpack_bc_fast::<false>(mag, sgn, n, &tris[ti..], &w2[wi..], qb, om, os);
+                (om, os) = unpack_bc_fast::<false>(mag, sgn, n, &syms[si..], qb, om, os);
             } else {
-                (om, os, wi_used) =
-                    unpack_bc_fast::<true>(mag, sgn, n, &tris[ti..], &w2[wi..], qb, om, os);
+                (om, os) = unpack_bc_fast::<true>(mag, sgn, n, &syms[si..], qb, om, os);
             }
         } else {
-            (om, os, wi_used) = unpack_bc(mag, sgn, n, &tris[ti..], &w2[wi..], qb, om, os);
+            (om, os) = unpack_bc(mag, sgn, n, &syms[si..], qb, om, os);
         }
-        ti += n;
-        wi += wi_used;
+        si += n;
     }
-    (om, os, ti, wi)
+    (om, os, si)
 }

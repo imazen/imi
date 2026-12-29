@@ -1,22 +1,19 @@
-//! AVX-512 VBMI (`X64V4xToken`) zero-scatter unpack of
-//! [`LossyEntropy::TernaryHuf`](super::coef::LossyEntropy::TernaryHuf) bit
-//! streams (`vpermt2b` ternary LUT lookup + `vpexpandd` width expansion) plus
-//! `vpcompressb` `build_wid_tids` for `decode_side`:
+//! AVX-512 VBMI (`X64V4xToken`) zero-scatter, zero-fallback unpack of
+//! [`LossyEntropy::TernaryHuf`](super::coef::LossyEntropy::TernaryHuf) (`QSH-144`):
 //!
-//! - Sparse blocks (`1 <= n <= 3`): hoisted 64-bit mag + 128-bit sign window
-//!   with branchless `ONE_ONLY_VALS` lookup.
-//! - Pure-ternary blocks (`gt1_any == 0`, `4 <= n <= 16`): single `vpermt2b`
-//!   LUT lookup, zero `w2`/`mag` work, direct `{0, ±1}` sign + raster store.
-//! - Half blocks (`4 <= n <= 8`): 3 `vpermt2b` LUT lookups, 256-bit `vpexpandd`,
-//!   8-group prefix sum, single `vpermb`/`vpermi2b`, single-`vpermi2d` raster
-//!   permute, 3 ZMM + 1 YMM stores (row 7 untouched zero).
-//! - Dense blocks (`9 <= n <= 16`): full 16-group zmm unpack with `vpermt2b`,
-//!   512-bit `vpexpandd`, 64B/128B gather, and bit-select shifts (zero `vpmullq`).
+//! Because every symbol `0..144` has a statically known bit length in `mag`:
+//! - `0..81`: quinary (`field = 0`), single `vpermt2b` `LUT_QPACK` lookup
+//! - `81..102`: dense `SplitHuf` (`field = len * w`), fixed-shift `0, w, 2w, 3w`
+//! - `102..123`: sparse-1 (`field = 2 + w`), inline masked blend into `f[j]`
+//! - `123..144`: sparse-2 (`field = len + 2 * w`), inline `NZ2_J0/J1` blend into `f[j0], f[j1]`
 //!
-//! Bit-identical to scalar [`super::ternary::unpack_bc`].
+//! 100% of blocks (`4 <= n <= 16`, `field <= 57`, `span <= 960`) stay in pure
+//! AVX-512 SIMD with zero scalar fallback. Bit-identical to [`super::ternary::unpack_bc`].
 
-use super::coef::{NCH, PK_GROUPS, ZIGZAG};
-use super::ternary::{LUT_CNT, LUT_MASK, LUT_SH, sanitize_tri, unpack_bc, unpack_bc_fast};
+use super::coef::{PK_GROUPS, ZIGZAG};
+use super::ternary::{
+    LUT_QPACK, NZ2_J0, NZ2_J1, SYM_ALPHA, sanitize_sym, unpack_bc, unpack_bc_fast,
+};
 use archmage::prelude::*;
 
 struct Perm {
@@ -73,122 +70,97 @@ const SPREAD_SHUF: [u8; 64] = [
 
 #[rite(import_intrinsics)]
 #[inline(always)]
-fn sh_for_v4(
+#[allow(clippy::too_many_arguments)]
+fn sign_and_store_half(
     _t: X64V4xToken,
-    bits: __m512i,
-    one64: __m512i,
-    two64: __m512i,
-    w0: __m512i,
-    w0_2: __m512i,
-) -> __m512i {
-    let b0 = _mm512_test_epi64_mask(bits, one64);
-    let b1 = _mm512_test_epi64_mask(bits, two64);
-    _mm512_add_epi64(
-        _mm512_maskz_mov_epi64(b0, w0),
-        _mm512_maskz_mov_epi64(b1, w0_2),
-    )
+    sgn: &[u8],
+    os: u64,
+    f01: __m512i,
+    f23: __m512i,
+    zero: __m512i,
+    hidx: &[__m512i; 4],
+    qb: &mut [i32; 64],
+) -> u64 {
+    let nzm01 = _mm512_test_epi32_mask(f01, f01) as u64;
+    let nzm23 = _mm512_test_epi32_mask(f23, f23) as u64;
+    let rep8 = 0x1111_1111u64;
+    let zz = (_pdep_u64(nzm01 & 0xFF, rep8)
+        | _pdep_u64(nzm01 >> 8, rep8 << 1)
+        | _pdep_u64(nzm23 & 0xFF, rep8 << 2)
+        | _pdep_u64(nzm23 >> 8, rep8 << 3))
+        << 1;
+    let nz = zz.count_ones() as u64;
+    let sb = (os >> 3) as usize;
+    let raw_s = (u128::from_le_bytes(sgn[sb..sb + 16].try_into().unwrap()) >> (os & 7)) as u64;
+    let sbits = raw_s & ((1u64 << nz) - 1);
+    let neg = _pdep_u64(sbits, zz) >> 1;
+    let m01 = (_pext_u64(neg, rep8) | (_pext_u64(neg, rep8 << 1) << 8)) as __mmask16;
+    let m23 = (_pext_u64(neg, rep8 << 2) | (_pext_u64(neg, rep8 << 3) << 8)) as __mmask16;
+    let f01 = _mm512_mask_sub_epi32(f01, m01, zero, f01);
+    let f23 = _mm512_mask_sub_epi32(f23, m23, zero, f23);
+    for k in 0..3 {
+        let r = _mm512_maskz_permutex2var_epi32(HALF_PERM.ac[k], f01, hidx[k], f23);
+        let o: &mut [i32; 16] = (&mut qb[k * 16..k * 16 + 16]).try_into().unwrap();
+        _mm512_storeu_si512(o, r);
+    }
+    let r3 = _mm512_maskz_permutex2var_epi32(HALF_PERM.ac[3], f01, hidx[3], f23);
+    let o3: &mut [i32; 8] = (&mut qb[48..56]).try_into().unwrap();
+    _mm256_storeu_si256(o3, _mm512_castsi512_si256(r3));
+    os + nz
 }
 
 #[rite(import_intrinsics)]
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn unpack_j_v4(
+fn sign_and_store_full(
     _t: X64V4xToken,
-    sl: __m512i,
-    sh: __m512i,
-    wl: __m512i,
-    wh: __m512i,
-    w0: __m512i,
-    w0_2: __m512i,
-    w1: __m512i,
-    w1_2: __m512i,
-    m0: __m512i,
-    m1: __m512i,
-    one64: __m512i,
-    two64: __m512i,
-    one32: __m512i,
-    two32: __m512i,
-    gm: __mmask16,
-    omask: __mmask16,
-) -> __m512i {
-    let sl_bits = _mm512_add_epi64(
-        _mm512_maskz_mov_epi64(_mm512_test_epi64_mask(sl, one64), w0),
-        _mm512_maskz_mov_epi64(_mm512_test_epi64_mask(sl, two64), w0_2),
-    );
-    let sh_bits = _mm512_add_epi64(
-        _mm512_maskz_mov_epi64(_mm512_test_epi64_mask(sh, one64), w1),
-        _mm512_maskz_mov_epi64(_mm512_test_epi64_mask(sh, two64), w1_2),
-    );
-    let lo = _mm512_cvtepi64_epi32(_mm512_and_si512(_mm512_srlv_epi64(wl, sl_bits), m0));
-    let hi = _mm512_cvtepi64_epi32(_mm512_and_si512(_mm512_srlv_epi64(wh, sh_bits), m1));
-    let raw = _mm512_add_epi32(
-        _mm512_inserti64x4::<1>(_mm512_castsi256_si512(lo), hi),
-        two32,
-    );
-    _mm512_mask_mov_epi32(_mm512_maskz_mov_epi32(gm, raw), omask, one32)
-}
-
-/// Vectorized AVX-512 VBMI2 builder for `decode_side` step 4: sanitizes
-/// group-15 lane 3 in place and compacts `wid_rows[c][gi]` for every group
-/// with `gt1 != 0` via `vpcompressb`. Requires `tids_out.len() >= total + 16`.
-#[arcane(import_intrinsics)]
-pub(crate) fn build_wid_tids(
-    _t: X64V4xToken,
-    counts: &[u8],
-    nblocks: usize,
-    tris: &mut [u8],
-    wid_rows: &[[u8; PK_GROUPS]; NCH],
-    tids_out: &mut [u8],
-) -> usize {
-    let lm0 = _mm512_loadu_si512(<&[u8; 64]>::try_from(&LUT_MASK[..64]).unwrap());
-    let lm1 = _mm512_loadu_si512(<&[u8; 64]>::try_from(&LUT_MASK[64..]).unwrap());
-    let wrows = [
-        _mm_loadu_si128(&wid_rows[0]),
-        _mm_loadu_si128(&wid_rows[1]),
-        _mm_loadu_si128(&wid_rows[2]),
+    sgn: &[u8],
+    os: u64,
+    f: [__m512i; 4],
+    zero: __m512i,
+    pidx: &[__m512i; 4],
+    qb: &mut [i32; 64],
+) -> u64 {
+    let nzm0 = _mm512_test_epi32_mask(f[0], f[0]) as u64;
+    let nzm1 = _mm512_test_epi32_mask(f[1], f[1]) as u64;
+    let nzm2 = _mm512_test_epi32_mask(f[2], f[2]) as u64;
+    let nzm3 = _mm512_test_epi32_mask(f[3], f[3]) as u64;
+    let rep = 0x1111_1111_1111_1111u64;
+    let zz = (_pdep_u64(nzm0, rep)
+        | _pdep_u64(nzm1, rep << 1)
+        | _pdep_u64(nzm2, rep << 2)
+        | _pdep_u64(nzm3, rep << 3))
+        << 1;
+    let nz = zz.count_ones() as u64;
+    let sb = (os >> 3) as usize;
+    let raw_s = (u128::from_le_bytes(sgn[sb..sb + 16].try_into().unwrap()) >> (os & 7)) as u64;
+    let sbits = raw_s & ((1u64 << nz) - 1);
+    let neg = _pdep_u64(sbits, zz) >> 1;
+    let m = [
+        _pext_u64(neg, rep) as __mmask16,
+        _pext_u64(neg, rep << 1) as __mmask16,
+        _pext_u64(neg, rep << 2) as __mmask16,
+        _pext_u64(neg, rep << 3) as __mmask16,
     ];
-    let c80 = _mm_set1_epi8(80);
-    let gt1_pat = _mm_set1_epi8(-16i8); // 0xF0
-    let mut ti = 0usize;
-    let mut wi = 0usize;
-    let mut c = 0usize;
-    let nbc = nblocks * NCH;
-    for &cnt in &counts[..nbc] {
-        let n = (cnt as usize).min(PK_GROUPS);
-        if n != 0 {
-            if n == PK_GROUPS {
-                let idx = ti + PK_GROUPS - 1;
-                let v = tris[idx];
-                if v >= 27 {
-                    tris[idx] = sanitize_tri(v, PK_GROUPS - 1) as u8;
-                }
-            }
-            let valid_b = ((1u32 << n) - 1) as u64;
-            let tv_raw: &[u8; PK_GROUPS] = (&tris[ti..ti + PK_GROUPS]).try_into().unwrap();
-            let tv128 = _mm_min_epu8(_mm_loadu_si128(tv_raw), c80);
-            let mask_b =
-                _mm512_maskz_permutex2var_epi8(valid_b, lm0, _mm512_castsi128_si512(tv128), lm1);
-            let gt1_any = _mm_test_epi8_mask(_mm512_castsi512_si128(mask_b), gt1_pat);
-            if gt1_any != 0 {
-                let packed = _mm_maskz_compress_epi8(gt1_any, wrows[c]);
-                let dst: &mut [u8; PK_GROUPS] =
-                    (&mut tids_out[wi..wi + PK_GROUPS]).try_into().unwrap();
-                _mm_storeu_si128(dst, packed);
-                wi += gt1_any.count_ones() as usize;
-            }
-            ti += n;
-        }
-        c += 1;
-        if c == NCH {
-            c = 0;
-        }
+    let f = [
+        _mm512_mask_sub_epi32(f[0], m[0], zero, f[0]),
+        _mm512_mask_sub_epi32(f[1], m[1], zero, f[1]),
+        _mm512_mask_sub_epi32(f[2], m[2], zero, f[2]),
+        _mm512_mask_sub_epi32(f[3], m[3], zero, f[3]),
+    ];
+    for k in 0..4 {
+        let lo = _mm512_permutex2var_epi32(f[0], pidx[k], f[1]);
+        let hi = _mm512_permutex2var_epi32(f[2], pidx[k], f[3]);
+        let r = _mm512_maskz_mov_epi32(PERM.ac[k], _mm512_mask_mov_epi32(lo, PERM.hi[k], hi));
+        let o: &mut [i32; 16] = (&mut qb[k * 16..k * 16 + 16]).try_into().unwrap();
+        _mm512_storeu_si512(o, r);
     }
-    wi
+    os + nz
 }
 
-/// Unpacks `nbc` block-channels starting at `(om, os)` from flat packed `tris`
-/// and `w2` (both padded with at least `PK_GROUPS` trailing zeros) into zeroed
-/// `q[..nbc * 64]`. Returns `(om, os, ti_used, wi_used)`.
+/// Unpacks `nbc` block-channels starting at `(om, os)` from flat packed `syms`
+/// (padded with at least `PK_GROUPS` trailing zeros) into zeroed `q[..nbc * 64]`.
+/// Returns `(om, os, si_used)`.
 #[arcane(import_intrinsics)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn unpack_range(
@@ -197,37 +169,51 @@ pub(crate) fn unpack_range(
     sgn: &[u8],
     nbc: usize,
     counts: &[u8],
-    tris: &[u8],
-    w2: &[u8],
+    syms: &[u8],
     q: &mut [i32],
     om: u64,
     os: u64,
-) -> (u64, u64, usize, usize) {
+) -> (u64, u64, usize) {
     let (mut om, mut os) = (om, os);
-    let mut ti = 0usize;
-    let mut wi = 0usize;
+    let mut si = 0usize;
     let mag_safe = mag.len().saturating_sub(128) as u64 * 8;
     let sgn_safe = sgn.len().saturating_sub(16) as u64 * 8;
 
     let zero = _mm512_setzero_si512();
     let z256 = _mm256_setzero_si256();
     let one64 = _mm512_set1_epi64(1);
-    let two64 = _mm512_set1_epi64(2);
-    let three64 = _mm512_set1_epi64(3);
-    let one32 = _mm512_set1_epi32(1);
-    let two32 = _mm512_set1_epi32(2);
-    let c80 = _mm_set1_epi8(80);
+    let one256 = _mm256_set1_epi32(1);
+    let two256 = _mm256_set1_epi32(2);
+    let three256 = _mm256_set1_epi32(3);
+    let four256 = _mm256_set1_epi32(4);
+    let one512 = _mm512_set1_epi32(1);
+    let two512 = _mm512_set1_epi32(2);
+    let three512 = _mm512_set1_epi32(3);
+    let c79_256 = _mm256_set1_epi32(79);
+    let c100_256 = _mm256_set1_epi32(100);
+    let c121_256 = _mm256_set1_epi32(121);
+    let c79_512 = _mm512_set1_epi32(79);
+    let c100_512 = _mm512_set1_epi32(100);
+    let c121_512 = _mm512_set1_epi32(121);
+    let c81 = _mm_set1_epi8(81);
+    let c102 = _mm_set1_epi8(102);
+    let c123 = _mm_set1_epi8(123);
+    let cmax = _mm_set1_epi8((SYM_ALPHA - 1) as i8);
+    let lenv = _mm512_set_epi32(3, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4);
+    let lenv_hi64 = _mm512_set_epi64(3, 4, 4, 4, 4, 4, 4, 4);
+    let four64 = _mm512_set1_epi64(4);
+    let mask_nz_512 = _mm512_set_epi32(
+        7, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15,
+    );
+    let nz2_j0_128 = _mm_loadu_si128(&NZ2_J0);
+    let nz2_j1_128 = _mm_loadu_si128(&NZ2_J1);
     let pidx = PERM.idx.map(|a| _mm512_loadu_si512(&a));
     let hidx = HALF_PERM.idx.map(|a| _mm512_loadu_si512(&a));
     let ramp = _mm512_set1_epi64(0x0706_0504_0302_0100);
     let spread_shuf = _mm512_loadu_si512(&SPREAD_SHUF);
 
-    let lm0 = _mm512_loadu_si512(<&[u8; 64]>::try_from(&LUT_MASK[..64]).unwrap());
-    let lm1 = _mm512_loadu_si512(<&[u8; 64]>::try_from(&LUT_MASK[64..]).unwrap());
-    let ls0 = _mm512_loadu_si512(<&[u8; 64]>::try_from(&LUT_SH[..64]).unwrap());
-    let ls1 = _mm512_loadu_si512(<&[u8; 64]>::try_from(&LUT_SH[64..]).unwrap());
-    let lc0 = _mm512_loadu_si512(<&[u8; 64]>::try_from(&LUT_CNT[..64]).unwrap());
-    let lc1 = _mm512_loadu_si512(<&[u8; 64]>::try_from(&LUT_CNT[64..]).unwrap());
+    let lq0 = _mm512_loadu_si512(<&[u8; 64]>::try_from(&LUT_QPACK[..64]).unwrap());
+    let lq1 = _mm512_loadu_si512(<&[u8; 64]>::try_from(&LUT_QPACK[64..]).unwrap());
 
     for bc in 0..nbc {
         let n = (counts[bc] as usize).min(PK_GROUPS);
@@ -236,126 +222,79 @@ pub(crate) fn unpack_range(
         }
         let qb: &mut [i32; 64] = (&mut q[bc * 64..bc * 64 + 64]).try_into().unwrap();
         if om >= mag_safe || os >= sgn_safe {
-            let wi_used;
-            (om, os, wi_used) = unpack_bc(mag, sgn, n, &tris[ti..], &w2[wi..], qb, om, os);
-            ti += n;
-            wi += wi_used;
+            (om, os) = unpack_bc(mag, sgn, n, &syms[si..], qb, om, os);
+            si += n;
             continue;
         }
         if n <= 3 {
-            let wi_used;
-            (om, os, wi_used) =
-                unpack_bc_fast::<false>(mag, sgn, n, &tris[ti..], &w2[wi..], qb, om, os);
-            ti += n;
-            wi += wi_used;
+            (om, os) = unpack_bc_fast::<false>(mag, sgn, n, &syms[si..], qb, om, os);
+            si += n;
             continue;
         }
 
-        let mut tb_local: [u8; PK_GROUPS] = tris[ti..ti + PK_GROUPS].try_into().unwrap();
-        if n == PK_GROUPS && tb_local[PK_GROUPS - 1] >= 27 {
-            tb_local[PK_GROUPS - 1] = sanitize_tri(tb_local[PK_GROUPS - 1], PK_GROUPS - 1) as u8;
+        let mut sb_local: [u8; PK_GROUPS] = syms[si..si + PK_GROUPS].try_into().unwrap();
+        if n == PK_GROUPS {
+            let v = sb_local[PK_GROUPS - 1];
+            if (27..81).contains(&(v as usize)) {
+                sb_local[PK_GROUPS - 1] = sanitize_sym(v, PK_GROUPS - 1) as u8;
+            }
         }
-        let valid_b = ((1u32 << n) - 1) as u64;
-        let tv128 = _mm_min_epu8(_mm_loadu_si128(&tb_local), c80);
-        let tv512 = _mm512_castsi128_si512(tv128);
-        let mask_b = _mm512_maskz_permutex2var_epi8(valid_b, lm0, tv512, lm1);
-        let m128 = _mm512_castsi512_si128(mask_b);
+        let valid_m16 = ((1u32 << n) - 1) as __mmask16;
+        let sv128 = _mm_maskz_mov_epi8(valid_m16, _mm_min_epu8(_mm_loadu_si128(&sb_local), cmax));
 
-        let gt1_any = _mm_test_epi8_mask(m128, _mm_set1_epi8(-16i8)); // 0xF0
-        let one_m0 = _mm_test_epi8_mask(m128, _mm_set1_epi8(1));
-        let one_m1 = _mm_test_epi8_mask(m128, _mm_set1_epi8(2));
-        let one_m2 = _mm_test_epi8_mask(m128, _mm_set1_epi8(4));
-        let one_m3 = _mm_test_epi8_mask(m128, _mm_set1_epi8(8));
+        let ge81 = _mm_cmpge_epu8_mask(sv128, c81);
+        let ge102 = _mm_cmpge_epu8_mask(sv128, c102);
+        let ge123 = _mm_cmpge_epu8_mask(sv128, c123);
+        let m_d = ge81 & !ge102;
+        let m_s1 = ge102 & !ge123;
+        let m_s2 = ge123;
 
-        // Pure-ternary fast path: no |coef| >= 2 in this block (skip sh/cnt/w2/mag).
-        if gt1_any == 0 {
-            ti += n;
+        // LUT_QPACK is 0 for s >= 81, so mask non-quinary lanes to 81 (or clamp <= 127)
+        // before vpermt2b (valid_m16 & !ge81 zeros all non-quinary lanes cleanly).
+        let m_q = valid_m16 & !ge81;
+        let qp_512 =
+            _mm512_maskz_permutex2var_epi8(m_q as u64, lq0, _mm512_castsi128_si512(sv128), lq1);
+        let qp128 = _mm512_castsi512_si128(qp_512);
+
+        // Pure-quinary fast path: zero mag loads!
+        if ge81 == 0 {
+            si += n;
             if n <= 8 {
-                let o01 = ((one_m0 as u16 & 0xFF) | ((one_m1 as u16 & 0xFF) << 8)) as __mmask16;
-                let o23 = ((one_m2 as u16 & 0xFF) | ((one_m3 as u16 & 0xFF) << 8)) as __mmask16;
-                let f01 = _mm512_maskz_mov_epi32(o01, one32);
-                let f23 = _mm512_maskz_mov_epi32(o23, one32);
-                let rep8 = 0x1111_1111u64;
-                let zz = (_pdep_u64((o01 as u64) & 0xFF, rep8)
-                    | _pdep_u64((o01 as u64) >> 8, rep8 << 1)
-                    | _pdep_u64((o23 as u64) & 0xFF, rep8 << 2)
-                    | _pdep_u64((o23 as u64) >> 8, rep8 << 3))
-                    << 1;
-                let nz = zz.count_ones() as u64;
-                let sb = (os >> 3) as usize;
-                let raw_s =
-                    (u128::from_le_bytes(sgn[sb..sb + 16].try_into().unwrap()) >> (os & 7)) as u64;
-                let sbits = raw_s & ((1u64 << nz) - 1);
-                os += nz;
-                let neg = _pdep_u64(sbits, zz) >> 1;
-                let m01 = (_pext_u64(neg, rep8) | (_pext_u64(neg, rep8 << 1) << 8)) as __mmask16;
-                let m23 =
-                    (_pext_u64(neg, rep8 << 2) | (_pext_u64(neg, rep8 << 3) << 8)) as __mmask16;
-                let f01 = _mm512_mask_sub_epi32(f01, m01, zero, f01);
-                let f23 = _mm512_mask_sub_epi32(f23, m23, zero, f23);
-                for k in 0..3 {
-                    let r = _mm512_maskz_permutex2var_epi32(HALF_PERM.ac[k], f01, hidx[k], f23);
-                    let o: &mut [i32; 16] = (&mut qb[k * 16..k * 16 + 16]).try_into().unwrap();
-                    _mm512_storeu_si512(o, r);
-                }
-                let r3 = _mm512_maskz_permutex2var_epi32(HALF_PERM.ac[3], f01, hidx[3], f23);
-                let o3: &mut [i32; 8] = (&mut qb[48..56]).try_into().unwrap();
-                _mm256_storeu_si256(o3, _mm512_castsi512_si256(r3));
+                let q32 = _mm256_cvtepu8_epi32(qp128);
+                let q0 = _mm256_and_si256(q32, three256);
+                let q1 = _mm256_and_si256(_mm256_srli_epi32::<2>(q32), three256);
+                let q2 = _mm256_and_si256(_mm256_srli_epi32::<4>(q32), three256);
+                let q3 = _mm256_srli_epi32::<6>(q32);
+                let f01 = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(q0), q1);
+                let f23 = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(q2), q3);
+                os = sign_and_store_half(t, sgn, os, f01, f23, zero, &hidx, qb);
             } else {
-                let o3m = (one_m3 & 0x7FFF) as __mmask16;
-                let f0 = _mm512_maskz_mov_epi32(one_m0, one32);
-                let f1 = _mm512_maskz_mov_epi32(one_m1, one32);
-                let f2 = _mm512_maskz_mov_epi32(one_m2, one32);
-                let f3 = _mm512_maskz_mov_epi32(o3m, one32);
-                let rep = 0x1111_1111_1111_1111u64;
-                let zz = (_pdep_u64(one_m0 as u64, rep)
-                    | _pdep_u64(one_m1 as u64, rep << 1)
-                    | _pdep_u64(one_m2 as u64, rep << 2)
-                    | _pdep_u64(o3m as u64, rep << 3))
-                    << 1;
-                let nz = zz.count_ones() as u64;
-                let sb = (os >> 3) as usize;
-                let raw_s =
-                    (u128::from_le_bytes(sgn[sb..sb + 16].try_into().unwrap()) >> (os & 7)) as u64;
-                let sbits = raw_s & ((1u64 << nz) - 1);
-                os += nz;
-                let neg = _pdep_u64(sbits, zz) >> 1;
+                let q32 = _mm512_cvtepu8_epi32(qp128);
                 let f = [
-                    _mm512_mask_sub_epi32(f0, _pext_u64(neg, rep) as __mmask16, zero, f0),
-                    _mm512_mask_sub_epi32(f1, _pext_u64(neg, rep << 1) as __mmask16, zero, f1),
-                    _mm512_mask_sub_epi32(f2, _pext_u64(neg, rep << 2) as __mmask16, zero, f2),
-                    _mm512_mask_sub_epi32(f3, _pext_u64(neg, rep << 3) as __mmask16, zero, f3),
+                    _mm512_and_si512(q32, three512),
+                    _mm512_and_si512(_mm512_srli_epi32::<2>(q32), three512),
+                    _mm512_and_si512(_mm512_srli_epi32::<4>(q32), three512),
+                    _mm512_maskz_mov_epi32(0x7FFF, _mm512_srli_epi32::<6>(q32)),
                 ];
-                for k in 0..4 {
-                    let a = _mm512_permutex2var_epi32(f[0], pidx[k], f[1]);
-                    let b = _mm512_permutex2var_epi32(f[2], pidx[k], f[3]);
-                    let r =
-                        _mm512_maskz_mov_epi32(PERM.ac[k], _mm512_mask_mov_epi32(a, PERM.hi[k], b));
-                    let o: &mut [i32; 16] = (&mut qb[k * 16..k * 16 + 16]).try_into().unwrap();
-                    _mm512_storeu_si512(o, r);
-                }
+                os = sign_and_store_full(t, sgn, os, f, zero, &pidx, qb);
             }
             continue;
         }
 
-        let sh_b = _mm512_maskz_permutex2var_epi8(valid_b, ls0, tv512, ls1);
-        let cnt_b = _mm512_maskz_permutex2var_epi8(valid_b, lc0, tv512, lc1);
-        let s128 = _mm512_castsi512_si128(sh_b);
-        let c128 = _mm512_castsi512_si128(cnt_b);
-
-        let wb_slice: &[u8; PK_GROUPS] = w2[wi..wi + PK_GROUPS].try_into().unwrap();
-        let wi_step = gt1_any.count_ones() as usize;
-
-        let gt1_m0 = _mm_test_epi8_mask(m128, _mm_set1_epi8(16));
-        let gt1_m1 = _mm_test_epi8_mask(m128, _mm_set1_epi8(32));
-        let gt1_m2 = _mm_test_epi8_mask(m128, _mm_set1_epi8(64));
-        let gt1_m3 = _mm_test_epi8_mask(m128, _mm_set1_epi8(-128i8));
-
+        // Half-block (`4 <= n <= 8`): handles quinary + dense + sparse-1 + sparse-2 in full SIMD!
         if n <= 8 {
-            let wv_packed = _mm256_cvtepu8_epi32(_mm_loadu_si128(wb_slice));
-            let wv = _mm256_maskz_expand_epi32(gt1_any as u8, wv_packed);
-            let cntv = _mm256_cvtepu8_epi32(c128);
-            let field = _mm256_mullo_epi32(wv, cntv);
+            let md8 = (m_d & 0xFF) as __mmask8;
+            let ms1_8 = (m_s1 & 0xFF) as __mmask8;
+            let ms2_8 = (m_s2 & 0xFF) as __mmask8;
+            let s32 = _mm256_cvtepu8_epi32(sv128);
+            let mut wv = _mm256_maskz_sub_epi32(md8, s32, c79_256);
+            wv = _mm256_mask_sub_epi32(wv, ms1_8, s32, c100_256);
+            wv = _mm256_mask_sub_epi32(wv, ms2_8, s32, c121_256);
+
+            let mut field = _mm256_maskz_slli_epi32::<2>(md8, wv);
+            field = _mm256_mask_add_epi32(field, ms1_8, wv, two256);
+            field = _mm256_mask_add_epi32(field, ms2_8, _mm256_slli_epi32::<1>(wv), four256);
+
             let mut inc = field;
             inc = _mm256_add_epi32(inc, _mm256_alignr_epi32::<7>(inc, z256));
             inc = _mm256_add_epi32(inc, _mm256_alignr_epi32::<6>(inc, z256));
@@ -363,14 +302,11 @@ pub(crate) fn unpack_range(
             let total = _mm_extract_epi32::<3>(_mm256_extracti128_si256::<1>(inc)) as u32 as u64;
             let span = (om & 7) + total;
             if _mm256_cmpgt_epu32_mask(field, _mm256_set1_epi32(57)) != 0 || span > 960 {
-                let wi_used;
-                (om, os, wi_used) = unpack_bc(mag, sgn, n, &tris[ti..], &w2[wi..], qb, om, os);
-                ti += n;
-                wi += wi_used;
+                (om, os) = unpack_bc(mag, sgn, n, &syms[si..], qb, om, os);
+                si += n;
                 continue;
             }
-            ti += n;
-            wi += wi_step;
+            si += n;
 
             let base = (om >> 3) as usize;
             let rel = _mm256_add_epi32(
@@ -384,95 +320,91 @@ pub(crate) fn unpack_range(
                 ramp,
             );
             let sh_lo = _mm512_cvtepu32_epi64(bsh);
-            let v0 = _mm512_loadu_si512(<&[u8; 64]>::try_from(&mag[base..base + 64]).unwrap());
+            let a0: &[u8; 64] = mag[base..base + 64].try_into().unwrap();
+            let v0 = _mm512_loadu_si512(a0);
             let wl = if span <= 448 {
                 _mm512_srlv_epi64(_mm512_permutexvar_epi8(idx_lo, v0), sh_lo)
             } else {
-                let v1 =
-                    _mm512_loadu_si512(<&[u8; 64]>::try_from(&mag[base + 64..base + 128]).unwrap());
+                let a1: &[u8; 64] = mag[base + 64..base + 128].try_into().unwrap();
+                let v1 = _mm512_loadu_si512(a1);
                 _mm512_srlv_epi64(_mm512_permutex2var_epi8(v0, idx_lo, v1), sh_lo)
             };
             om += total;
 
             let w0 = _mm512_cvtepu32_epi64(wv);
             let m0 = _mm512_sub_epi64(_mm512_sllv_epi64(one64, w0), one64);
-            let sh_u64 = _mm512_cvtepu8_epi64(s128);
+            let m0_d = _mm512_maskz_mov_epi64(md8, m0);
             let w0_2 = _mm512_add_epi64(w0, w0);
+            let w0_3 = _mm512_add_epi64(w0_2, w0);
 
-            let s0 = sh_for_v4(t, _mm512_and_si512(sh_u64, three64), one64, two64, w0, w0_2);
-            let s1 = sh_for_v4(
-                t,
-                _mm512_and_si512(_mm512_srli_epi64::<2>(sh_u64), three64),
-                one64,
-                two64,
-                w0,
-                w0_2,
+            let q32 = _mm256_cvtepu8_epi32(qp128);
+            let mut f0 = _mm256_or_si256(
+                _mm512_cvtepi64_epi32(_mm512_and_si512(wl, m0_d)),
+                _mm256_and_si256(q32, three256),
             );
-            let s2 = sh_for_v4(
-                t,
-                _mm512_and_si512(_mm512_srli_epi64::<4>(sh_u64), three64),
-                one64,
-                two64,
-                w0,
-                w0_2,
+            let mut f1 = _mm256_or_si256(
+                _mm512_cvtepi64_epi32(_mm512_and_si512(_mm512_srlv_epi64(wl, w0), m0_d)),
+                _mm256_and_si256(_mm256_srli_epi32::<2>(q32), three256),
             );
-            let s3 = sh_for_v4(t, _mm512_srli_epi64::<6>(sh_u64), one64, two64, w0, w0_2);
+            let mut f2 = _mm256_or_si256(
+                _mm512_cvtepi64_epi32(_mm512_and_si512(_mm512_srlv_epi64(wl, w0_2), m0_d)),
+                _mm256_and_si256(_mm256_srli_epi32::<4>(q32), three256),
+            );
+            let mut f3 = _mm256_or_si256(
+                _mm512_cvtepi64_epi32(_mm512_and_si512(_mm512_srlv_epi64(wl, w0_3), m0_d)),
+                _mm256_srli_epi32::<6>(q32),
+            );
 
-            let f0 = _mm512_cvtepi64_epi32(_mm512_and_si512(_mm512_srlv_epi64(wl, s0), m0));
-            let f1 = _mm512_cvtepi64_epi32(_mm512_and_si512(_mm512_srlv_epi64(wl, s1), m0));
-            let f2 = _mm512_cvtepi64_epi32(_mm512_and_si512(_mm512_srlv_epi64(wl, s2), m0));
-            let f3 = _mm512_cvtepi64_epi32(_mm512_and_si512(_mm512_srlv_epi64(wl, s3), m0));
-
-            let raw01 = _mm512_add_epi32(
-                _mm512_inserti64x4::<1>(_mm512_castsi256_si512(f0), f1),
-                two32,
-            );
-            let raw23 = _mm512_add_epi32(
-                _mm512_inserti64x4::<1>(_mm512_castsi256_si512(f2), f3),
-                two32,
-            );
-            let g01 = ((gt1_m0 as u16 & 0xFF) | ((gt1_m1 as u16 & 0xFF) << 8)) as __mmask16;
-            let g23 = ((gt1_m2 as u16 & 0xFF) | ((gt1_m3 as u16 & 0xFF) << 8)) as __mmask16;
-            let o01 = ((one_m0 as u16 & 0xFF) | ((one_m1 as u16 & 0xFF) << 8)) as __mmask16;
-            let o23 = ((one_m2 as u16 & 0xFF) | ((one_m3 as u16 & 0xFF) << 8)) as __mmask16;
-            let f01 = _mm512_mask_mov_epi32(_mm512_maskz_mov_epi32(g01, raw01), o01, one32);
-            let f23 = _mm512_mask_mov_epi32(_mm512_maskz_mov_epi32(g23, raw23), o23, one32);
-
-            let nzm01 = (g01 | o01) as u64;
-            let nzm23 = (g23 | o23) as u64;
-            let rep8 = 0x1111_1111u64;
-            let zz = (_pdep_u64(nzm01 & 0xFF, rep8)
-                | _pdep_u64(nzm01 >> 8, rep8 << 1)
-                | _pdep_u64(nzm23 & 0xFF, rep8 << 2)
-                | _pdep_u64(nzm23 >> 8, rep8 << 3))
-                << 1;
-            let nz = zz.count_ones() as u64;
-            let sb = (os >> 3) as usize;
-            let raw_s =
-                (u128::from_le_bytes(sgn[sb..sb + 16].try_into().unwrap()) >> (os & 7)) as u64;
-            let sbits = raw_s & ((1u64 << nz) - 1);
-            os += nz;
-            let neg = _pdep_u64(sbits, zz) >> 1;
-            let m01 = (_pext_u64(neg, rep8) | (_pext_u64(neg, rep8 << 1) << 8)) as __mmask16;
-            let m23 = (_pext_u64(neg, rep8 << 2) | (_pext_u64(neg, rep8 << 3) << 8)) as __mmask16;
-            let f01 = _mm512_mask_sub_epi32(f01, m01, zero, f01);
-            let f23 = _mm512_mask_sub_epi32(f23, m23, zero, f23);
-            for k in 0..3 {
-                let r = _mm512_maskz_permutex2var_epi32(HALF_PERM.ac[k], f01, hidx[k], f23);
-                let o: &mut [i32; 16] = (&mut qb[k * 16..k * 16 + 16]).try_into().unwrap();
-                _mm512_storeu_si512(o, r);
+            if ms1_8 != 0 {
+                let j = _mm256_and_si256(_mm512_cvtepi64_epi32(wl), three256);
+                let v = _mm256_add_epi32(
+                    _mm512_cvtepi64_epi32(_mm512_and_si512(_mm512_srli_epi64::<2>(wl), m0)),
+                    one256,
+                );
+                f0 = _mm256_mask_mov_epi32(f0, ms1_8 & _mm256_cmpeq_epi32_mask(j, z256), v);
+                f1 = _mm256_mask_mov_epi32(f1, ms1_8 & _mm256_cmpeq_epi32_mask(j, one256), v);
+                f2 = _mm256_mask_mov_epi32(f2, ms1_8 & _mm256_cmpeq_epi32_mask(j, two256), v);
+                f3 = _mm256_mask_mov_epi32(f3, ms1_8 & _mm256_cmpeq_epi32_mask(j, three256), v);
             }
-            let r3 = _mm512_maskz_permutex2var_epi32(HALF_PERM.ac[3], f01, hidx[3], f23);
-            let o3: &mut [i32; 8] = (&mut qb[48..56]).try_into().unwrap();
-            _mm256_storeu_si256(o3, _mm512_castsi512_si256(r3));
+            if ms2_8 != 0 {
+                let nz4_8 = _mm256_cvtepi32_epi8(_mm256_and_si256(
+                    _mm512_cvtepi64_epi32(wl),
+                    _mm256_set1_epi32(15),
+                ));
+                let j0 = _mm256_cvtepu8_epi32(_mm_shuffle_epi8(nz2_j0_128, nz4_8));
+                let j1 = _mm256_cvtepu8_epi32(_mm_shuffle_epi8(nz2_j1_128, nz4_8));
+                let cur = _mm512_srli_epi64::<4>(wl);
+                let v0 = _mm256_add_epi32(_mm512_cvtepi64_epi32(_mm512_and_si512(cur, m0)), one256);
+                let v1 = _mm256_add_epi32(
+                    _mm512_cvtepi64_epi32(_mm512_and_si512(_mm512_srlv_epi64(cur, w0), m0)),
+                    one256,
+                );
+                f0 = _mm256_mask_mov_epi32(f0, ms2_8 & _mm256_cmpeq_epi32_mask(j0, z256), v0);
+                f1 = _mm256_mask_mov_epi32(f1, ms2_8 & _mm256_cmpeq_epi32_mask(j0, one256), v0);
+                f2 = _mm256_mask_mov_epi32(f2, ms2_8 & _mm256_cmpeq_epi32_mask(j0, two256), v0);
+                f3 = _mm256_mask_mov_epi32(f3, ms2_8 & _mm256_cmpeq_epi32_mask(j0, three256), v0);
+                f0 = _mm256_mask_mov_epi32(f0, ms2_8 & _mm256_cmpeq_epi32_mask(j1, z256), v1);
+                f1 = _mm256_mask_mov_epi32(f1, ms2_8 & _mm256_cmpeq_epi32_mask(j1, one256), v1);
+                f2 = _mm256_mask_mov_epi32(f2, ms2_8 & _mm256_cmpeq_epi32_mask(j1, two256), v1);
+                f3 = _mm256_mask_mov_epi32(f3, ms2_8 & _mm256_cmpeq_epi32_mask(j1, three256), v1);
+            }
+
+            let f01 = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(f0), f1);
+            let f23 = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(f2), f3);
+            os = sign_and_store_half(t, sgn, os, f01, f23, zero, &hidx, qb);
             continue;
         }
 
-        // Full-block path (9 <= n <= 16).
-        let wv_packed = _mm512_cvtepu8_epi32(_mm_loadu_si128(wb_slice));
-        let wv = _mm512_maskz_expand_epi32(gt1_any, wv_packed);
-        let cntv = _mm512_cvtepu8_epi32(c128);
-        let field = _mm512_mullo_epi32(wv, cntv);
+        // Full-block (`9 <= n <= 16`): handles quinary + dense + sparse-1 + sparse-2 in full SIMD!
+        let s32 = _mm512_cvtepu8_epi32(sv128);
+        let mut wv = _mm512_maskz_sub_epi32(m_d, s32, c79_512);
+        wv = _mm512_mask_sub_epi32(wv, m_s1, s32, c100_512);
+        wv = _mm512_mask_sub_epi32(wv, m_s2, s32, c121_512);
+
+        let mut field = _mm512_maskz_mullo_epi32(m_d, wv, lenv);
+        field = _mm512_mask_add_epi32(field, m_s1, wv, two512);
+        field = _mm512_mask_add_epi32(field, m_s2, _mm512_slli_epi32::<1>(wv), lenv);
+
         let mut inc = field;
         inc = _mm512_add_epi32(inc, _mm512_alignr_epi32::<15>(inc, zero));
         inc = _mm512_add_epi32(inc, _mm512_alignr_epi32::<14>(inc, zero));
@@ -481,14 +413,11 @@ pub(crate) fn unpack_range(
         let total = _mm_extract_epi32::<3>(_mm512_extracti32x4_epi32::<3>(inc)) as u32 as u64;
         let span = (om & 7) + total;
         if _mm512_cmpgt_epu32_mask(field, _mm512_set1_epi32(57)) != 0 || span > 960 {
-            let wi_used;
-            (om, os, wi_used) = unpack_bc(mag, sgn, n, &tris[ti..], &w2[wi..], qb, om, os);
-            ti += n;
-            wi += wi_used;
+            (om, os) = unpack_bc(mag, sgn, n, &syms[si..], qb, om, os);
+            si += n;
             continue;
         }
-        ti += n;
-        wi += wi_step;
+        si += n;
 
         let base = (om >> 3) as usize;
         let rel = _mm512_add_epi32(
@@ -513,15 +442,17 @@ pub(crate) fn unpack_range(
         );
         let sh_lo = _mm512_cvtepu32_epi64(_mm512_castsi512_si256(bsh));
         let sh_hi = _mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64::<1>(bsh));
-        let v0 = _mm512_loadu_si512(<&[u8; 64]>::try_from(&mag[base..base + 64]).unwrap());
+
+        let a0: &[u8; 64] = mag[base..base + 64].try_into().unwrap();
+        let v0 = _mm512_loadu_si512(a0);
         let (wl, wh) = if span <= 448 {
             (
                 _mm512_srlv_epi64(_mm512_permutexvar_epi8(idx_lo, v0), sh_lo),
                 _mm512_srlv_epi64(_mm512_permutexvar_epi8(idx_hi, v0), sh_hi),
             )
         } else {
-            let v1 =
-                _mm512_loadu_si512(<&[u8; 64]>::try_from(&mag[base + 64..base + 128]).unwrap());
+            let a1: &[u8; 64] = mag[base + 64..base + 128].try_into().unwrap();
+            let v1 = _mm512_loadu_si512(a1);
             (
                 _mm512_srlv_epi64(_mm512_permutex2var_epi8(v0, idx_lo, v1), sh_lo),
                 _mm512_srlv_epi64(_mm512_permutex2var_epi8(v0, idx_hi, v1), sh_hi),
@@ -531,123 +462,103 @@ pub(crate) fn unpack_range(
 
         let w0 = _mm512_cvtepu32_epi64(_mm512_castsi512_si256(wv));
         let w1 = _mm512_cvtepu32_epi64(_mm512_extracti64x4_epi64::<1>(wv));
-        let w0_2 = _mm512_add_epi64(w0, w0);
-        let w1_2 = _mm512_add_epi64(w1, w1);
         let m0 = _mm512_sub_epi64(_mm512_sllv_epi64(one64, w0), one64);
         let m1 = _mm512_sub_epi64(_mm512_sllv_epi64(one64, w1), one64);
-        let sh_lo64 = _mm512_cvtepu8_epi64(s128);
-        let sh_hi64 = _mm512_cvtepu8_epi64(_mm_srli_si128::<8>(s128));
+        let m0_d = _mm512_maskz_mov_epi64((m_d & 0xFF) as __mmask8, m0);
+        let m1_d = _mm512_maskz_mov_epi64((m_d >> 8) as __mmask8, m1);
+        let w0_2 = _mm512_add_epi64(w0, w0);
+        let w1_2 = _mm512_add_epi64(w1, w1);
+        let w0_3 = _mm512_add_epi64(w0_2, w0);
+        let w1_3 = _mm512_add_epi64(w1_2, w1);
 
-        let f0 = unpack_j_v4(
-            t,
-            _mm512_and_si512(sh_lo64, three64),
-            _mm512_and_si512(sh_hi64, three64),
-            wl,
-            wh,
-            w0,
-            w0_2,
-            w1,
-            w1_2,
-            m0,
-            m1,
-            one64,
-            two64,
-            one32,
-            two32,
-            gt1_m0,
-            one_m0,
+        let pack_pair = |a: __m512i, b: __m512i| -> __m512i {
+            _mm512_inserti64x4::<1>(
+                _mm512_castsi256_si512(_mm512_cvtepi64_epi32(a)),
+                _mm512_cvtepi64_epi32(b),
+            )
+        };
+        let q32 = _mm512_cvtepu8_epi32(qp128);
+        let mut f0 = _mm512_or_si512(
+            pack_pair(_mm512_and_si512(wl, m0_d), _mm512_and_si512(wh, m1_d)),
+            _mm512_and_si512(q32, three512),
         );
-        let f1 = unpack_j_v4(
-            t,
-            _mm512_and_si512(_mm512_srli_epi64::<2>(sh_lo64), three64),
-            _mm512_and_si512(_mm512_srli_epi64::<2>(sh_hi64), three64),
-            wl,
-            wh,
-            w0,
-            w0_2,
-            w1,
-            w1_2,
-            m0,
-            m1,
-            one64,
-            two64,
-            one32,
-            two32,
-            gt1_m1,
-            one_m1,
+        let mut f1 = _mm512_or_si512(
+            pack_pair(
+                _mm512_and_si512(_mm512_srlv_epi64(wl, w0), m0_d),
+                _mm512_and_si512(_mm512_srlv_epi64(wh, w1), m1_d),
+            ),
+            _mm512_and_si512(_mm512_srli_epi32::<2>(q32), three512),
         );
-        let f2 = unpack_j_v4(
-            t,
-            _mm512_and_si512(_mm512_srli_epi64::<4>(sh_lo64), three64),
-            _mm512_and_si512(_mm512_srli_epi64::<4>(sh_hi64), three64),
-            wl,
-            wh,
-            w0,
-            w0_2,
-            w1,
-            w1_2,
-            m0,
-            m1,
-            one64,
-            two64,
-            one32,
-            two32,
-            gt1_m2,
-            one_m2,
+        let mut f2 = _mm512_or_si512(
+            pack_pair(
+                _mm512_and_si512(_mm512_srlv_epi64(wl, w0_2), m0_d),
+                _mm512_and_si512(_mm512_srlv_epi64(wh, w1_2), m1_d),
+            ),
+            _mm512_and_si512(_mm512_srli_epi32::<4>(q32), three512),
         );
-        let f3 = _mm512_maskz_mov_epi32(
+        let mut f3 = _mm512_maskz_mov_epi32(
             0x7FFF,
-            unpack_j_v4(
-                t,
-                _mm512_srli_epi64::<6>(sh_lo64),
-                _mm512_srli_epi64::<6>(sh_hi64),
-                wl,
-                wh,
-                w0,
-                w0_2,
-                w1,
-                w1_2,
-                m0,
-                m1,
-                one64,
-                two64,
-                one32,
-                two32,
-                gt1_m3,
-                one_m3,
+            _mm512_or_si512(
+                pack_pair(
+                    _mm512_and_si512(_mm512_srlv_epi64(wl, w0_3), m0_d),
+                    _mm512_and_si512(_mm512_srlv_epi64(wh, w1_3), m1_d),
+                ),
+                _mm512_srli_epi32::<6>(q32),
             ),
         );
 
-        let rep = 0x1111_1111_1111_1111u64;
-        let nz0 = (gt1_m0 | one_m0) as u64;
-        let nz1 = (gt1_m1 | one_m1) as u64;
-        let nz2 = (gt1_m2 | one_m2) as u64;
-        let nz3 = ((gt1_m3 | one_m3) & 0x7FFF) as u64;
-        let zz = (_pdep_u64(nz0, rep)
-            | _pdep_u64(nz1, rep << 1)
-            | _pdep_u64(nz2, rep << 2)
-            | _pdep_u64(nz3, rep << 3))
-            << 1;
-        let nz = zz.count_ones() as u64;
-        let sb = (os >> 3) as usize;
-        let raw_s = (u128::from_le_bytes(sgn[sb..sb + 16].try_into().unwrap()) >> (os & 7)) as u64;
-        let sbits = raw_s & ((1u64 << nz) - 1);
-        os += nz;
-        let neg = _pdep_u64(sbits, zz) >> 1;
-        let f = [
-            _mm512_mask_sub_epi32(f0, _pext_u64(neg, rep) as __mmask16, zero, f0),
-            _mm512_mask_sub_epi32(f1, _pext_u64(neg, rep << 1) as __mmask16, zero, f1),
-            _mm512_mask_sub_epi32(f2, _pext_u64(neg, rep << 2) as __mmask16, zero, f2),
-            _mm512_mask_sub_epi32(f3, _pext_u64(neg, rep << 3) as __mmask16, zero, f3),
-        ];
-
-        for k in 0..4 {
-            let a = _mm512_permutex2var_epi32(f[0], pidx[k], f[1]);
-            let b = _mm512_permutex2var_epi32(f[2], pidx[k], f[3]);
-            let r = _mm512_maskz_mov_epi32(PERM.ac[k], _mm512_mask_mov_epi32(a, PERM.hi[k], b));
-            let o: &mut [i32; 16] = (&mut qb[k * 16..k * 16 + 16]).try_into().unwrap();
-            _mm512_storeu_si512(o, r);
+        if m_s1 != 0 {
+            let win32 = pack_pair(wl, wh);
+            let j = _mm512_and_si512(win32, three512);
+            let v = _mm512_add_epi32(
+                pack_pair(
+                    _mm512_and_si512(_mm512_srli_epi64::<2>(wl), m0),
+                    _mm512_and_si512(_mm512_srli_epi64::<2>(wh), m1),
+                ),
+                one512,
+            );
+            f0 = _mm512_mask_mov_epi32(f0, m_s1 & _mm512_cmpeq_epi32_mask(j, zero), v);
+            f1 = _mm512_mask_mov_epi32(f1, m_s1 & _mm512_cmpeq_epi32_mask(j, one512), v);
+            f2 = _mm512_mask_mov_epi32(f2, m_s1 & _mm512_cmpeq_epi32_mask(j, two512), v);
+            f3 = _mm512_mask_mov_epi32(f3, m_s1 & _mm512_cmpeq_epi32_mask(j, three512) & 0x7FFF, v);
         }
+        if m_s2 != 0 {
+            let win32 = pack_pair(wl, wh);
+            let nz4_16 = _mm512_cvtepi32_epi8(_mm512_and_si512(win32, mask_nz_512));
+            let j0 = _mm512_cvtepu8_epi32(_mm_shuffle_epi8(nz2_j0_128, nz4_16));
+            let j1 = _mm512_cvtepu8_epi32(_mm_shuffle_epi8(nz2_j1_128, nz4_16));
+            let cur_l = _mm512_srlv_epi64(wl, four64);
+            let cur_h = _mm512_srlv_epi64(wh, lenv_hi64);
+            let v0 = _mm512_add_epi32(
+                pack_pair(_mm512_and_si512(cur_l, m0), _mm512_and_si512(cur_h, m1)),
+                one512,
+            );
+            let v1 = _mm512_add_epi32(
+                pack_pair(
+                    _mm512_and_si512(_mm512_srlv_epi64(cur_l, w0), m0),
+                    _mm512_and_si512(_mm512_srlv_epi64(cur_h, w1), m1),
+                ),
+                one512,
+            );
+            f0 = _mm512_mask_mov_epi32(f0, m_s2 & _mm512_cmpeq_epi32_mask(j0, zero), v0);
+            f1 = _mm512_mask_mov_epi32(f1, m_s2 & _mm512_cmpeq_epi32_mask(j0, one512), v0);
+            f2 = _mm512_mask_mov_epi32(f2, m_s2 & _mm512_cmpeq_epi32_mask(j0, two512), v0);
+            f3 = _mm512_mask_mov_epi32(
+                f3,
+                m_s2 & _mm512_cmpeq_epi32_mask(j0, three512) & 0x7FFF,
+                v0,
+            );
+            f0 = _mm512_mask_mov_epi32(f0, m_s2 & _mm512_cmpeq_epi32_mask(j1, zero), v1);
+            f1 = _mm512_mask_mov_epi32(f1, m_s2 & _mm512_cmpeq_epi32_mask(j1, one512), v1);
+            f2 = _mm512_mask_mov_epi32(f2, m_s2 & _mm512_cmpeq_epi32_mask(j1, two512), v1);
+            f3 = _mm512_mask_mov_epi32(
+                f3,
+                m_s2 & _mm512_cmpeq_epi32_mask(j1, three512) & 0x7FFF,
+                v1,
+            );
+        }
+
+        os = sign_and_store_full(t, sgn, os, [f0, f1, f2, f3], zero, &pidx, qb);
     }
-    (om, os, ti, wi)
+    (om, os, si)
 }

@@ -265,20 +265,19 @@ impl AcModel {
         super::decode_split_side(g, 0, entropy, (ht, d, rows), eobs, wid, huf).map(Some)
     }
 
-    /// Decodes only the Ternary-Huffman side streams (`eobs`, `tris`, and `w2`),
+    /// Decodes only the QSH-123 (`TernaryHuf`) side streams (`eobs` and `syms`),
     /// returning the raw `(mag, sgn)` bitstreams for fused reconstruction.
     fn decode_ternary_side<'a>(
         &self,
         g: &Geom,
         entropy: &'a [u8],
         eobs: &mut Vec<u8>,
-        w2: &mut Vec<u8>,
         ternary_sc: &mut super::ternary::Scratch,
     ) -> Result<Option<(&'a [u8], &'a [u8])>, Error> {
         let DecodedAc::TernaryHuf(tt, d, rows) = &self.model else {
             return Ok(None);
         };
-        super::decode_ternary_side(g, 0, entropy, (tt, d, rows), eobs, w2, ternary_sc).map(Some)
+        super::decode_ternary_side(g, 0, entropy, (tt, d, rows), eobs, ternary_sc).map(Some)
     }
 }
 

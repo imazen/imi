@@ -386,7 +386,7 @@ entry's length; consuming more bits than `stream.len() * 8` is `Corrupt`
      `q[b][ch][ZIGZAG[1 + 4*gi + j]] = val`.
    - Reject `om > mag.len() * 8` or `os > sgn.len() * 8` as `Corrupt`.
 
-#### 2.8.4 TernaryHuf AC entropy (`ac_coder = 2`)
+#### 2.8.4 TernaryHuf AC entropy (`ac_coder = 2`, `QSH-144`)
 
 **Model definition blob (record 63, `plane_role = 1`):**
 LSB-first bit stream (`1..=65,536` bytes; exact `ceil(bits / 8) == definition_len`,
@@ -394,56 +394,61 @@ zero trailing padding bits):
 
 ```text
 n_cnt         8 bits       1..=8  count tables (17 symbols, LOG = 9)
-n_tri         8 bits       1..=24 ternary mask tables (81 symbols, LOG_TRI = 10)
-n_wid         8 bits       1..=8  residual-width tables (23 symbols, LOG = 9)
+n_sym         8 bits       1..=16 group symbol tables (144 symbols, LOG = 9)
 cnt_tables    n_cnt tables, each 17 symbols (0..=16):
                 if bank_id != 0: 1-bit seed selector + optional seed index (bank kind 4)
                 else (or selector == 0): 17 x 4-bit code lengths (0..=9)
-tri_tables    n_tri tables, each 81 x 4-bit code lengths (0..=10, explicit)
-wid_tables    n_wid tables, each 23 x 4-bit code lengths (0..=9, explicit)
-luma_map      6   x 5 bits each < n_cnt
-chroma_map    12  x 5 bits each < n_cnt (6 entries for ch 1, then 6 for ch 2)
-tri_map       108 x 5 bits each < n_tri
-wid_map       18  x 5 bits each < n_wid (ch * 6 + PK_BAND[gi])
+sym_tables    n_sym tables, each 144 x 4-bit code lengths (0..=9, explicit)
+luma_map      6   x 4 bits each < n_cnt
+chroma_map    12  x 4 bits each < n_cnt (6 entries for ch 1, then 6 for ch 2)
+sym_map       108 x 4 bits each < n_sym
 ```
 
 Canonical table construction follows §2.8.3 with `LOG = 9` (`TSIZE = 512`) for
-`cnt_tables` and `wid_tables`, and `LOG_TRI = 10` (`TSIZE_TRI = 1024`) for
-`tri_tables` (unreached holes decode `(sym = 0, len = max_log)`).
+both `cnt_tables` and `sym_tables` (unreached holes decode `(sym = 0, len = 9)`).
 
 **Unit entropy payload (kind 55 `entropy_bytes`):**
 
 ```text
 sec0_len: varint, sec0: bytes[sec0_len]     # luma counts (nblocks symbols, 9-bit Huf4)
 sec1_len: varint, sec1: bytes[sec1_len]     # chroma counts (2 * nblocks symbols, 9-bit Huf4)
-sec2_len: varint, sec2: bytes[sec2_len]     # ternary masks tri (sum(counts) symbols, 10-bit Huf4)
-sec3_len: varint, sec3: bytes[sec3_len]     # residual widths w2 (one per group with any |v| >= 2, 9-bit Huf4)
-mag_len:  varint, mag:  bytes[mag_len]      # LSB-first (|v| - 2) residual magnitudes (w2 bits per |v| >= 2 lane)
+sec2_len: varint, sec2: bytes[sec2_len]     # group symbols s ∈ 0..144 (sum(counts) symbols, 9-bit Huf4)
+mag_len:  varint, mag:  bytes[mag_len]      # LSB-first raw magnitudes/masks (fixed bit-length per symbol)
 sgn:      remaining bytes                   # LSB-first sign bits (1 = negative, one per nonzero lane)
 ```
 
 Sections `sec0` and `sec1` use the exact same 4-stream framing and contexts as
-§2.8.3. Section `sec2` codes one base-3 ternary mask `tri ∈ 0..81` per coded
-group (`tri = d_0 + 3*d_1 + 9*d_2 + 27*d_3`, `d_j ∈ {0, 1, 2}`) using the same
-108 contexts as §2.8.3 (`tri_map[(ch * 6 + PK_BAND[gi]) * 6 + min(5, max(0, L - gi))]`).
-For group `gi == 15` (3 coefficients, zigzag `61, 62, 63`), lane 3 is forced to
-state `0` (`tri = tri % 27`) before counting `d_j == 2` lanes or reading widths,
-magnitudes, or signs.
+§2.8.3. Section `sec2` codes one single-pass group symbol `s ∈ 0..144` per coded
+group using the same 108 contexts as §2.8.3
+(`sym_map[(ch * 6 + PK_BAND[gi]) * 6 + min(5, max(0, L - gi))]`). Every symbol
+determines its exact bit consumption in `mag` without reading `mag`:
 
-Section `sec3` contains one residual width `w2 ∈ 0..=22` for every group (in
-block, channel, `gi` order) that has at least one lane with `d_j == 2`, using
-table `wid_map[ch * 6 + PK_BAND[gi]]`.
+- **`s ∈ 0..81` (Quinary `{0, ±1, ±2}`, `0` `mag` bits):**
+  Base-3 digits `d_j = (s / 3^j) % 3 ∈ {0, 1, 2}` give `|v_j| = d_j` for
+  `j = 0..len` (`len = 3` for `gi == 15`, else `4`). For `gi == 15` and
+  `27 <= s < 81`, lane 3 is normatively forced to `0` (`s = s % 27`).
+- **`s ∈ 81..102` (Dense `SplitHuf`, `w = (s - 81) + 2 ∈ 2..=22`, `len * w` `mag` bits):**
+  Read `len` consecutive `w`-bit unsigned integers `|v_j|` LSB-first from `mag`
+  (`om += len * w`), identical to §2.8.3.
+- **`s ∈ 102..123` (Sparse-1, `w = (s - 102) + 2 ∈ 2..=22`, `2 + w` `mag` bits):**
+  Read 2-bit unsigned lane index `j` and `w`-bit unsigned `rem` LSB-first from
+  `mag` (`om += 2 + w`). If `j < len`, lane `j` has `|v_j| = rem + 1` (all other
+  lanes `0`); on `gi == 15` with `j == 3`, all lanes remain `0` and `0` sign
+  bits are consumed.
+- **`s ∈ 123..144` (Sparse-2, `w = (s - 123) + 2 ∈ 2..=22`, `len + 2 * w` `mag` bits):**
+  Read `len`-bit mask `nz4` followed by two `w`-bit unsigned values `rem0, rem1`
+  LSB-first from `mag` (`om += len + 2 * w`). If `popcount(nz4) == 2` with set
+  bit indices `j0 < j1 < len`, set `|v_{j0}| = rem0 + 1` and `|v_{j1}| = rem1 + 1`;
+  for any other `nz4` (corrupt stream), all lanes remain `0` and `0` sign bits
+  are consumed.
 
 **Magnitudes and signs:** Walk `(block, ch, gi = 0..count)` in order with
-independent bit cursors `om = 0` in `mag` and `os = 0` in `sgn`:
-- Decode `d_j ∈ {0, 1, 2}` from sanitized `tri` (`len = 3` for `gi == 15`, else `4`).
-- If any lane has `d_j == 2`, consume the next residual width `w2` from `sec3`.
-- For each lane `j = 0..len` in order:
-  - `d_j == 0`: coefficient remains `0` (consume 0 bits).
-  - `d_j == 1`: `mag = 1` (consume 0 bits from `mag`); read 1 sign bit `s` from `sgn` (`os += 1`).
-  - `d_j == 2`: read `w2`-bit unsigned integer `rem` LSB-first from `mag` (`om += w2`; `rem = 0` when `w2 == 0`), set `mag = rem + 2`; read 1 sign bit `s` from `sgn` (`os += 1`).
-  - For `d_j != 0`, write `q[b][ch][ZIGZAG[1 + 4*gi + j]] = -i32(mag)` if `s == 1` else `i32(mag)`.
-- Reject `om > mag.len() * 8` or `os > sgn.len() * 8` as `Corrupt`.
+independent bit cursors `om = 0` in `mag` and `os = 0` in `sgn`. Decode
+`|v_0..len|` as above (clamping any out-of-range symbol to `143`). For each lane
+`j = 0..len` in order with `|v_j| != 0`, read 1 sign bit `neg` from `sgn`
+(`os += 1`) and write `q[b][ch][ZIGZAG[1 + 4*gi + j]] = -i32(|v_j|)` if
+`neg == 1` else `i32(|v_j|)`. Reject `om > mag.len() * 8` or `os > sgn.len() * 8`
+as `Corrupt`.
 
 ### 2.9 Superblocks (feature `superblocks`)
 

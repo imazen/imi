@@ -68,15 +68,11 @@ impl TokenHistogram {
                 [Vec::new(), Vec::new(), Vec::new()]
             },
             tri: if want_ternary {
-                vec![vec![0u64; ternary::TRI_ALPHA]; ternary::TRI_CTX]
+                vec![vec![0u64; ternary::SYM_ALPHA]; ternary::SYM_CTX]
             } else {
                 Vec::new()
             },
-            twid: if want_ternary {
-                vec![vec![0u64; huf::WID_ALPHA]; ternary::WID_CTX]
-            } else {
-                Vec::new()
-            },
+            twid: Vec::new(),
         }
     }
 
@@ -105,11 +101,8 @@ impl TokenHistogram {
         }
         if !self.tri.is_empty() {
             let st = ternary::collect_stripe(&u.q, u.nby * u.bw);
-            for &(ctx, sym) in &st.symbols.tri {
+            for &(ctx, sym) in &st.symbols.sym {
                 self.tri[ctx as usize][sym as usize] += 1;
-            }
-            for &(ctx, sym) in &st.symbols.wid {
-                self.twid[ctx as usize][sym as usize] += 1;
             }
         }
     }
@@ -216,7 +209,6 @@ impl TokenHistogram {
                 &self.freqs[0],
                 &self.freqs[1],
                 &self.tri,
-                &self.twid,
                 set,
                 cfg,
                 effort,
@@ -1014,8 +1006,7 @@ pub(in crate::lossy) fn encode_ternary_stripes(
 
     let mut luma = vec![vec![0u64; huf::CNT_ALPHA]; huf::LUMA_CTX];
     let mut chroma = vec![vec![0u64; huf::CNT_ALPHA]; huf::CHROMA_CTX];
-    let mut tri = vec![vec![0u64; ternary::TRI_ALPHA]; ternary::TRI_CTX];
-    let mut wid = vec![vec![0u64; huf::WID_ALPHA]; ternary::WID_CTX];
+    let mut sym = vec![vec![0u64; ternary::SYM_ALPHA]; ternary::SYM_CTX];
     for st in &collected {
         for &(ctx, s) in &st.symbols.luma {
             luma[ctx as usize][s as usize] += 1;
@@ -1023,15 +1014,12 @@ pub(in crate::lossy) fn encode_ternary_stripes(
         for &(ctx, s) in &st.symbols.chroma {
             chroma[ctx as usize][s as usize] += 1;
         }
-        for &(ctx, s) in &st.symbols.tri {
-            tri[ctx as usize][s as usize] += 1;
-        }
-        for &(ctx, s) in &st.symbols.wid {
-            wid[ctx as usize][s as usize] += 1;
+        for &(ctx, s) in &st.symbols.sym {
+            sym[ctx as usize][s as usize] += 1;
         }
     }
     let (tables, explicit) =
-        ternary::TernaryTables::build(&luma, &chroma, &tri, &wid, effort, seed_bank(cfg));
+        ternary::TernaryTables::build(&luma, &chroma, &sym, effort, seed_bank(cfg));
     let code = |tables: &ternary::TernaryTables| -> Result<Coded, Error> {
         pulse.check().map_err(|_| Error::Cancelled)?;
         let encoder = tables.encoder();

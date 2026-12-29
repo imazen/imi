@@ -368,8 +368,9 @@ impl<'a> ClusterSet<'a> {
         self.logs.resize_with(centers.len(), Vec::new);
         self.next.clear();
         self.next.resize_with(centers.len(), Vec::new);
+        let alpha = self.hist.first().map_or(ALPHA, Vec::len).max(ALPHA);
         for c in self.next.iter_mut() {
-            c.resize(ALPHA, 0);
+            c.resize(alpha, 0);
         }
         for _ in 0..passes {
             for (l, c) in self.logs.iter_mut().zip(&centers) {

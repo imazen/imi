@@ -1,12 +1,12 @@
-//! Exact per-group Ternary-Huf4 trellis dynamic program under frozen
+//! Exact per-group QSH-123 (`TernaryHuf`) trellis dynamic program under frozen
 //! [`TernaryPrices`].
 //!
 //! For each 4-coefficient zigzag group (`len = 4` for `gi < 15`, `3` for
-//! `gi == 15`), every candidate ternary mask `tri ∈ 0..81` has an exact
-//! base cost (distortion + sign bits + optimal residual width `w2` and raw
-//! bits for `|v| >= 2` lanes) that is independent of the luma-count context
-//! `l`. Selecting the optimal `tri` for any context `wid_ctx(ch, gi, l)` then
-//! adds `tri_bits[ctx][tri]`, and an outer loop over the 17 active group
+//! `gi == 15`), every candidate symbol `s ∈ 0..123` (quinary `0..81`, dense
+//! `SplitHuf` `81..102`, or sparse-masked `102..123`) has an exact base cost
+//! (distortion + raw magnitude/mask bits + sign bits) that is independent of
+//! the context `wid_ctx(ch, gi, l)`. Selecting the optimal symbol for any
+//! context adds `sym_bits[ctx][s]`, and an outer loop over the 17 active group
 //! counts `n ∈ 0..=16` picks the globally optimal block quantization under
 //! frozen Huffman lengths.
 
@@ -18,53 +18,32 @@ use crate::lossy::*;
 use archmage::prelude::*;
 use coef::PK_GROUPS;
 
-/// Ternary mask (`0..81`) of each coded group `0..n` of a block channel.
-pub(super) fn group_tris(q: &[i32], n: u32) -> [u8; PK_GROUPS] {
+/// QSH-123 symbol (`0..123`) of each coded group `0..n` of a block channel.
+pub(super) fn group_syms(q: &[i32], n: u32) -> [u8; PK_GROUPS] {
     let mut t = [0u8; PK_GROUPS];
     for (gi, ti) in t.iter_mut().enumerate().take(n as usize) {
-        let mut tri = 0u8;
-        let mut mul = 1u8;
-        for j in 0..coef::pk_len(gi) {
-            let v = q[ZIGZAG[1 + 4 * gi + j] as usize].unsigned_abs();
-            let d = if v == 0 {
-                0
-            } else if v == 1 {
-                1
-            } else {
-                2
-            };
-            tri += d * mul;
-            mul *= 3;
-        }
-        *ti = tri;
+        *ti = ternary::classify_group(q, gi).0;
     }
     t
 }
 
-/// Optimal `(base_cost, w2, lift_lane)` per reachable ternary mask `tri` of one
-/// 4-coefficient group.
+/// Optimal `(base_cost, mags)` per reachable QSH-123 symbol `s ∈ 0..123` of
+/// one 4-coefficient group.
 struct GroupOpt {
-    tris: [u8; ternary::TRI_ALPHA],
-    costs: [f64; ternary::TRI_ALPHA],
-    w2s: [u8; ternary::TRI_ALPHA],
-    lifts: [u8; ternary::TRI_ALPHA],
+    syms: [u8; ternary::SYM_ALPHA],
+    costs: [f64; ternary::SYM_ALPHA],
+    mags: [[u32; 4]; ternary::SYM_ALPHA],
     count: usize,
 }
 
 impl GroupOpt {
-    fn build(
-        gi: usize,
-        lw: f64,
-        a: &[f64; 64],
-        near: &[u32; 64],
-        wid_bits: &[f64; huf::WID_ALPHA],
-    ) -> Self {
+    fn build(gi: usize, lw: f64, a: &[f64; 64], near: &[u32; 64]) -> Self {
         let len = coef::pk_len(gi);
         let mut c0 = [0.0f64; 4];
         let mut c1 = [0.0f64; 4];
+        let mut c2 = [0.0f64; 4];
         let mut dmax = [0u8; 4];
-        let mut max_res = 0u32;
-        let mut any_d2 = false;
+        let mut max_near = 0u32;
 
         for j in 0..len {
             let k = 1 + 4 * gi + j;
@@ -73,139 +52,184 @@ impl GroupOpt {
             c0[j] = lw * ak * ak;
             let e1 = 1.0 - ak;
             c1[j] = lw * e1 * e1 + 1.0;
+            let e2 = 2.0 - ak;
+            c2[j] = lw * e2 * e2 + 1.0;
             if nk >= 2 {
                 dmax[j] = 2;
-                any_d2 = true;
-                max_res |= nk - 2;
+                if nk > max_near {
+                    max_near = nk;
+                }
             } else {
                 dmax[j] = 1;
             }
         }
 
-        // Precompute per-(w2, lane) costs for state d == 2 when any lane has near >= 2.
-        let max_w2 = if any_d2 {
-            ((32 - max_res.leading_zeros()) as usize).min(huf::WID_ALPHA - 1)
-        } else {
-            0
-        };
-        let mut c2_free = [[f64::INFINITY; 4]; huf::WID_ALPHA];
-        let mut c2_extra = [[0.0f64; 4]; huf::WID_ALPHA];
-        if any_d2 {
-            for w2 in 0..=max_w2 {
-                let lo2 = if w2 == 0 {
-                    2u32
-                } else {
-                    2 + (1u32 << (w2 - 1))
-                };
-                let cap2 = 1u32 + (1u32 << w2);
-                let rate = 1.0 + w2 as f64;
-                for j in 0..len {
-                    if dmax[j] < 2 {
-                        continue;
-                    }
-                    let k = 1 + 4 * gi + j;
-                    let ak = a[k];
-                    let nk = near[k];
-                    let mf = nk.clamp(2, cap2) as f64;
-                    let df = mf - ak;
-                    let cf = lw * df * df + rate;
-                    c2_free[w2][j] = cf;
-                    if nk >= lo2 {
-                        c2_extra[w2][j] = 0.0;
-                    } else {
-                        let ml = lo2 as f64;
-                        let dl = ml - ak;
-                        let cl = lw * dl * dl + rate;
-                        c2_extra[w2][j] = cl - cf;
-                    }
-                }
-            }
-        }
-
         let mut opt = Self {
-            tris: [0; ternary::TRI_ALPHA],
-            costs: [f64::INFINITY; ternary::TRI_ALPHA],
-            w2s: [u8::MAX; ternary::TRI_ALPHA],
-            lifts: [u8::MAX; ternary::TRI_ALPHA],
+            syms: [0; ternary::SYM_ALPHA],
+            costs: [f64::INFINITY; ternary::SYM_ALPHA],
+            mags: [[0; 4]; ternary::SYM_ALPHA],
             count: 0,
         };
 
+        // 1. Quinary candidates `0..81` (zero magnitude bits).
         let d0_lim = dmax[0];
         let d1_lim = if len > 1 { dmax[1] } else { 0 };
         let d2_lim = if len > 2 { dmax[2] } else { 0 };
         let d3_lim = if len > 3 { dmax[3] } else { 0 };
-
         for d3 in 0..=d3_lim {
             for d2 in 0..=d2_lim {
                 for d1 in 0..=d1_lim {
                     for d0 in 0..=d0_lim {
                         let ds = [d0, d1, d2, d3];
-                        let tri = d0 + 3 * d1 + 9 * d2 + 27 * d3;
-                        let mut has_gt1 = false;
-                        let mut base01 = 0.0f64;
+                        let sym = d0 + 3 * d1 + 9 * d2 + 27 * d3;
+                        let mut cost = 0.0f64;
                         for j in 0..len {
-                            match ds[j] {
-                                0 => base01 += c0[j],
-                                1 => base01 += c1[j],
-                                _ => has_gt1 = true,
-                            }
+                            cost += match ds[j] {
+                                0 => c0[j],
+                                1 => c1[j],
+                                _ => c2[j],
+                            };
                         }
-                        if !has_gt1 {
-                            let idx = opt.count;
-                            opt.tris[idx] = tri;
-                            opt.costs[idx] = base01;
-                            opt.w2s[idx] = u8::MAX;
-                            opt.lifts[idx] = u8::MAX;
-                            opt.count += 1;
-                        } else {
-                            let mut best_c = f64::INFINITY;
-                            let mut best_w = 0u8;
-                            let mut best_l = u8::MAX;
-                            for w2 in 0..=max_w2 {
-                                let mut c = base01 + wid_bits[w2];
-                                let mut min_ex = f64::INFINITY;
-                                let mut lift_j = u8::MAX;
-                                for j in 0..len {
-                                    if ds[j] == 2 {
-                                        c += c2_free[w2][j];
-                                        let ex = c2_extra[w2][j];
-                                        if ex < min_ex {
-                                            min_ex = ex;
-                                            lift_j = j as u8;
-                                        }
-                                    }
-                                }
-                                let tot = c + min_ex;
-                                if tot < best_c {
-                                    best_c = tot;
-                                    best_w = w2 as u8;
-                                    best_l = if min_ex > 0.0 { lift_j } else { u8::MAX };
-                                }
-                            }
-                            let idx = opt.count;
-                            opt.tris[idx] = tri;
-                            opt.costs[idx] = best_c;
-                            opt.w2s[idx] = best_w;
-                            opt.lifts[idx] = best_l;
-                            opt.count += 1;
+                        let idx = opt.count;
+                        opt.syms[idx] = sym;
+                        opt.costs[idx] = cost;
+                        opt.mags[idx] = [d0 as u32, d1 as u32, d2 as u32, d3 as u32];
+                        opt.count += 1;
+                    }
+                }
+            }
+        }
+
+        if max_near >= 3 {
+            let max_w = (32 - max_near.leading_zeros()).clamp(2, 22);
+            // 2. Dense SplitHuf candidates `81..102` (`w = 2..=max_w`).
+            for w in 2..=max_w {
+                let cap = (1u32 << w) - 1;
+                let lo = if w == 2 { 3u32 } else { 1u32 << (w - 1) };
+                let mut total = (len as u32 * w) as f64;
+                let mut best_m = [0u32; 4];
+                let mut has_lo = false;
+                let mut min_lift = f64::INFINITY;
+                let mut lift_j = 0usize;
+                for j in 0..len {
+                    let k = 1 + 4 * gi + j;
+                    let ak = a[k];
+                    let cand_m = near[k].clamp(1, cap);
+                    let ec = cand_m as f64 - ak;
+                    let cc = lw * ec * ec + 1.0;
+                    let base_c = if c0[j] <= cc {
+                        best_m[j] = 0;
+                        c0[j]
+                    } else {
+                        best_m[j] = cand_m;
+                        cc
+                    };
+                    total += base_c;
+                    if best_m[j] >= lo {
+                        has_lo = true;
+                    } else {
+                        let el = lo as f64 - ak;
+                        let cl = lw * el * el + 1.0;
+                        let ex = cl - base_c;
+                        if ex < min_lift {
+                            min_lift = ex;
+                            lift_j = j;
                         }
                     }
                 }
+                if !has_lo {
+                    total += min_lift;
+                    best_m[lift_j] = lo;
+                }
+                let idx = opt.count;
+                opt.syms[idx] = (ternary::DENSE_BASE as u32 + (w - 2)) as u8;
+                opt.costs[idx] = total;
+                opt.mags[idx] = best_m;
+                opt.count += 1;
+            }
+
+            // 3. Sparse-1 (`102..123`) & Sparse-2 (`123..144`) candidates (`w = 2..=max_ws`, coding `|v| - 1`).
+            let max_ws = (32 - (max_near - 1).leading_zeros()).clamp(2, 22);
+            let sum_c0: f64 = c0[..len].iter().sum();
+            for w in 2..=max_ws {
+                let cap = 1u32 << w;
+                let lo = if w == 2 { 3u32 } else { (1u32 << (w - 1)) + 1 };
+                // Sparse-1: pick single lane j with |v_j| in lo..=cap (other lanes 0).
+                let mut best1_c = f64::INFINITY;
+                let mut best1_j = 0usize;
+                let mut best1_m = lo;
+                for j in 0..len {
+                    let k = 1 + 4 * gi + j;
+                    let ak = a[k];
+                    let m = near[k].clamp(lo, cap);
+                    let e = m as f64 - ak;
+                    let c = sum_c0 - c0[j] + lw * e * e + (3 + w) as f64;
+                    if c < best1_c {
+                        best1_c = c;
+                        best1_j = j;
+                        best1_m = m;
+                    }
+                }
+                let idx1 = opt.count;
+                opt.syms[idx1] = (ternary::SPARSE1_BASE as u32 + (w - 2)) as u8;
+                opt.costs[idx1] = best1_c;
+                opt.mags[idx1] = [0; 4];
+                opt.mags[idx1][best1_j] = best1_m;
+                opt.count += 1;
+
+                // Sparse-2: pick pair (j0, j1) with max(|v_j0|, |v_j1|) in lo..=cap.
+                let mut best2_c = f64::INFINITY;
+                let mut best2_m = [0u32; 4];
+                let rate2 = (len as u32 + 2 + 2 * w) as f64;
+                for j0 in 0..len {
+                    let k0 = 1 + 4 * gi + j0;
+                    let a0 = a[k0];
+                    let m0_f = near[k0].clamp(1, cap);
+                    let m0_l = near[k0].clamp(lo, cap);
+                    let c0_f = lw * (m0_f as f64 - a0).powi(2);
+                    let c0_l = lw * (m0_l as f64 - a0).powi(2);
+                    for j1 in j0 + 1..len {
+                        let k1 = 1 + 4 * gi + j1;
+                        let a1 = a[k1];
+                        let m1_f = near[k1].clamp(1, cap);
+                        let m1_l = near[k1].clamp(lo, cap);
+                        let c1_f = lw * (m1_f as f64 - a1).powi(2);
+                        let c1_l = lw * (m1_l as f64 - a1).powi(2);
+                        let base = sum_c0 - c0[j0] - c0[j1] + rate2;
+                        let (dc, v0, v1) = if c0_l + c1_f <= c0_f + c1_l {
+                            (c0_l + c1_f, m0_l, m1_f)
+                        } else {
+                            (c0_f + c1_l, m0_f, m1_l)
+                        };
+                        let tot = base + dc;
+                        if tot < best2_c {
+                            best2_c = tot;
+                            best2_m = [0; 4];
+                            best2_m[j0] = v0;
+                            best2_m[j1] = v1;
+                        }
+                    }
+                }
+                let idx2 = opt.count;
+                opt.syms[idx2] = (ternary::SPARSE2_BASE as u32 + (w - 2)) as u8;
+                opt.costs[idx2] = best2_c;
+                opt.mags[idx2] = best2_m;
+                opt.count += 1;
             }
         }
         opt
     }
 
-    /// Best `(total_cost, opt_idx)` under ternary Huffman row `tri_bits`.
-    /// When `require_nz` is true, skips `tri == 0` (always at `idx == 0`).
+    /// Best `(total_cost, opt_idx)` under symbol Huffman row `sym_bits`.
+    /// When `require_nz` is true, skips `sym == 0` (always at `idx == 0`).
     #[inline]
-    fn best_for(&self, tri_bits: &[f64; ternary::TRI_ALPHA], require_nz: bool) -> (f64, usize) {
+    fn best_for(&self, sym_bits: &[f64; ternary::SYM_ALPHA], require_nz: bool) -> (f64, usize) {
         let start = usize::from(require_nz);
         let mut best_c = f64::INFINITY;
         let mut best_i = start;
         for i in start..self.count {
-            let tri = self.tris[i] as usize;
-            let c = self.costs[i] + tri_bits[tri];
+            let sym = self.syms[i] as usize;
+            let c = self.costs[i] + sym_bits[sym];
             if c < best_c {
                 best_c = c;
                 best_i = i;
@@ -214,44 +238,12 @@ impl GroupOpt {
         (best_c, best_i)
     }
 
-    fn write_group(
-        &self,
-        opt_idx: usize,
-        gi: usize,
-        src: &[f32],
-        near: &[u32; 64],
-        q: &mut [i32],
-        mask: &mut u64,
-    ) {
+    fn write_group(&self, opt_idx: usize, gi: usize, src: &[f32], q: &mut [i32], mask: &mut u64) {
         let len = coef::pk_len(gi);
-        let mut tri = self.tris[opt_idx];
-        let w2 = self.w2s[opt_idx];
-        let lift = self.lifts[opt_idx];
-        let (lo2, cap2) = if w2 == u8::MAX {
-            (2u32, 2u32)
-        } else {
-            let w = w2 as u32;
-            (
-                if w == 0 { 2 } else { 2 + (1u32 << (w - 1)) },
-                1u32 + (1u32 << w),
-            )
-        };
-        for j in 0..len {
-            let d = tri % 3;
-            tri /= 3;
+        let mags = self.mags[opt_idx];
+        for (j, &m) in mags.iter().enumerate().take(len) {
             let k = 1 + 4 * gi + j;
             let z = ZIGZAG[k] as usize;
-            let m: u32 = match d {
-                0 => 0,
-                1 => 1,
-                _ => {
-                    if lift as usize == j {
-                        lo2
-                    } else {
-                        near[k].clamp(2, cap2)
-                    }
-                }
-            };
             q[z] = if src[z] < 0.0 { -(m as i32) } else { m as i32 };
             *mask |= ((m != 0) as u64) << k;
         }
@@ -290,8 +282,6 @@ fn ternary_channel_norm(
         return (0, [0; PK_GROUPS]);
     }
 
-    // Build per-group optimal base tables lazily or up front (16 groups).
-    // Trailing suffix of zero-group distortion.
     let mut opts: [Option<GroupOpt>; PK_GROUPS] = core::array::from_fn(|_| None);
     let mut zero = [0.0f64; PK_GROUPS];
     for gi in 0..PK_GROUPS {
@@ -307,8 +297,6 @@ fn ternary_channel_norm(
         tail[gi] = tail[gi + 1] + zero[gi];
     }
 
-    // Find highest group with any near != 0; still allow up to PK_GROUPS if
-    // count_bits prefers it, though practically zero groups past max_nz never win.
     let mut max_nz_group = 0usize;
     for gi in 0..PK_GROUPS {
         for j in 0..coef::pk_len(gi) {
@@ -317,16 +305,12 @@ fn ternary_channel_norm(
             }
         }
     }
-    // Check up to max(max_nz_group, 1) — any group past max_nz_group is all-zero
-    // in `near`, so making it the mandatory-nonzero last group adds both distortion
-    // and bits unless count_bits[n] drops dramatically.
     let n_limit = if max_nz_group == 0 {
         1
     } else {
         PK_GROUPS.min(max_nz_group + 1)
     };
 
-    // Memoize best_for(ctx, require_nz) per (gi, d in 0..=5, require_nz).
     let mut memo_cost = [[f64::INFINITY; 12]; PK_GROUPS];
     let mut memo_idx = [[u16::MAX; 12]; PK_GROUPS];
 
@@ -350,12 +334,9 @@ fn ternary_channel_norm(
             let (c, idx) = if memo_idx[gi][slot] != u16::MAX {
                 (memo_cost[gi][slot], memo_idx[gi][slot] as usize)
             } else {
-                let opt = opts[gi].get_or_insert_with(|| {
-                    let wc = ternary::w2_ctx(ch, gi);
-                    GroupOpt::build(gi, lw, &a, &near, &tp.wid[wc])
-                });
+                let opt = opts[gi].get_or_insert_with(|| GroupOpt::build(gi, lw, &a, &near));
                 let ctx = (ch * 6 + coef::PK_BAND[gi] as usize) * 6 + d;
-                let res = opt.best_for(&tp.tri[ctx], require_nz);
+                let res = opt.best_for(&tp.sym[ctx], require_nz);
                 memo_cost[gi][slot] = res.0;
                 memo_idx[gi][slot] = res.1 as u16;
                 res
@@ -378,20 +359,20 @@ fn ternary_channel_norm(
     if *nz & !1 != 0 {
         q[1..].fill(0);
     }
-    let mut tris = [0u8; PK_GROUPS];
+    let mut syms = [0u8; PK_GROUPS];
     for gi in 0..best_n as usize {
         let opt = opts[gi].as_ref().unwrap();
         let idx = best_sel[gi];
-        tris[gi] = opt.tris[idx];
-        opt.write_group(idx, gi, src, &near, q, &mut mask);
+        syms[gi] = opt.syms[idx];
+        opt.write_group(idx, gi, src, q, &mut mask);
     }
     *nz = mask;
-    (best_n, tris)
+    (best_n, syms)
 }
 
-/// Block-level Ternary-Huf4 trellis search for channel `ch` of block `b`.
+/// Block-level QSH-123 trellis search for channel `ch` of block `b`.
 /// Luma includes exact lookahead for next-block luma count and both chroma
-/// channels' count and ternary-mask contexts.
+/// channels' count and symbol contexts.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ternary_block_channel_norm(
     sc: &mut StripeCoefs,
@@ -419,7 +400,7 @@ pub(super) fn ternary_block_channel_norm(
         let chroma: [(u32, [u8; PK_GROUPS]); 2] = core::array::from_fn(|i| {
             let c = b * NCH + 1 + i;
             let n = group_count(sc.nz[c] & !1);
-            (n, group_tris(&sc.q[c * 64..][..64], n))
+            (n, group_syms(&sc.q[c * 64..][..64], n))
         });
         let mut count_bits = [0.0f64; PK_GROUPS + 1];
         let prev_cls = huf::class(prev);
@@ -430,11 +411,11 @@ pub(super) fn ternary_block_channel_norm(
                 bits += tp.luma[cl][nx as usize];
             }
             for i in 0..2 {
-                let (cn, ctris) = &chroma[i];
+                let (cn, csyms) = &chroma[i];
                 bits += tp.chroma[i * huf::CLASSES + cl][*cn as usize];
                 for gi in 0..*cn as usize {
                     let ctx = huf::wid_ctx(1 + i, gi, n as u32);
-                    bits += tp.tri[ctx][ctris[gi] as usize];
+                    bits += tp.sym[ctx][csyms[gi] as usize];
                 }
             }
             *cb = bits;
@@ -473,7 +454,7 @@ pub(super) fn ternary_block_channel_norm(
     }
 }
 
-/// Trellis-quantize one standalone 64-slot AC unit under TernaryHuf prices
+/// Trellis-quantize one standalone 64-slot AC unit under QSH-123 prices
 /// (for candidate pricing in superblock selection and perceptual `PatchRdo`).
 /// Preserves `q[0]` and `*nz & 1`.
 #[allow(clippy::too_many_arguments)]

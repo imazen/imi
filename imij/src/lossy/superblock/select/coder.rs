@@ -23,15 +23,9 @@ impl Coder {
             LossyEntropy::SplitHuf => Coder::SplitHuf(alloc::boxed::Box::new(
                 HufPrices::from_freqs(&hist.freqs, effort, table_k_mode(cfg)),
             )),
-            LossyEntropy::TernaryHuf => {
-                Coder::TernaryHuf(alloc::boxed::Box::new(TernaryPrices::from_counts(
-                    &hist.freqs[0],
-                    &hist.freqs[1],
-                    &hist.tri,
-                    &hist.twid,
-                    effort,
-                )))
-            }
+            LossyEntropy::TernaryHuf => Coder::TernaryHuf(alloc::boxed::Box::new(
+                TernaryPrices::from_counts(&hist.freqs[0], &hist.freqs[1], &hist.tri, effort),
+            )),
             LossyEntropy::RunLevel => Self::of_counts(&hist.rl, &hist.freqs, cfg, effort, false),
         }
     }
@@ -226,8 +220,8 @@ pub(in crate::lossy) fn unit_bits_m(
     }
 }
 
-/// Ternary-Huf4: count token + per-group base-3 ternary mask (0..81) + 1 sign
-/// bit per nonzero + optional residual-width token and `w2` bits per `|v|>=2` lane.
+/// QSH-123 (`TernaryHuf`): count token + per-group symbol (`0..123`) + raw
+/// magnitude/mask bits + 1 sign bit per nonzero.
 fn unit_bits_th(t: &TernaryPrices, ch: usize, q: &[i32; 64], m: u64, ref_count: u32) -> f64 {
     let n = eob_of_mask(m).div_ceil(4) as usize;
     let mut bits = if ch == 0 {
@@ -237,30 +231,8 @@ fn unit_bits_th(t: &TernaryPrices, ch: usize, q: &[i32; 64], m: u64, ref_count: 
     };
     let l = if ch == 0 { n as u32 } else { ref_count };
     for gi in 0..n {
-        let len = coef::pk_len(gi);
-        let mut tri = 0usize;
-        let mut mul = 1usize;
-        let mut n_nz = 0u32;
-        let mut n_gt1 = 0u32;
-        let mut max_res = 0u32;
-        for j in 0..len {
-            let v = q[ZIGZAG[1 + 4 * gi + j] as usize].unsigned_abs();
-            if v == 1 {
-                tri += mul;
-                n_nz += 1;
-            } else if v >= 2 {
-                tri += 2 * mul;
-                n_nz += 1;
-                n_gt1 += 1;
-                max_res |= v - 2;
-            }
-            mul *= 3;
-        }
-        bits += t.tri[huf::wid_ctx(ch, gi, l)][tri] + n_nz as f64;
-        if n_gt1 > 0 {
-            let w2 = (32 - max_res.leading_zeros()) as usize;
-            bits += t.wid[ternary::w2_ctx(ch, gi)][w2] + (n_gt1 * w2 as u32) as f64;
-        }
+        let (sym, n_nz, mag_bits) = ternary::classify_group(q, gi);
+        bits += t.sym[huf::wid_ctx(ch, gi, l)][sym as usize] + (n_nz + mag_bits) as f64;
     }
     bits
 }
