@@ -691,8 +691,71 @@ fn decode_row2_avx2<
         step_slow::<LOG_M, TBL_LEN, IS_U16>(t, &mut b, wid0, wid1, lw, ob);
     }
     while a.xi < inner_w && b.xi < inner_w {
-        avx2_step_inner!(t, a, wid0, wid1, lw, oa, LOG_M, TBL_LEN, IS_U16, HAS_CROSS);
-        avx2_step_inner!(t, b, wid0, wid1, lw, ob, LOG_M, TBL_LEN, IS_U16, HAS_CROSS);
+        let m_mask = _mm256_set1_epi32(((1u32 << LOG_M) - 1) as i32);
+        let hi_mask = _mm256_set1_epi32(0xF000_0000u32 as i32);
+        let or_a = _mm256_or_si256(a.r0, a.r1);
+        let or_b = _mm256_or_si256(b.r0, b.r1);
+        if _mm256_testz_si256(_mm256_or_si256(or_a, or_b), _mm256_or_si256(or_a, or_b)) != 0 {
+            let xa = a.xi;
+            let xb = b.xi;
+            let raw_a = grid3res_inner_row_gt0_const::<HAS_CROSS>(t, xa, a.w8, a.prev, a.cross);
+            let raw_b = grid3res_inner_row_gt0_const::<HAS_CROSS>(t, xb, b.w8, b.prev, b.cross);
+            let (ca0, ca1) = lut64_from_u8(t, &a.cmap, raw_a);
+            let (cb0, cb1) = lut64_from_u8(t, &b.cmap, raw_b);
+            let ia0 = _mm256_or_si256(
+                _mm256_slli_epi32::<LOG_M>(ca0),
+                _mm256_and_si256(a.x0, m_mask),
+            );
+            let ia1 = _mm256_or_si256(
+                _mm256_slli_epi32::<LOG_M>(ca1),
+                _mm256_and_si256(a.x1, m_mask),
+            );
+            let ib0 = _mm256_or_si256(
+                _mm256_slli_epi32::<LOG_M>(cb0),
+                _mm256_and_si256(b.x0, m_mask),
+            );
+            let ib1 = _mm256_or_si256(
+                _mm256_slli_epi32::<LOG_M>(cb1),
+                _mm256_and_si256(b.x1, m_mask),
+            );
+            let (ea0, ea1) = gather16::<TBL_LEN>(t, a.dec, ia0, ia1);
+            let (eb0, eb1) = gather16::<TBL_LEN>(t, b.dec, ib0, ib1);
+            token_update_all::<LOG_M>(t, ea0, a.w, &mut a.wp, &mut a.x0);
+            token_update_all::<LOG_M>(t, ea1, a.w, &mut a.wp, &mut a.x1);
+            let hia = _mm256_or_si256(ea0, ea1);
+            let (wa0, wa1) = if _mm256_testz_si256(hia, hi_mask) != 0 {
+                (
+                    no_extra_all(t, &a.hk, &mut a.r0, ea0),
+                    no_extra_all(t, &a.hk, &mut a.r1, ea1),
+                )
+            } else {
+                (
+                    extra_phase_all(t, &a.hk, a.w, &mut a.wp, &mut a.x0, &mut a.r0, ea0),
+                    extra_phase_all(t, &a.hk, a.w, &mut a.wp, &mut a.x1, &mut a.r1, ea1),
+                )
+            };
+            a.w8 = store_row_avx2::<IS_U16>(t, wa0, wa1, a.sh128, xa, oa);
+            a.xi = xa + 1;
+            token_update_all::<LOG_M>(t, eb0, b.w, &mut b.wp, &mut b.x0);
+            token_update_all::<LOG_M>(t, eb1, b.w, &mut b.wp, &mut b.x1);
+            let hib = _mm256_or_si256(eb0, eb1);
+            let (wb0, wb1) = if _mm256_testz_si256(hib, hi_mask) != 0 {
+                (
+                    no_extra_all(t, &b.hk, &mut b.r0, eb0),
+                    no_extra_all(t, &b.hk, &mut b.r1, eb1),
+                )
+            } else {
+                (
+                    extra_phase_all(t, &b.hk, b.w, &mut b.wp, &mut b.x0, &mut b.r0, eb0),
+                    extra_phase_all(t, &b.hk, b.w, &mut b.wp, &mut b.x1, &mut b.r1, eb1),
+                )
+            };
+            b.w8 = store_row_avx2::<IS_U16>(t, wb0, wb1, b.sh128, xb, ob);
+            b.xi = xb + 1;
+        } else {
+            avx2_step_inner!(t, a, wid0, wid1, lw, oa, LOG_M, TBL_LEN, IS_U16, HAS_CROSS);
+            avx2_step_inner!(t, b, wid0, wid1, lw, ob, LOG_M, TBL_LEN, IS_U16, HAS_CROSS);
+        }
     }
     if a.xi < inner_w {
         drain_inner_avx2::<LOG_M, TBL_LEN, IS_U16>(t, &mut a, wid0, wid1, lw, inner_w, oa);

@@ -1200,59 +1200,98 @@ fn try_recon_qybr_u8_v4x<const INLINE_DC: bool>(
     rows: usize,
     eob_4x4_max: u8,
 ) -> bool {
-    #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+    #[cfg(target_arch = "x86_64")]
     if simd
         && p.color == LossyColor::QYbr
         && !p.rgba8
         && !crate::v1::force_scalar()
-        && !crate::v1::force_avx2()
         && kind == InputKind::U8
         && !precision::custom_color(p.info)
         && n == n_blk * 8
-        && n_blk.is_multiple_of(2)
-        && let Some(tok) = <archmage::X64V4xToken as archmage::SimdToken>::summon()
     {
         let sp = qybr::ScaledParams::new(p.qybr, 255.0);
         #[cfg(feature = "lab")]
         let use_fma = super::super::IDCT_FMA.load(core::sync::atomic::Ordering::Relaxed);
         #[cfg(not(feature = "lab"))]
         let use_fma = false;
-        if use_fma {
-            recon_v4::recon_qybr_u8_v4x::<true, INLINE_DC>(
-                tok,
-                q,
-                dc,
-                eobs,
-                n_blk,
-                p.dq,
-                sp,
-                p.inv_scale,
-                out,
-                r0,
-                x0,
-                rows,
-                eob_4x4_max,
-            );
-        } else {
-            recon_v4::recon_qybr_u8_v4x::<false, INLINE_DC>(
-                tok,
-                q,
-                dc,
-                eobs,
-                n_blk,
-                p.dq,
-                sp,
-                p.inv_scale,
-                out,
-                r0,
-                x0,
-                rows,
-                eob_4x4_max,
-            );
+        #[cfg(feature = "avx512")]
+        if !crate::v1::force_avx2()
+            && n_blk.is_multiple_of(2)
+            && let Some(tok) = <archmage::X64V4xToken as archmage::SimdToken>::summon()
+        {
+            if use_fma {
+                recon_v4::recon_qybr_u8_v4x::<true, INLINE_DC>(
+                    tok,
+                    q,
+                    dc,
+                    eobs,
+                    n_blk,
+                    p.dq,
+                    sp,
+                    p.inv_scale,
+                    out,
+                    r0,
+                    x0,
+                    rows,
+                    eob_4x4_max,
+                );
+            } else {
+                recon_v4::recon_qybr_u8_v4x::<false, INLINE_DC>(
+                    tok,
+                    q,
+                    dc,
+                    eobs,
+                    n_blk,
+                    p.dq,
+                    sp,
+                    p.inv_scale,
+                    out,
+                    r0,
+                    x0,
+                    rows,
+                    eob_4x4_max,
+                );
+            }
+            return true;
         }
-        return true;
+        if let Some(tok) = <archmage::X64V3Token as archmage::SimdToken>::summon() {
+            if use_fma {
+                simd::recon_qybr_u8_v3::<true, INLINE_DC>(
+                    tok,
+                    q,
+                    dc,
+                    eobs,
+                    n_blk,
+                    p.dq,
+                    sp,
+                    p.inv_scale,
+                    out,
+                    r0,
+                    x0,
+                    rows,
+                    eob_4x4_max,
+                );
+            } else {
+                simd::recon_qybr_u8_v3::<false, INLINE_DC>(
+                    tok,
+                    q,
+                    dc,
+                    eobs,
+                    n_blk,
+                    p.dq,
+                    sp,
+                    p.inv_scale,
+                    out,
+                    r0,
+                    x0,
+                    rows,
+                    eob_4x4_max,
+                );
+            }
+            return true;
+        }
     }
-    #[cfg(not(all(target_arch = "x86_64", feature = "avx512")))]
+    #[cfg(not(target_arch = "x86_64"))]
     let _ = (
         p,
         kind,

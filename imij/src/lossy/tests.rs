@@ -84,12 +84,19 @@ fn odd_sizes_and_stripes() {
         (257, 9),
     ] {
         for sb in [1, 3, 8] {
-            let cfg = LossyConfig::new(92.0).with_stripe_block_rows(sb);
+            let cfg = LossyConfig::new(92.0)
+                .with_color(LossyColor::Xyb)
+                .with_stripe_block_rows(sb);
             let (a, b, _) = roundtrip(w, h, &cfg);
             let p = ssim2(&a, &b, w, PixelFormat::RGB8_SRGB);
-            // This content scores ~57-58 at q92 when a side is <= 70 px
+            // This content scores ~57-58 at XYB q92 when a side is <= 70 px
             // (steep gradients and edge texture per pixel); ~97 on thin strips.
             assert!(p > 50.0, "{w}x{h} sb{sb}: ssim2 {p}");
+            // Also verify the default QYbr + TernaryHuf path across every odd shape.
+            let qybr_cfg = LossyConfig::new(95.0).with_stripe_block_rows(sb);
+            let (qa, qb, _) = roundtrip(w, h, &qybr_cfg);
+            let qp = ssim2(&qa, &qb, w, PixelFormat::RGB8_SRGB);
+            assert!(qp > 50.0, "{w}x{h} sb{sb} default QYbr: ssim2 {qp}");
         }
     }
 }

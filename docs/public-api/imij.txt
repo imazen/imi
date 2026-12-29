@@ -191,6 +191,7 @@ pub mod imij::decode_resources
 #[non_exhaustive] pub struct imij::decode_resources::DecodePolicy
 impl imij::decode_resources::DecodePolicy
 pub fn imij::decode_resources::DecodePolicy::metadata_limits(&self) -> imij::MetadataLimits
+pub fn imij::decode_resources::DecodePolicy::threads(&self) -> core::option::Option<usize>
 pub fn imij::decode_resources::DecodePolicy::with_integrity_checks(self, bool) -> Self
 pub fn imij::decode_resources::DecodePolicy::with_max_chunks(self, u64) -> Self
 pub fn imij::decode_resources::DecodePolicy::with_max_header_bytes(self, u64) -> Self
@@ -204,6 +205,7 @@ pub fn imij::decode_resources::DecodePolicy::with_output_limits(self, imij::Limi
 pub fn imij::decode_resources::DecodePolicy::with_required_scoped_check(self, imij::v4::CheckScope, u64) -> Self
 pub fn imij::decode_resources::DecodePolicy::with_scoped_pixel_checks(self, bool, bool) -> Self
 pub fn imij::decode_resources::DecodePolicy::with_security_profile(self, imij::SecurityProfile) -> Self
+pub fn imij::decode_resources::DecodePolicy::with_threads(self, usize) -> Self
 pub fn imij::decode_resources::DecodePolicy::with_v4_profile(self, imij::v4::CodingProfile) -> Self
 impl core::default::Default for imij::decode_resources::DecodePolicy
 pub fn imij::decode_resources::DecodePolicy::default() -> Self

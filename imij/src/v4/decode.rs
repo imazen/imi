@@ -315,6 +315,39 @@ pub(crate) fn observed<C: Fn() -> bool + Sync>(
     session: &DecodeSession<C>,
     pulse: Option<&dyn Pulse>,
 ) -> Result<(Header, Metadata), Error> {
+    #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+    {
+        let requested = session.effective_threads();
+        if requested > 1 {
+            let workers = if session.auto_threads() {
+                // Only engage automatic multi-threading on images large enough
+                // to amortize wakeup overhead and when the session has ample
+                // working-memory and work-unit headroom (tight-budget sessions
+                // and tiny images run on serial `plan::Rows` so budget admission
+                // fails before touching output bytes).
+                if let Ok(hdr) = super::header(data, session.v4_header_limit()) {
+                    let pixels =
+                        u64::from(hdr.info.width).saturating_mul(u64::from(hdr.info.height));
+                    let min_work = pixels
+                        .saturating_mul(hdr.info.bytes_per_pixel() as u64)
+                        .saturating_mul(4);
+                    if pixels >= 65_536 && session.v4_available_work() >= min_work {
+                        let avail = session.v4_available_working();
+                        requested.min((avail / (4 << 20)) as usize)
+                    } else {
+                        1
+                    }
+                } else {
+                    1
+                }
+            } else {
+                requested
+            };
+            if workers > 1 {
+                return run(data, output, stride, session, pulse, workers);
+            }
+        }
+    }
     let (mut rows, mut checksum, _) =
         super::plan::Rows::new(alloc::borrow::Cow::Borrowed(data), session)?;
     let info = rows.info().clone();
@@ -614,6 +647,9 @@ pub(crate) fn run_file_mode<C: Fn() -> bool + Sync>(
         session.hash_provider(),
         || session.adapter_work(64 * 1024),
     )?;
+    if let Some(pulse) = pulse {
+        pulse.check().map_err(|_| Error::Cancelled)?;
+    }
     drop(progress_memory);
     Ok(result)
 }
@@ -690,6 +726,35 @@ fn decode_one_mode<C: Fn() -> bool + Sync>(
         progress.end(id, &decoded);
     }
     decoded
+}
+
+/// Default worker count for parallel encode and decode when not opted out.
+#[cfg_attr(
+    not(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon"))),
+    allow(dead_code)
+)]
+pub(crate) const DEFAULT_THREADS: usize = 8;
+
+/// Default worker count: up to [`DEFAULT_THREADS`], capped by the active Rayon
+/// pool (when called inside one) or available host parallelism, or `1` on
+/// targets without threading.
+pub(crate) fn default_threads() -> usize {
+    #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+    {
+        #[cfg(feature = "rayon")]
+        let avail = if rayon::current_thread_index().is_some() {
+            rayon::current_num_threads()
+        } else {
+            available_workers()
+        };
+        #[cfg(not(feature = "rayon"))]
+        let avail = available_workers();
+        DEFAULT_THREADS.min(avail).max(1)
+    }
+    #[cfg(not(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon"))))]
+    {
+        1
+    }
 }
 
 pub(crate) fn available_workers() -> usize {

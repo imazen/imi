@@ -3,7 +3,7 @@ use crate::{Channels, SampleType};
 
 #[test]
 fn transfer_table_is_shared_and_smallest_layout_cannot_evade_its_budget() {
-    let cfg = LossyConfig::new(80.0);
+    let cfg = LossyConfig::new(80.0).with_color(crate::LossyColor::Xyb);
     let mut full = ImageInfo::new(1, 1, Channels::Rgba, SampleType::U8);
     full.cicp = crate::Cicp::BT2100_PQ;
     let alpha_only = full.clone().with_significant_bits(&[8, 8, 8, 1]).unwrap();

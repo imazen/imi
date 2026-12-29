@@ -204,115 +204,107 @@ fn phase_extra(t: X64V4Token, s: &mut St, e: __m512i, words: &Words<'_>) -> __m5
     extra
 }
 
-/// Phase 3: value, stores and state transitions.
-#[rite(import_intrinsics)]
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn phase_apply<const B: bool, const HW: bool>(
-    t: X64V4Token,
-    s: &mut St,
-    kc: &Kc,
-    e: __m512i,
-    extra: __m512i,
-    q: &mut [i32],
-    eobs: &mut [u8],
-    bkt: &[u32],
-) {
-    let zero = _mm512_setzero_si512();
-    let one = _mm512_set1_epi32(1);
-    let live = s.live;
-    let is_eob = _mm512_cmpeq_epi32_mask(s.k, zero);
-    let sym = _mm512_and_si512(_mm512_srli_epi32::<20>(e), _mm512_set1_epi32(127));
-    let is_zrl = _mm512_cmpeq_epi32_mask(sym, _mm512_set1_epi32(ZRL as i32));
-    let cls = _mm512_and_si512(sym, _mm512_set1_epi32(31));
-    let adv = _mm512_mask_mov_epi32(_mm512_srli_epi32::<5>(sym), is_zrl, _mm512_set1_epi32(4));
-    let p = _mm512_add_epi32(s.k, adv);
-    let four = _mm512_set1_epi32(4);
-    let sh = _mm512_max_epi32(_mm512_sub_epi32(cls, _mm512_set1_epi32(5)), zero);
-    let big = _mm512_maskz_mov_epi32(
-        _mm512_cmpgt_epi32_mask(cls, four),
-        _mm512_add_epi32(_mm512_sllv_epi32(one, sh), _mm512_srli_epi32::<1>(extra)),
-    );
-    let m = _mm512_add_epi32(_mm512_set1_epi32(5), big);
-    let mag = _mm512_mask_mov_epi32(
-        m,
-        _mm512_cmplt_epi32_mask(cls, four),
-        _mm512_add_epi32(cls, one),
-    );
-    let sign = _mm512_sub_epi32(zero, _mm512_and_si512(extra, one));
-    let v = _mm512_sub_epi32(_mm512_xor_si512(mag, sign), sign);
-    // Stores: compress the lanes that hold a coefficient / an EOB and
-    // store only those (zigzag position looked up in registers).
-    let bc = _mm512_add_epi32(_mm512_mullo_epi32(s.bi, kc.nchv), s.ch);
-    let ac_lane = live & !is_eob;
-    let coef_lane = ac_lane & !is_zrl & !_mm512_cmpgt_epi32_mask(p, s.eob);
-    let eob_lane = live & is_eob;
-    if coef_lane != 0 {
-        let zz = &kc.zz;
-        let pm = _mm512_and_si512(p, _mm512_set1_epi32(63));
-        let zlo = _mm512_permutex2var_epi32(zz[0], pm, zz[1]);
-        let zhi = _mm512_permutex2var_epi32(zz[2], pm, zz[3]);
-        let z = _mm512_mask_mov_epi32(zlo, _mm512_test_epi32_mask(pm, _mm512_set1_epi32(32)), zhi);
-        let addr = _mm512_add_epi32(_mm512_slli_epi32::<6>(bc), z);
-        let qlast_v = _mm512_set1_epi32((q.len() - 1) as i32);
-        let clamped = _mm512_min_epu32(addr, qlast_v);
-        if HW {
-            // Clamp first (corrupt streams may index past `q`), then the
-            // bounds-safe magetypes scatter writes the enabled lanes.
-            let qa = u32x16::<X64V4Token>::from_raw_t(t, clamped);
-            i32x16::<X64V4Token>::from_raw_t(t, v).scatter_select(q, coef_lane, qa);
-        } else {
-            // Branchless stores: route inactive lanes to the spare end slot
-            // (`q.len() - 1`, same contract as `entropy_avx2`), avoiding
-            // variable-trip-count branch mispredictions on `coef_lane`.
-            let qa = st16(t, _mm512_mask_mov_epi32(qlast_v, coef_lane, clamped));
-            let vv = st16(t, v);
-            let qlast = q.len() - 1;
-            for i in 0..16 {
-                q[(qa[i] as usize).min(qlast)] = vv[i] as i32;
+/// Phase 3: value, stores and state transitions (inlined directly inside
+/// `run1`/`run2` so LLVM never spills ZMMs across an out-of-line call).
+macro_rules! phase_apply_inline {
+    ($b:expr, $hw:expr, $t:expr, $s:expr, $kc:expr, $e:expr, $extra:expr, $q:expr, $eobs:expr, $bkt:expr) => {{
+        let s: &mut St = $s;
+        let kc: &Kc = $kc;
+        let e: __m512i = $e;
+        let extra: __m512i = $extra;
+        let q: &mut [i32] = $q;
+        let eobs: &mut [u8] = $eobs;
+        let bkt: &[u32] = $bkt;
+        let zero = _mm512_setzero_si512();
+        let one = _mm512_set1_epi32(1);
+        let live = s.live;
+        let is_eob = _mm512_cmpeq_epi32_mask(s.k, zero);
+        let sym = _mm512_and_si512(_mm512_srli_epi32::<20>(e), _mm512_set1_epi32(127));
+        let is_zrl = _mm512_cmpeq_epi32_mask(sym, _mm512_set1_epi32(ZRL as i32));
+        let cls = _mm512_and_si512(sym, _mm512_set1_epi32(31));
+        let adv = _mm512_mask_mov_epi32(_mm512_srli_epi32::<5>(sym), is_zrl, _mm512_set1_epi32(4));
+        let p = _mm512_add_epi32(s.k, adv);
+        let four = _mm512_set1_epi32(4);
+        let sh = _mm512_max_epi32(_mm512_sub_epi32(cls, _mm512_set1_epi32(5)), zero);
+        let big = _mm512_maskz_mov_epi32(
+            _mm512_cmpgt_epi32_mask(cls, four),
+            _mm512_add_epi32(_mm512_sllv_epi32(one, sh), _mm512_srli_epi32::<1>(extra)),
+        );
+        let m = _mm512_add_epi32(_mm512_set1_epi32(5), big);
+        let mag = _mm512_mask_mov_epi32(
+            m,
+            _mm512_cmplt_epi32_mask(cls, four),
+            _mm512_add_epi32(cls, one),
+        );
+        let sign = _mm512_sub_epi32(zero, _mm512_and_si512(extra, one));
+        let v = _mm512_sub_epi32(_mm512_xor_si512(mag, sign), sign);
+        let bc = _mm512_add_epi32(_mm512_mullo_epi32(s.bi, kc.nchv), s.ch);
+        let ac_lane = live & !is_eob;
+        let coef_lane = ac_lane & !is_zrl & !_mm512_cmpgt_epi32_mask(p, s.eob);
+        let eob_lane = live & is_eob;
+        if coef_lane != 0 {
+            let zz = &kc.zz;
+            let pm = _mm512_and_si512(p, _mm512_set1_epi32(63));
+            let zlo = _mm512_permutex2var_epi32(zz[0], pm, zz[1]);
+            let zhi = _mm512_permutex2var_epi32(zz[2], pm, zz[3]);
+            let z =
+                _mm512_mask_mov_epi32(zlo, _mm512_test_epi32_mask(pm, _mm512_set1_epi32(32)), zhi);
+            let addr = _mm512_add_epi32(_mm512_slli_epi32::<6>(bc), z);
+            let qlast_v = _mm512_set1_epi32((q.len() - 1) as i32);
+            let clamped = _mm512_min_epu32(addr, qlast_v);
+            if $hw {
+                let qa = u32x16::<X64V4Token>::from_raw_t($t, clamped);
+                i32x16::<X64V4Token>::from_raw_t($t, v).scatter_select(q, coef_lane, qa);
+            } else {
+                let qa = st16($t, _mm512_mask_mov_epi32(qlast_v, coef_lane, clamped));
+                let vv = st16($t, v);
+                let qlast = q.len() - 1;
+                for i in 0..16 {
+                    q[(qa[i] as usize).min(qlast)] = vv[i] as i32;
+                }
             }
         }
-    }
-    if eob_lane != 0 {
-        let n = eob_lane.count_ones() as usize;
-        let ea = st16(t, _mm512_maskz_compress_epi32(eob_lane, bc));
-        let sa = st16(t, _mm512_maskz_compress_epi32(eob_lane, sym));
-        let elast = eobs.len() - 1;
-        for i in 0..n {
-            eobs[(ea[i] as usize).min(elast)] = sa[i] as u8;
+        if eob_lane != 0 {
+            let n = eob_lane.count_ones() as usize;
+            let ea = st16($t, _mm512_maskz_compress_epi32(eob_lane, bc));
+            let sa = st16($t, _mm512_maskz_compress_epi32(eob_lane, sym));
+            let elast = eobs.len() - 1;
+            for i in 0..n {
+                eobs[(ea[i] as usize).min(elast)] = sa[i] as u8;
+            }
         }
-    }
-    // Transitions.
-    s.eob = _mm512_mask_mov_epi32(s.eob, eob_lane, sym);
-    s.luma = _mm512_mask_mov_epi32(s.luma, eob_lane & _mm512_cmpeq_epi32_mask(s.ch, zero), sym);
-    // A coefficient at p >= eob ends the channel; ZRL ends it past eob.
-    let end_ac = (_mm512_cmpgt_epi32_mask(p, s.eob) & is_zrl)
-        | (_mm512_cmpge_epi32_mask(p, s.eob) & !is_zrl);
-    let next_ch = live & ((is_eob & _mm512_cmpeq_epi32_mask(sym, zero)) | (!is_eob & end_ac));
-    // Next k: 1 after an EOB token, p after ZRL, p + 1 after a coefficient.
-    let kac = _mm512_mask_add_epi32(p, !is_zrl, p, one);
-    let nk = _mm512_mask_mov_epi32(kac, is_eob, one);
-    let nk = _mm512_maskz_mov_epi32(!next_ch, nk);
-    s.k = _mm512_mask_mov_epi32(s.k, live, nk);
-    s.ch = _mm512_mask_add_epi32(s.ch, next_ch, s.ch, one);
-    let wrap = _mm512_cmpeq_epi32_mask(s.ch, kc.nchv);
-    s.ch = _mm512_mask_mov_epi32(s.ch, wrap, zero);
-    let sixteen = _mm512_set1_epi32(NL as i32);
-    let nbx = _mm512_mask_add_epi32(s.bx, wrap, s.bx, sixteen);
-    let nbi = _mm512_mask_add_epi32(s.bi, wrap, s.bi, sixteen);
-    let roww = wrap & _mm512_cmpge_epi32_mask(nbx, kc.bwv);
-    // Row start: bi - bx + bw + lane.
-    let rs = _mm512_add_epi32(
-        _mm512_add_epi32(_mm512_sub_epi32(s.bi, s.bx), kc.bwv),
-        kc.lane,
-    );
-    s.bx = _mm512_mask_mov_epi32(nbx, roww, kc.lane);
-    s.bi = _mm512_mask_mov_epi32(nbi, roww, rs);
-    let fin = roww & _mm512_cmpge_epi32_mask(s.bi, s.endv);
-    s.live &= !fin;
-    if B && wrap != 0 {
-        load_bk(t, HW, s, wrap, bkt);
-    }
+        s.eob = _mm512_mask_mov_epi32(s.eob, eob_lane, sym);
+        s.luma = _mm512_mask_mov_epi32(
+            s.luma,
+            eob_lane & _mm512_cmpeq_epi32_mask(s.ch, zero),
+            sym,
+        );
+        let end_ac = (_mm512_cmpgt_epi32_mask(p, s.eob) & is_zrl)
+            | (_mm512_cmpge_epi32_mask(p, s.eob) & !is_zrl);
+        let next_ch = live & ((is_eob & _mm512_cmpeq_epi32_mask(sym, zero)) | (!is_eob & end_ac));
+        let kac = _mm512_mask_add_epi32(p, !is_zrl, p, one);
+        let nk = _mm512_mask_mov_epi32(kac, is_eob, one);
+        let nk = _mm512_maskz_mov_epi32(!next_ch, nk);
+        s.k = _mm512_mask_mov_epi32(s.k, live, nk);
+        s.ch = _mm512_mask_add_epi32(s.ch, next_ch, s.ch, one);
+        let wrap = _mm512_cmpeq_epi32_mask(s.ch, kc.nchv);
+        s.ch = _mm512_mask_mov_epi32(s.ch, wrap, zero);
+        let sixteen = _mm512_set1_epi32(NL as i32);
+        let nbx = _mm512_mask_add_epi32(s.bx, wrap, s.bx, sixteen);
+        let nbi = _mm512_mask_add_epi32(s.bi, wrap, s.bi, sixteen);
+        let roww = wrap & _mm512_cmpge_epi32_mask(nbx, kc.bwv);
+        let rs = _mm512_add_epi32(
+            _mm512_add_epi32(_mm512_sub_epi32(s.bi, s.bx), kc.bwv),
+            kc.lane,
+        );
+        s.bx = _mm512_mask_mov_epi32(nbx, roww, kc.lane);
+        s.bi = _mm512_mask_mov_epi32(nbi, roww, rs);
+        let fin = roww & _mm512_cmpge_epi32_mask(s.bi, s.endv);
+        s.live &= !fin;
+        if $b && wrap != 0 {
+            load_bk($t, $hw, s, wrap, bkt);
+        }
+    }};
 }
 
 /// LAB (coefgap decode-cost proxy): loads the EOB context offsets of the
@@ -374,7 +366,7 @@ fn run1<const B: bool, const HW: bool>(
     while s.live != 0 {
         let e = phase_sym::<B, HW>(t, &mut s, &kc, words, m.cmap, m.cmap32, m.dec);
         let extra = phase_extra(t, &mut s, e, words);
-        phase_apply::<B, HW>(t, &mut s, &kc, e, extra, q, eobs, bkt);
+        phase_apply_inline!(B, HW, t, &mut s, &kc, e, extra, q, eobs, bkt);
         // Past the end of the stream the decode is already invalid.
         if s.wp > words.len {
             break;
@@ -416,8 +408,8 @@ fn run2<const B: bool, const HW: bool, const DIFFERENT: bool>(
         let e1 = phase_sym::<B, HW>(t, &mut b, &kc, words[1], mb.cmap, mb.cmap32, mb.dec);
         let x0 = phase_extra(t, &mut a, e0, words[0]);
         let x1 = phase_extra(t, &mut b, e1, words[1]);
-        phase_apply::<B, HW>(t, &mut a, &kc, e0, x0, qa, ea, bkt[0]);
-        phase_apply::<B, HW>(t, &mut b, &kc, e1, x1, qb, eb, bkt[1]);
+        phase_apply_inline!(B, HW, t, &mut a, &kc, e0, x0, qa, ea, bkt[0]);
+        phase_apply_inline!(B, HW, t, &mut b, &kc, e1, x1, qb, eb, bkt[1]);
         // Past the end of its stream a stripe's decode is already invalid.
         if a.wp > words[0].len {
             a.live = 0;

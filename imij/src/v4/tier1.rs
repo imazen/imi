@@ -505,13 +505,20 @@ pub(crate) fn select_from_baseline(
 
     let zstd_opts = match zstd_cfg {
         Some((filter, level, _)) => Some(
-            crate::par::par_map(baseline.rects.clone(), threads, |_, (x, y, w, h)| {
+            crate::par::par_map(baseline.rects.clone(), threads, |id, (x, y, w, h)| {
                 check_cancel(pulse)?;
                 if !zstd_filter::group_fits(w, h, bpp) {
                     return Ok(None);
                 }
+                let mut rival = imi_units[id].len();
+                if let Some((_, ref cres_enc)) = cres_parts {
+                    rival = rival.min(cres_enc.pure_unit_len(id));
+                }
+                if let Some((_, ref nctx_units)) = nctx_parts {
+                    rival = rival.min(nctx_units[id].len());
+                }
                 let prev = reference.map(|(p, ps)| (&p[y * ps + x * bpp..], ps));
-                zstd_filter::select_group_candidate_rect_with_mode(
+                zstd_filter::select_group_candidate_rect_with_rival(
                     &image.pixels[y * image.stride + x * bpp..],
                     image.stride,
                     prev,
@@ -522,6 +529,7 @@ pub(crate) fn select_from_baseline(
                     info.sample,
                     filter,
                     level,
+                    Some(rival),
                     pulse,
                 )
                 .map(Some)

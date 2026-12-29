@@ -180,13 +180,7 @@ fn lossy_rows_admit_and_keep_both_numeric_and_ac_scratch_charged() {
 
     let session = DecodeSession::new(DecodePolicy::default().with_max_working_bytes(limit));
     let (mut rows, _, _) = plan::Rows::new(Cow::Borrowed(&file), &session).unwrap();
-    let remaining = |rows: &plan::Rows<'_>| {
-        rows.resume()
-            .session(|| false)
-            .v4_worker_policy(0, 1)
-            .unwrap()
-            .1
-    };
+    let remaining = |rows: &plan::Rows<'_>| rows.resume().session(|| false).v4_available_working();
     let before = remaining(&rows);
     assert!(
         rows.next_row_checked(&mut output[..info.row_bytes()], &|| Ok(()))

@@ -43,6 +43,69 @@ static ILV16: [u16; 64] = {
     t
 };
 
+macro_rules! pack_row_u8_32_inline {
+    ($is_qybr:expr, $t:expr, $sp:expr, $ilv0:expr, $ilv1:expr, $p0:expr, $p1:expr, $p2:expr, $inv:expr, $out:expr, $w:expr) => {{
+        let n = ($w) / 32;
+        let a32 = ($p0).as_chunks::<32>().0;
+        let b32 = ($p1).as_chunks::<32>().0;
+        let c32 = ($p2).as_chunks::<32>().0;
+        for (g, o) in ($out)[..n * 96]
+            .as_chunks_mut::<96>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            let (a, b, c) = (&a32[g], &b32[g], &c32[g]);
+            let (a0, a1) = a.as_chunks::<16>().0.split_at(1);
+            let (b0, b1) = b.as_chunks::<16>().0.split_at(1);
+            let (c0, c1) = c.as_chunks::<16>().0.split_at(1);
+            let lo = eval16_vec::<$is_qybr>(
+                $t,
+                $sp,
+                [
+                    _mm512_loadu_ps(&a0[0]),
+                    _mm512_loadu_ps(&b0[0]),
+                    _mm512_loadu_ps(&c0[0]),
+                ],
+                $inv,
+            );
+            let hi = eval16_vec::<$is_qybr>(
+                $t,
+                $sp,
+                [
+                    _mm512_loadu_ps(&a1[0]),
+                    _mm512_loadu_ps(&b1[0]),
+                    _mm512_loadu_ps(&c1[0]),
+                ],
+                $inv,
+            );
+            let ch0 = _mm256_inserti128_si256::<1>(
+                _mm256_castsi128_si256(pack16_u8($t, lo[0])),
+                pack16_u8($t, hi[0]),
+            );
+            let ch1 = _mm256_inserti128_si256::<1>(
+                _mm256_castsi128_si256(pack16_u8($t, lo[1])),
+                pack16_u8($t, hi[1]),
+            );
+            let ch2 = _mm256_inserti128_si256::<1>(
+                _mm256_castsi128_si256(pack16_u8($t, lo[2])),
+                pack16_u8($t, hi[2]),
+            );
+            let rg = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(ch0), ch1);
+            let bz = _mm512_castsi256_si512(ch2);
+            let o0 = _mm512_permutex2var_epi8(rg, $ilv0, bz);
+            let o1 = _mm512_permutex2var_epi8(rg, $ilv1, bz);
+            let (h0, h1) = o.split_at_mut(64);
+            _mm512_storeu_si512(<&mut [u8; 64]>::try_from(h0).unwrap(), o0);
+            _mm256_storeu_si256(
+                <&mut [u8; 32]>::try_from(h1).unwrap(),
+                _mm512_castsi512_si256(o1),
+            );
+        }
+        n * 32
+    }};
+}
+
 /// Converts the first `w & !7` pixels of three XYB plane rows to RGB8
 /// using the `u8_dsqrt_d4` sRGB power transfer; returns the number of pixels done.
 #[arcane(import_intrinsics)]
@@ -58,7 +121,7 @@ pub(crate) fn xyb_row(
     let ilv0 = _mm512_loadu_si512(<&[u8; 64]>::try_from(&ILV[..64]).unwrap());
     let ilv1 = _mm512_loadu_si512(<&[u8; 64]>::try_from(&ILV[64..]).unwrap());
     let dummy_sp = super::qybr::ScaledParams::new(super::qybr::QYbrParams::SRGB, 255.0);
-    let done = pack_row_u8_32::<false>(t, dummy_sp, ilv0, ilv1, p0, p1, p2, inv, out, w);
+    let done = pack_row_u8_32_inline!(false, t, dummy_sp, ilv0, ilv1, p0, p1, p2, inv, out, w);
     if w - done >= 8 {
         pack_row_u8_tail::<false>(t, dummy_sp, p0, p1, p2, inv, out, done, w)
     } else {
@@ -93,7 +156,7 @@ pub(crate) fn xyb_block_rows_u8(
         let p1 = &planes[(8 + y) * ps + xb..][..ps - xb];
         let p2 = &planes[(16 + y) * ps + xb..][..ps - xb];
         let dst = &mut dst_row[x0 * 3..][..rb];
-        done = pack_row_u8_32::<false>(t, dummy_sp, ilv0, ilv1, p0, p1, p2, inv, dst, n);
+        done = pack_row_u8_32_inline!(false, t, dummy_sp, ilv0, ilv1, p0, p1, p2, inv, dst, n);
         if has_tail {
             done = pack_row_u8_tail::<false>(t, dummy_sp, p0, p1, p2, inv, dst, done, n);
         }
@@ -133,7 +196,7 @@ pub(crate) fn qybr_row_u8(
 ) -> usize {
     let ilv0 = _mm512_loadu_si512(<&[u8; 64]>::try_from(&ILV[..64]).unwrap());
     let ilv1 = _mm512_loadu_si512(<&[u8; 64]>::try_from(&ILV[64..]).unwrap());
-    let done = pack_row_u8_32::<true>(t, sp, ilv0, ilv1, p0, p1, p2, inv, out, w);
+    let done = pack_row_u8_32_inline!(true, t, sp, ilv0, ilv1, p0, p1, p2, inv, out, w);
     if w - done >= 8 {
         pack_row_u8_tail::<true>(t, sp, p0, p1, p2, inv, out, done, w)
     } else {
@@ -168,7 +231,7 @@ pub(crate) fn qybr_block_rows_u8(
         let p1 = &planes[(8 + y) * ps + xb..][..ps - xb];
         let p2 = &planes[(16 + y) * ps + xb..][..ps - xb];
         let dst = &mut dst_row[x0 * 3..][..rb];
-        done = pack_row_u8_32::<true>(t, sp, ilv0, ilv1, p0, p1, p2, inv, dst, n);
+        done = pack_row_u8_32_inline!(true, t, sp, ilv0, ilv1, p0, p1, p2, inv, dst, n);
         if has_tail {
             done = pack_row_u8_tail::<true>(t, sp, p0, p1, p2, inv, dst, done, n);
         }
@@ -214,76 +277,6 @@ pub(super) fn eval16_vec<const IS_QYBR: bool>(
     } else {
         super::xyb_power::codes16_u8_vec(t, planes, inv)
     }
-}
-
-#[rite(import_intrinsics)]
-#[inline(always)]
-#[allow(clippy::too_many_arguments)]
-fn pack_row_u8_32<const IS_QYBR: bool>(
-    t: X64V4xToken,
-    sp: super::qybr::ScaledParams,
-    ilv0: __m512i,
-    ilv1: __m512i,
-    p0: &[f32],
-    p1: &[f32],
-    p2: &[f32],
-    inv: [f32; 3],
-    out: &mut [u8],
-    w: usize,
-) -> usize {
-    let n = w / 32;
-    let a32 = p0.as_chunks::<32>().0;
-    let b32 = p1.as_chunks::<32>().0;
-    let c32 = p2.as_chunks::<32>().0;
-    for (g, o) in out[..n * 96].as_chunks_mut::<96>().0.iter_mut().enumerate() {
-        let (a, b, c) = (&a32[g], &b32[g], &c32[g]);
-        let (a0, a1) = a.as_chunks::<16>().0.split_at(1);
-        let (b0, b1) = b.as_chunks::<16>().0.split_at(1);
-        let (c0, c1) = c.as_chunks::<16>().0.split_at(1);
-        let lo = eval16_vec::<IS_QYBR>(
-            t,
-            sp,
-            [
-                _mm512_loadu_ps(&a0[0]),
-                _mm512_loadu_ps(&b0[0]),
-                _mm512_loadu_ps(&c0[0]),
-            ],
-            inv,
-        );
-        let hi = eval16_vec::<IS_QYBR>(
-            t,
-            sp,
-            [
-                _mm512_loadu_ps(&a1[0]),
-                _mm512_loadu_ps(&b1[0]),
-                _mm512_loadu_ps(&c1[0]),
-            ],
-            inv,
-        );
-        let ch0 = _mm256_inserti128_si256::<1>(
-            _mm256_castsi128_si256(pack16_u8(t, lo[0])),
-            pack16_u8(t, hi[0]),
-        );
-        let ch1 = _mm256_inserti128_si256::<1>(
-            _mm256_castsi128_si256(pack16_u8(t, lo[1])),
-            pack16_u8(t, hi[1]),
-        );
-        let ch2 = _mm256_inserti128_si256::<1>(
-            _mm256_castsi128_si256(pack16_u8(t, lo[2])),
-            pack16_u8(t, hi[2]),
-        );
-        let rg = _mm512_inserti64x4::<1>(_mm512_castsi256_si512(ch0), ch1);
-        let bz = _mm512_castsi256_si512(ch2);
-        let o0 = _mm512_permutex2var_epi8(rg, ilv0, bz);
-        let o1 = _mm512_permutex2var_epi8(rg, ilv1, bz);
-        let (h0, h1) = o.split_at_mut(64);
-        _mm512_storeu_si512(<&mut [u8; 64]>::try_from(h0).unwrap(), o0);
-        _mm256_storeu_si256(
-            <&mut [u8; 32]>::try_from(h1).unwrap(),
-            _mm512_castsi512_si256(o1),
-        );
-    }
-    n * 32
 }
 
 #[rite(import_intrinsics)]

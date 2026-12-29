@@ -119,10 +119,6 @@ pub(crate) const LUT_MASK: [u8; 128] = {
 
 /// 128-byte LUT: `LUT_SH[tri]` packs four 2-bit ranks (`bits[2*j..2*j+2]` is
 /// the compact index `0..3` of lane `j` among the `gt1` lanes).
-#[cfg(any(
-    all(target_arch = "x86_64", feature = "avx512"),
-    target_arch = "aarch64"
-))]
 pub(crate) const LUT_SH: [u8; 128] = {
     let mut t = [0u8; 128];
     let mut s = 0usize;
@@ -1199,10 +1195,8 @@ pub(crate) fn decode_side(
                     let wrow = &rows.wid[c];
                     for gi in 0..n {
                         let tri = (sc.tris[ti + gi] as usize).min(TRI_ALPHA - 1);
-                        if LUT_MASK[tri] >= 16 {
-                            tids[wi] = wrow[gi];
-                            wi += 1;
-                        }
+                        tids[wi] = wrow[gi];
+                        wi += usize::from(LUT_MASK[tri] >= 16);
                     }
                     ti += n;
                 }
@@ -1346,23 +1340,39 @@ pub(crate) fn unpack_bc_fast<const FULL: bool>(
             mrem = 64 - (om & 7) as u32;
         }
         let mask = if w == 0 { 0 } else { (1u64 << w) - 1 };
-        let nz4 = (one4 as u32) | gt1;
-        let len = if FULL && gi == PK_GROUPS - 1 { 3 } else { 4 };
-        let base = 1 + 4 * gi;
-        for j in 0..len {
-            if (nz4 >> j) & 1 != 0 {
-                let m = if (gt1 >> j) & 1 != 0 {
-                    let v = (mwin & mask) as i32 + 2;
-                    mwin >>= w;
-                    mrem -= w;
-                    v
-                } else {
-                    1
-                };
-                let neg = -(((swin >> sbit) & 1) as i32);
-                sbit += 1;
-                qb[ZIGZAG[base + j] as usize] = (m ^ neg) - neg;
-            }
+        let nz4 = one4 | (gt1 as usize);
+        let s4 = ((swin >> sbit) as usize) & 15;
+        sbit += LUT_POP4[nz4] as u32;
+        let dep = super::split_tables::DEP4[(nz4 << 4) | s4];
+        let sh = LUT_SH[tri_s];
+        let zz = super::split_tables::ZZG[gi];
+        let m0 = if (gt1 & 1) != 0 {
+            ((mwin & mask) as i32) + 2
+        } else {
+            (one4 & 1) as i32
+        };
+        let m1 = if (gt1 & 2) != 0 {
+            (((mwin >> (w * ((sh >> 2) & 3) as u32)) & mask) as i32) + 2
+        } else {
+            ((one4 >> 1) & 1) as i32
+        };
+        let m2 = if (gt1 & 4) != 0 {
+            (((mwin >> (w * ((sh >> 4) & 3) as u32)) & mask) as i32) + 2
+        } else {
+            ((one4 >> 2) & 1) as i32
+        };
+        let m3 = if (gt1 & 8) != 0 {
+            (((mwin >> (w * ((sh >> 6) & 3) as u32)) & mask) as i32) + 2
+        } else {
+            ((one4 >> 3) & 1) as i32
+        };
+        mwin >>= need;
+        mrem -= need;
+        qb[zz[0] as usize & 63] = if (dep & 1) != 0 { -m0 } else { m0 };
+        qb[zz[1] as usize & 63] = if (dep & 2) != 0 { -m1 } else { m1 };
+        qb[zz[2] as usize & 63] = if (dep & 4) != 0 { -m2 } else { m2 };
+        if !FULL || gi != PK_GROUPS - 1 {
+            qb[zz[3] as usize & 63] = if (dep & 8) != 0 { -m3 } else { m3 };
         }
     }
     om += (64 - (om & 7) as u32 - mrem) as u64;

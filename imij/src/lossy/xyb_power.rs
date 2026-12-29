@@ -71,15 +71,28 @@ pub(crate) fn resolve_encoder_color_and_transfer(
     use super::{InputKind, qybr::QYbrParams, transfer::Transfer};
     use crate::Error;
 
-    // 1. Resolve implicit `DecodeSpeed::Fastest` default once the sample type is
-    // known: QYbr on unsigned integers, falling back to XYB on float samples
-    // where QYbr is undefined. Explicit `set_color(...)` never falls back.
-    let tier_float_fallback = !color_explicit && decode_speed == Some(crate::DecodeSpeed::Fastest);
-    let mut resolved_color = if tier_float_fallback
-        && matches!(kind, InputKind::F16 | InputKind::F32)
-        && cfg_color != LossyColor::Xyb
-    {
-        LossyColor::Xyb
+    // 1. Resolve implicit tier/default color once the sample type is known:
+    // - Explicit `Balanced` / `Fast` / `Compact` default to XYB when color was
+    //   not explicitly selected (keeps raw `LossyConfig` consistent with
+    //   `ImiEncoderConfig::with_decode_speed`).
+    // - Implicit `None` / `Fastest` default to QYbr on unsigned integers,
+    //   falling back to XYB on float samples where QYbr is undefined.
+    // Explicit `set_color(...)` never overrides or falls back.
+    let mut resolved_color = if !color_explicit {
+        match decode_speed {
+            Some(
+                crate::DecodeSpeed::Balanced
+                | crate::DecodeSpeed::Fast
+                | crate::DecodeSpeed::Compact,
+            ) => LossyColor::Xyb,
+            None | Some(crate::DecodeSpeed::Fastest)
+                if matches!(kind, InputKind::F16 | InputKind::F32)
+                    && cfg_color != LossyColor::Xyb =>
+            {
+                LossyColor::Xyb
+            }
+            _ => cfg_color,
+        }
     } else {
         cfg_color
     };

@@ -569,11 +569,11 @@ impl EncodeRequest {
         let threads = if self.limits.threading.is_parallel() {
             #[cfg(feature = "rayon")]
             {
-                rayon::current_num_threads()
+                rayon::current_num_threads().min(crate::v4::decode::DEFAULT_THREADS)
             }
             #[cfg(not(feature = "rayon"))]
             {
-                1
+                crate::v4::decode::default_threads()
             }
         } else {
             1

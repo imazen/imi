@@ -46,6 +46,7 @@ pub struct DecodePolicy {
     units: u64,
     work: u64,
     working: u64,
+    threads: Option<usize>,
 }
 
 impl Default for DecodePolicy {
@@ -67,6 +68,7 @@ impl Default for DecodePolicy {
             units: 1_000_000,
             work: 8 << 30,
             working: 256 << 20,
+            threads: None,
         }
     }
 }
@@ -233,6 +235,19 @@ impl DecodePolicy {
         self.working = max;
         self
     }
+
+    /// Maximum decode workers for whole-image decode entry points. `None`
+    /// (default) uses up to 8 workers (capped by available parallelism and
+    /// working-memory headroom); pass `1` to opt out to serial decoding.
+    pub fn with_threads(mut self, threads: usize) -> Self {
+        self.threads = Some(threads.max(1));
+        self
+    }
+
+    /// Explicit worker override, if set (`None` uses the automatic 8-thread default).
+    pub fn threads(&self) -> Option<usize> {
+        self.threads
+    }
 }
 
 /// Admission counters, including successfully charged portions of failed calls.
@@ -274,6 +289,7 @@ pub struct DecodeSession<C = fn() -> bool> {
 struct V4WorkerBudgetSlot {
     budget: Arc<V4WorkBudget>,
     credit: Cell<u64>,
+    peak_working: Cell<u64>,
 }
 
 #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
@@ -282,6 +298,10 @@ impl Drop for V4WorkerBudgetSlot {
         let rem = self.credit.get();
         if rem != 0 {
             self.budget.refund(rem);
+        }
+        let peak = self.peak_working.get();
+        if peak != 0 {
+            self.budget.record_peak_working(peak);
         }
     }
 }
@@ -351,6 +371,7 @@ impl<C> Drop for V4ScratchGuard<'_, C> {
 pub(crate) struct V4WorkBudget {
     limit: u64,
     spent: AtomicU64,
+    peak_working: AtomicU64,
 }
 
 #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
@@ -388,6 +409,10 @@ impl V4WorkBudget {
 
     fn refund(&self, unused: u64) {
         self.spent.fetch_sub(unused, Ordering::Relaxed);
+    }
+
+    fn record_peak_working(&self, peak: u64) {
+        self.peak_working.fetch_add(peak, Ordering::Relaxed);
     }
 }
 
@@ -472,6 +497,18 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
 
     pub(crate) fn output_limits(&self) -> Limits {
         self.policy.output
+    }
+
+    #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+    pub(crate) fn effective_threads(&self) -> usize {
+        self.policy
+            .threads
+            .unwrap_or_else(crate::v4::decode::default_threads)
+    }
+
+    #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+    pub(crate) fn auto_threads(&self) -> bool {
+        self.policy.threads.is_none()
     }
 
     pub(crate) fn v4_profile(&self) -> Option<crate::v4::CodingProfile> {
@@ -629,6 +666,11 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
             .saturating_sub(retained)
     }
 
+    #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+    pub(crate) fn v4_available_work(&self) -> u64 {
+        self.policy.work.saturating_sub(self.usage.get().work_units)
+    }
+
     #[cfg(any(
         all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")),
         test
@@ -663,10 +705,11 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
             .with_max_input_bytes(0)
             .with_max_working_bytes((scratch / u128::from(count)) as u64)
             .with_max_work_units(self.policy.work.saturating_sub(self.usage.get().work_units));
-        // Reserve the whole remaining allowance while the independent sessions
-        // are live. Their per-worker limits partition that allowance, including
-        // temporary local output. This is capacity admission, not measured RSS.
-        Ok((policy, available))
+        // Each worker's hard limit partitions `available - buffers`, so total
+        // live working memory can never exceed `available`. Charge `buffers`
+        // directly now and fold actual per-worker peaks into
+        // `peak_planned_working_bytes` when workers finish.
+        Ok((policy, buffers as u64))
     }
 
     #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
@@ -674,6 +717,7 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         Arc::new(V4WorkBudget {
             limit: policy.work,
             spent: AtomicU64::new(0),
+            peak_working: AtomicU64::new(0),
         })
     }
 
@@ -683,12 +727,31 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         worker.v4_worker_budget = Some(V4WorkerBudgetSlot {
             budget: Arc::clone(budget),
             credit: Cell::new(0),
+            peak_working: Cell::new(0),
         });
         worker
     }
 
     #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
     pub(crate) fn v4_charge_workers(&self, budget: &V4WorkBudget) -> Result<(), Error> {
+        let worker_peak = budget.peak_working.load(Ordering::Relaxed);
+        if worker_peak != 0 {
+            let retained = self
+                .retained
+                .borrow()
+                .as_ref()
+                .map_or(0, |n| n.load(Ordering::Relaxed)) as u64;
+            let limit = self.policy.working.min(isize::MAX as u64);
+            let total = self
+                .working
+                .get()
+                .saturating_add(retained)
+                .saturating_add(worker_peak)
+                .min(limit);
+            let mut usage = self.usage.get();
+            usage.peak_planned_working_bytes = usage.peak_planned_working_bytes.max(total);
+            self.usage.set(usage);
+        }
         self.charge_work(u128::from(budget.spent.load(Ordering::Relaxed)))
     }
 
@@ -1160,6 +1223,10 @@ impl<C: Fn() -> bool + Sync> DecodeSession<C> {
         let mut usage = self.usage.get();
         usage.peak_planned_working_bytes = usage.peak_planned_working_bytes.max(total);
         self.usage.set(usage);
+        #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+        if let Some(slot) = &self.v4_worker_budget {
+            slot.peak_working.set(slot.peak_working.get().max(total));
+        }
         Ok(next)
     }
 

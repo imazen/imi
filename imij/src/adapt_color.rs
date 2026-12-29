@@ -397,10 +397,101 @@ fn fit_lane_proxy(gs_s: &[i8], rs_s: &[i8], bs_s: &[i8]) -> (i16, i16, i16) {
     (best_gr as i16, best_gb as i16, best_rb as i16)
 }
 
+#[cfg(all(feature = "encode", target_arch = "x86_64"))]
+use archmage::prelude::*;
+
+/// Bit-exact AVX2 (`X64V3Token`) MED residual bit-length cost scorer:
+/// `MED(w, n, nw) = clamp(w + n - nw, min(w, n), max(w, n))` on 16 pixels/iter
+/// plus 2-`pshufb` `COST8` bit-length LUT and `vpsadbw` horizontal sum.
+#[cfg(all(feature = "encode", target_arch = "x86_64"))]
+#[arcane(import_intrinsics)]
+fn score_tx_med_cost8_v3(_t: X64V3Token, tx: &[u8], bh: usize, bw: usize) -> u64 {
+    static LUT_BL_LO: [u8; 16] = [0, 1, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 4, 4];
+    static LUT_BL_HI: [u8; 16] = [0, 5, 6, 6, 7, 7, 7, 7, 8, 8, 8, 8, 8, 8, 8, 8];
+
+    let mut cost = 0u64;
+    let mut pw = 0u32;
+    for &b in &tx[..bw] {
+        let cur = b as u32;
+        cost += COST8[cur.wrapping_sub(pw) as u8 as usize] as u64;
+        pw = cur;
+    }
+    let lut_lo = _mm_loadu_si128(&LUT_BL_LO);
+    let lut_hi = _mm_loadu_si128(&LUT_BL_HI);
+    let mask_lo = _mm_set1_epi8(15);
+    let mask_ff = _mm256_set1_epi16(0x00FF);
+    let zero128 = _mm_setzero_si128();
+    let mut acc = _mm_setzero_si128();
+
+    for r in 1..bh {
+        let prev = &tx[(r - 1) * bw..r * bw];
+        let cur_row = &tx[r * bw..(r + 1) * bw];
+        cost += COST8[cur_row[0].wrapping_sub(prev[0]) as usize] as u64;
+        let mut x = 1usize;
+        while x + 16 <= bw {
+            let vc = _mm256_cvtepu8_epi16(_mm_loadu_si128(
+                <&[u8; 16]>::try_from(&cur_row[x..x + 16]).unwrap(),
+            ));
+            let vw = _mm256_cvtepu8_epi16(_mm_loadu_si128(
+                <&[u8; 16]>::try_from(&cur_row[x - 1..x + 15]).unwrap(),
+            ));
+            let vn = _mm256_cvtepu8_epi16(_mm_loadu_si128(
+                <&[u8; 16]>::try_from(&prev[x..x + 16]).unwrap(),
+            ));
+            let vnw = _mm256_cvtepu8_epi16(_mm_loadu_si128(
+                <&[u8; 16]>::try_from(&prev[x - 1..x + 15]).unwrap(),
+            ));
+            let lo = _mm256_min_epi16(vw, vn);
+            let hi = _mm256_max_epi16(vw, vn);
+            let grad = _mm256_sub_epi16(_mm256_add_epi16(vw, vn), vnw);
+            let pred = _mm256_min_epi16(hi, _mm256_max_epi16(lo, grad));
+            let diff16 = _mm256_and_si256(_mm256_sub_epi16(vc, pred), mask_ff);
+            let d = _mm_packus_epi16(
+                _mm256_castsi256_si128(diff16),
+                _mm256_extracti128_si256::<1>(diff16),
+            );
+            let sign = _mm_cmpgt_epi8(zero128, d);
+            let z = _mm_xor_si128(_mm_add_epi8(d, d), sign);
+            let bl_lo = _mm_shuffle_epi8(lut_lo, _mm_and_si128(z, mask_lo));
+            let bl_hi = _mm_shuffle_epi8(lut_hi, _mm_and_si128(_mm_srli_epi16::<4>(z), mask_lo));
+            let bl = _mm_max_epu8(bl_lo, bl_hi);
+            acc = _mm_add_epi64(acc, _mm_sad_epu8(bl, zero128));
+            x += 16;
+        }
+        let mut pw = cur_row[x - 1] as u32;
+        let mut pnw = prev[x - 1] as u32;
+        while x < bw {
+            let cur = cur_row[x] as u32;
+            let pn = prev[x] as u32;
+            let lo = pw.min(pn);
+            let hi = pw.max(pn);
+            let pred = if pnw >= hi {
+                lo
+            } else if pnw <= lo {
+                hi
+            } else {
+                pw + pn - pnw
+            };
+            cost += COST8[cur.wrapping_sub(pred) as u8 as usize] as u64;
+            pw = cur;
+            pnw = pn;
+            x += 1;
+        }
+    }
+    cost + (_mm_cvtsi128_si64(acc) as u64) + (_mm_extract_epi64::<1>(acc) as u64)
+}
+
 /// Scores MED residual bit-length cost on a single lane's transformed 8-bit plane (`bh * bw`).
 #[cfg(feature = "encode")]
 #[inline]
 fn score_tx_med_cost8(tx: &[u8], bh: usize, bw: usize) -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    if bw >= 17
+        && !crate::v1::force_scalar()
+        && let Some(t) = <X64V3Token as SimdToken>::summon()
+    {
+        return score_tx_med_cost8_v3(t, tx, bh, bw);
+    }
     let mut cost = 0u64;
     // Row 0: x = 0 predicts 0, x > 0 predicts west.
     let mut pw = 0u32;
