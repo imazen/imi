@@ -1464,7 +1464,7 @@ fn planar_lossy_supports_qybr_and_rejects_invalid_color_combinations() {
         let slices = as_slices(info, &bufs);
 
         for (cname, cfg, want) in [
-            ("auto", &lossy_auto, LossyColor::Xyb),
+            ("auto", &lossy_auto, LossyColor::QYbr),
             ("fastest", &lossy_fastest, LossyColor::QYbr),
             ("explicit_qybr", &lossy_qybr, LossyColor::QYbr),
         ] {

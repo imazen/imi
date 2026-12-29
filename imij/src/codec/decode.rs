@@ -197,7 +197,17 @@ const CAPS: DecodeCapabilities = DecodeCapabilities::new()
     .with_enforces_max_pixels(true)
     .with_enforces_max_input_bytes(true)
     .with_enforces_max_memory(true)
-    .with_threads_supported_range(1, 1);
+    .with_threads_supported_range(
+        1,
+        if cfg!(all(
+            feature = "std",
+            any(not(target_family = "wasm"), feature = "rayon")
+        )) {
+            64
+        } else {
+            1
+        },
+    );
 impl DecoderConfig for DecodeConfig {
     type Error = crate::At<DecodeError>;
     type Job<'a> = DecodeRequest;
@@ -297,6 +307,9 @@ impl DecodeRequest {
         reserved: u64,
     ) -> Result<crate::decode_resources::DecodeSession<impl Fn() -> bool + Sync + '_>, Error> {
         let mut policy = self.config.admission;
+        if !self.limits.threading.is_parallel() {
+            policy = policy.with_threads(1);
+        }
         if let Some(cap) = self.limits.max_memory_bytes {
             policy = policy.cap_working(cap.checked_sub(reserved).ok_or(Error::TooLarge)?);
         }

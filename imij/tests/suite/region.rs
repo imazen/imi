@@ -690,7 +690,15 @@ fn exact_block_regions_match_full_decode() {
     );
     let cases: [Case; 5] = [
         (256, 192, Channels::Rgb, 1, None, None, Some(1000.0)),
-        (300, 260, Channels::Rgb, 2, Some(64), None, Some(1.5)),
+        (
+            300,
+            260,
+            Channels::Rgb,
+            2,
+            Some(64),
+            Some(DecodeSpeed::Balanced),
+            Some(1.5),
+        ),
         (
             300,
             200,

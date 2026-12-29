@@ -30,11 +30,52 @@ fn recon_block_row_impl<const FMA: bool, const SPLIT: bool>(
     pw: usize,
     small: Small<'_>,
     clear_q: bool,
+    eob_4x4_max: u8,
 ) {
     let r2 = f32x8::splat_t(token, AAN_R2);
     let c1 = f32x8::splat_t(token, AAN_C1);
     let c2 = f32x8::splat_t(token, AAN_C2);
     let c3 = f32x8::splat_t(token, AAN_C3);
+    let zero_f = f32x8::zero_t(token);
+    // Bit-identical 8-point AAN pass when v[4..8] are all +0.0.
+    let pass4 = |v0: f32x8, v1: f32x8, v2: f32x8, v3: f32x8| -> [f32x8; 8] {
+        let tmp12 = if FMA {
+            v2.mul_sub_portable(r2, v2)
+        } else {
+            v2 * r2 - v2
+        };
+        let e0 = v0 + v2;
+        let e3 = v0 - v2;
+        let e1 = v0 + tmp12;
+        let e2 = v0 - tmp12;
+        let z10 = zero_f - v3;
+        let t7 = v1 + v3;
+        let t11 = (v1 - v3) * r2;
+        let z5 = (z10 + v1) * c1;
+        let t10 = if FMA {
+            v1.mul_add_portable(-c2, z5)
+        } else {
+            z5 - v1 * c2
+        };
+        let t12 = if FMA {
+            z10.mul_add_portable(-c3, z5)
+        } else {
+            z5 - z10 * c3
+        };
+        let t6 = t12 - t7;
+        let t5 = t11 - t6;
+        let t4 = t10 - t5;
+        [
+            e0 + t7,
+            e1 + t6,
+            e2 + t5,
+            e3 + t4,
+            e3 - t4,
+            e2 - t5,
+            e1 - t6,
+            e0 - t7,
+        ]
+    };
     // One 8-point pass over v[0..8] (lane-wise), identical to dct::idct8.
     let pass = |v: &mut [f32x8; 8]| {
         let tmp10 = v[0] + v[4];
@@ -139,13 +180,38 @@ fn recon_block_row_impl<const FMA: bool, const SPLIT: bool>(
                 continue;
             }
             let dqc = &dq[ch];
-            if eobs[b * 3 + ch] == 0 {
-                let v = qb[0] as f32 * dqc[0];
+            let eob = eobs[b * 3 + ch];
+            if eob == 0 {
+                let v = f32x8::splat_t(token, qb[0] as f32 * dqc[0]);
                 if clear_q {
                     qb[0] = 0;
                 }
                 for y in 0..8 {
-                    planes[base + y * pw..][..8].fill(v);
+                    let o: &mut [f32; 8] = (&mut planes[base + y * pw..][..8]).try_into().unwrap();
+                    v.store(o);
+                }
+                continue;
+            }
+            if eob <= eob_4x4_max {
+                let load_row = |y: usize, qb_ref: &[i32]| -> f32x8 {
+                    let qi: &[i32; 8] = qb_ref[y * 8..y * 8 + 8].try_into().unwrap();
+                    let dd: &[f32; 8] = dqc[y * 8..y * 8 + 8].try_into().unwrap();
+                    f32x8::from_i32x8_t(token, i32x8::load_t(token, qi)) * f32x8::load_t(token, dd)
+                };
+                let r0 = load_row(0, qb);
+                let r1 = load_row(1, qb);
+                let r2_in = load_row(2, qb);
+                let r3 = load_row(3, qb);
+                if clear_q {
+                    clear_q64(&mut qb[..32]);
+                }
+                let mut v = pass4(r0, r1, r2_in, r3);
+                f32x8::transpose_8x8(&mut v);
+                let mut v = pass4(v[0], v[1], v[2], v[3]);
+                f32x8::transpose_8x8(&mut v);
+                for (y, row) in v.iter().enumerate() {
+                    let o: &mut [f32; 8] = (&mut planes[base + y * pw..][..8]).try_into().unwrap();
+                    row.store(o);
                 }
                 continue;
             }
@@ -619,6 +685,7 @@ fn recon_block_row_inner(
                 pw,
                 small,
                 clear_q,
+                eob_4x4_max,
             );
         }
         return recon_block_row_impl_scalar::<false, false>(
@@ -634,6 +701,7 @@ fn recon_block_row_inner(
             pw,
             small,
             clear_q,
+            eob_4x4_max,
         );
     }
     #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
@@ -712,17 +780,368 @@ fn recon_block_row_inner(
     if super::IDCT_FMA.load(core::sync::atomic::Ordering::Relaxed) {
         return incant!(
             recon_block_row_impl::<true, false>(
-                q, eobs, r, bw, bx0, bx1, dq, planes, pw, small, clear_q
+                q,
+                eobs,
+                r,
+                bw,
+                bx0,
+                bx1,
+                dq,
+                planes,
+                pw,
+                small,
+                clear_q,
+                eob_4x4_max,
             ),
             [v3, neon, wasm128, scalar]
         );
     }
     incant!(
         recon_block_row_impl::<false, false>(
-            q, eobs, r, bw, bx0, bx1, dq, planes, pw, small, clear_q
+            q,
+            eobs,
+            r,
+            bw,
+            bx0,
+            bx1,
+            dq,
+            planes,
+            pw,
+            small,
+            clear_q,
+            eob_4x4_max,
         ),
         [v3, neon, wasm128, scalar]
     )
+}
+
+/// Fused AVX2 (`X64V3Token`) dequantization + inverse 8x8 DCT + `QYbr` -> RGB8
+/// for `n_blk` complete 8x8 blocks (output width `n_blk * 8`), keeping all
+/// reconstructed plane samples off the heap (zero `planes` buffer round-trip).
+///
+/// Bit-identical to `recon_block_row` + `qybr::block_rows_u8_v3`.
+#[cfg(target_arch = "x86_64")]
+#[arcane(import_intrinsics)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn recon_qybr_u8_v3<const FMA: bool, const INLINE_DC: bool>(
+    token: X64V3Token,
+    q: &mut [i32],
+    dc: &[i32],
+    eobs: &[u8],
+    n_blk: usize,
+    dq: &[[f32; 64]; 3],
+    sp: super::qybr::ScaledParams,
+    inv: [f32; 3],
+    out: &mut [&mut [u8]],
+    r0: usize,
+    x0: usize,
+    rows: usize,
+    eob_4x4_max: u8,
+) {
+    use magetypes::simd::generic::{f32x8, i32x8};
+
+    let r2 = f32x8::splat_t(token, AAN_R2);
+    let c1 = f32x8::splat_t(token, AAN_C1);
+    let c2 = f32x8::splat_t(token, AAN_C2);
+    let c3 = f32x8::splat_t(token, AAN_C3);
+    let zero_f = f32x8::zero_t(token);
+    let zero_i = _mm256_setzero_si256();
+
+    let vi0 = f32x8::splat_t(token, inv[0]);
+    let vi1 = f32x8::splat_t(token, inv[1]);
+    let vi2 = f32x8::splat_t(token, inv[2]);
+    let vmax = f32x8::splat_t(token, sp.full);
+    let vhi_cl = f32x8::splat_t(token, sp.hi_cl);
+    let vlo_c = f32x8::splat_t(token, sp.lo_c);
+    let vhi_c = f32x8::splat_t(token, sp.hi_c);
+    let vk0 = f32x8::splat_t(token, sp.k0_s);
+    let vk2 = f32x8::splat_t(token, sp.k2_s);
+    let valpha = f32x8::splat_t(token, sp.alpha_s);
+    let vone = f32x8::splat_t(token, 1.0);
+    let vg1 = f32x8::splat_t(token, sp.g1);
+    let vg2 = f32x8::splat_t(token, sp.g2);
+
+    let shuf_rgb8 = _mm256_setr_epi8(
+        0, 4, 8, 1, 5, 9, 2, 6, 10, 3, 7, 11, -1, -1, -1, -1, 0, 4, 8, 1, 5, 9, 2, 6, 10, 3, 7, 11,
+        -1, -1, -1, -1,
+    );
+
+    macro_rules! clamp8 {
+        ($v:expr, $lo:expr, $hi:expr) => {{
+            f32x8::from_repr_t(
+                token,
+                _mm256_min_ps(
+                    _mm256_max_ps(($v).into_repr(), ($lo).into_repr()),
+                    ($hi).into_repr(),
+                ),
+            )
+        }};
+    }
+
+    macro_rules! store24 {
+        ($r:expr, $g:expr, $b:expr, $dst:expr) => {{
+            let ri = _mm256_cvtps_epi32(($r).into_repr());
+            let gi = _mm256_cvtps_epi32(($g).into_repr());
+            let bi = _mm256_cvtps_epi32(($b).into_repr());
+            let rg16 = _mm256_packs_epi32(ri, gi);
+            let b16 = _mm256_packs_epi32(bi, zero_i);
+            let rgb8 = _mm256_packus_epi16(rg16, b16);
+            let packed = _mm256_shuffle_epi8(rgb8, shuf_rgb8);
+            let lo12 = _mm256_castsi256_si128(packed);
+            let hi12 = _mm256_extracti128_si256::<1>(packed);
+            let lo16 = _mm_or_si128(lo12, _mm_slli_si128::<12>(hi12));
+            let hi8 = _mm_srli_si128::<4>(hi12);
+            let o: &mut [u8; 24] = $dst;
+            _mm_storeu_si128(o.first_chunk_mut::<16>().unwrap(), lo16);
+            o.last_chunk_mut::<8>()
+                .unwrap()
+                .copy_from_slice(&(_mm_cvtsi128_si64(hi8) as u64).to_ne_bytes());
+        }};
+    }
+
+    macro_rules! take_dc {
+        ($bc:expr) => {{
+            if INLINE_DC {
+                let idx = ($bc) * 64;
+                let v = q[idx];
+                q[idx] = 0;
+                v
+            } else {
+                dc[$bc]
+            }
+        }};
+    }
+
+    macro_rules! pass4_8 {
+        ($v0:expr, $v1:expr, $v2:expr, $v3:expr) => {{
+            let v0 = $v0;
+            let v1 = $v1;
+            let v2 = $v2;
+            let v3 = $v3;
+            let tmp12 = if FMA {
+                v2.mul_sub_portable(r2, v2)
+            } else {
+                v2 * r2 - v2
+            };
+            let e0 = v0 + v2;
+            let e3 = v0 - v2;
+            let e1 = v0 + tmp12;
+            let e2 = v0 - tmp12;
+            let z10 = zero_f - v3;
+            let t7 = v1 + v3;
+            let t11 = (v1 - v3) * r2;
+            let z5 = (z10 + v1) * c1;
+            let t10 = if FMA {
+                v1.mul_add_portable(-c2, z5)
+            } else {
+                z5 - v1 * c2
+            };
+            let t12 = if FMA {
+                z10.mul_add_portable(-c3, z5)
+            } else {
+                z5 - z10 * c3
+            };
+            let t6 = t12 - t7;
+            let t5 = t11 - t6;
+            let t4 = t10 - t5;
+            [
+                e0 + t7,
+                e1 + t6,
+                e2 + t5,
+                e3 + t4,
+                e3 - t4,
+                e2 - t5,
+                e1 - t6,
+                e0 - t7,
+            ]
+        }};
+    }
+
+    macro_rules! pass8 {
+        ($v:expr) => {{
+            let v: &mut [f32x8<X64V3Token>; 8] = $v;
+            let tmp10 = v[0] + v[4];
+            let tmp11 = v[0] - v[4];
+            let tmp13 = v[2] + v[6];
+            let tmp12 = if FMA {
+                (v[2] - v[6]).mul_sub_portable(r2, tmp13)
+            } else {
+                (v[2] - v[6]) * r2 - tmp13
+            };
+            let e0 = tmp10 + tmp13;
+            let e3 = tmp10 - tmp13;
+            let e1 = tmp11 + tmp12;
+            let e2 = tmp11 - tmp12;
+            let z13 = v[5] + v[3];
+            let z10 = v[5] - v[3];
+            let z11 = v[1] + v[7];
+            let z12 = v[1] - v[7];
+            let t7 = z11 + z13;
+            let t11 = (z11 - z13) * r2;
+            let z5 = (z10 + z12) * c1;
+            let t10 = if FMA {
+                z12.mul_add_portable(-c2, z5)
+            } else {
+                z5 - z12 * c2
+            };
+            let t12 = if FMA {
+                z10.mul_add_portable(-c3, z5)
+            } else {
+                z5 - z10 * c3
+            };
+            let t6 = t12 - t7;
+            let t5 = t11 - t6;
+            let t4 = t10 - t5;
+            v[0] = e0 + t7;
+            v[7] = e0 - t7;
+            v[1] = e1 + t6;
+            v[6] = e1 - t6;
+            v[2] = e2 + t5;
+            v[5] = e2 - t5;
+            v[3] = e3 + t4;
+            v[4] = e3 - t4;
+        }};
+    }
+
+    macro_rules! recon_ch {
+        ($ch:expr, $bc:expr, $eob:expr) => {{
+            let ch: usize = $ch;
+            let bc: usize = $bc;
+            let eob: u8 = $eob;
+            let qb_off: usize = bc * 64;
+            let dqc = &dq[ch];
+            if eob == 0 {
+                [f32x8::splat_t(token, take_dc!(bc) as f32 * dqc[0]); 8]
+            } else {
+                let load_row = |y: usize, q_ref: &[i32]| -> f32x8<X64V3Token> {
+                    let qi: &[i32; 8] = q_ref[qb_off + y * 8..qb_off + y * 8 + 8]
+                        .try_into()
+                        .unwrap();
+                    let mut iv = _mm256_loadu_si256(qi);
+                    if !INLINE_DC && y == 0 {
+                        iv = _mm256_blend_epi32::<0x01>(iv, _mm256_set1_epi32(dc[bc]));
+                    }
+                    let dd: &[f32; 8] = dqc[y * 8..y * 8 + 8].try_into().unwrap();
+                    f32x8::from_i32x8_t(token, i32x8::from_repr_t(token, iv))
+                        * f32x8::load_t(token, dd)
+                };
+                if eob <= eob_4x4_max {
+                    let lr0 = load_row(0, q);
+                    let lr1 = load_row(1, q);
+                    let lr2 = load_row(2, q);
+                    let lr3 = load_row(3, q);
+                    for k in 0..4 {
+                        let dst: &mut [i32; 8] = (&mut q[qb_off + k * 8..qb_off + k * 8 + 8])
+                            .try_into()
+                            .unwrap();
+                        _mm256_storeu_si256(dst, zero_i);
+                    }
+                    let mut v = pass4_8!(lr0, lr1, lr2, lr3);
+                    f32x8::transpose_8x8(&mut v);
+                    let mut v = pass4_8!(v[0], v[1], v[2], v[3]);
+                    f32x8::transpose_8x8(&mut v);
+                    v
+                } else {
+                    let mut v: [f32x8<X64V3Token>; 8] = core::array::from_fn(|y| load_row(y, q));
+                    for k in 0..8 {
+                        let dst: &mut [i32; 8] = (&mut q[qb_off + k * 8..qb_off + k * 8 + 8])
+                            .try_into()
+                            .unwrap();
+                        _mm256_storeu_si256(dst, zero_i);
+                    }
+                    pass8!(&mut v);
+                    f32x8::transpose_8x8(&mut v);
+                    pass8!(&mut v);
+                    f32x8::transpose_8x8(&mut v);
+                    v
+                }
+            }
+        }};
+    }
+
+    for bx in 0..n_blk {
+        let ba = bx * 3;
+        let (e0, e1, e2) = (eobs[ba], eobs[ba + 1], eobs[ba + 2]);
+        let col_byte = (x0 + bx * 8) * 3;
+
+        if (e0 | e1 | e2) == 0 {
+            let p0 = f32x8::splat_t(token, take_dc!(ba) as f32 * dq[0][0]);
+            let p1 = f32x8::splat_t(token, take_dc!(ba + 1) as f32 * dq[1][0]);
+            let p2 = f32x8::splat_t(token, take_dc!(ba + 2) as f32 * dq[2][0]);
+            let s_cl = clamp8!(p0 * vi0, zero_f, vhi_cl);
+            let by = clamp8!(p1 * vi1, vlo_c, vhi_c);
+            let rg = clamp8!(p2 * vi2, vlo_c, vhi_c);
+            let qv = vk0 * (rg * rg) + vk2 * (by * by);
+            let s_gam = s_cl - qv * (vone - valpha * s_cl);
+            let b = clamp8!(s_gam + by, zero_f, vmax);
+            let g_raw = (s_gam - vg1 * rg) - vg2 * by;
+            let r = clamp8!(g_raw + rg, zero_f, vmax);
+            let g = clamp8!(g_raw, zero_f, vmax);
+            let mut flat = [0u8; 24];
+            store24!(r, g, b, &mut flat);
+            let lo16 = _mm_loadu_si128(flat.first_chunk::<16>().unwrap());
+            let hi8 = &flat[16..24];
+            for dst_row in &mut out[r0..r0 + rows] {
+                let o: &mut [u8; 24] = (&mut dst_row[col_byte..col_byte + 24]).try_into().unwrap();
+                _mm_storeu_si128(o.first_chunk_mut::<16>().unwrap(), lo16);
+                o[16..24].copy_from_slice(hi8);
+            }
+            continue;
+        }
+
+        if (e1 | e2) == 0 {
+            let p0 = recon_ch!(0, ba, e0);
+            let by = clamp8!(
+                f32x8::splat_t(token, take_dc!(ba + 1) as f32 * dq[1][0]) * vi1,
+                vlo_c,
+                vhi_c
+            );
+            let rg = clamp8!(
+                f32x8::splat_t(token, take_dc!(ba + 2) as f32 * dq[2][0]) * vi2,
+                vlo_c,
+                vhi_c
+            );
+            let qv = vk0 * (rg * rg) + vk2 * (by * by);
+            let g1_rg = vg1 * rg;
+            let g2_by = vg2 * by;
+            for (y, dst_row) in out[r0..r0 + rows].iter_mut().enumerate() {
+                let s_cl = clamp8!(p0[y] * vi0, zero_f, vhi_cl);
+                let s_gam = s_cl - qv * (vone - valpha * s_cl);
+                let b = clamp8!(s_gam + by, zero_f, vmax);
+                let g_raw = (s_gam - g1_rg) - g2_by;
+                let r = clamp8!(g_raw + rg, zero_f, vmax);
+                let g = clamp8!(g_raw, zero_f, vmax);
+                store24!(
+                    r,
+                    g,
+                    b,
+                    (&mut dst_row[col_byte..col_byte + 24]).try_into().unwrap()
+                );
+            }
+            continue;
+        }
+
+        let p0 = recon_ch!(0, ba, e0);
+        let p1 = recon_ch!(1, ba + 1, e1);
+        let p2 = recon_ch!(2, ba + 2, e2);
+        for (y, dst_row) in out[r0..r0 + rows].iter_mut().enumerate() {
+            let s_cl = clamp8!(p0[y] * vi0, zero_f, vhi_cl);
+            let by = clamp8!(p1[y] * vi1, vlo_c, vhi_c);
+            let rg = clamp8!(p2[y] * vi2, vlo_c, vhi_c);
+            let qv = vk0 * (rg * rg) + vk2 * (by * by);
+            let s_gam = s_cl - qv * (vone - valpha * s_cl);
+            let b = clamp8!(s_gam + by, zero_f, vmax);
+            let g_raw = (s_gam - vg1 * rg) - vg2 * by;
+            let r = clamp8!(g_raw + rg, zero_f, vmax);
+            let g = clamp8!(g_raw, zero_f, vmax);
+            store24!(
+                r,
+                g,
+                b,
+                (&mut dst_row[col_byte..col_byte + 24]).try_into().unwrap()
+            );
+        }
+    }
 }
 
 /// [`recon_block_row`] of a block row with 4x4 planes (`small.split` not
@@ -756,6 +1175,7 @@ fn recon_block_row_split(
             pw,
             small,
             clear_q,
+            0,
         );
     }
     // AVX-512 hosts take the 8-lane kernel too: on Zen 4 its 4x4 planes
@@ -763,7 +1183,7 @@ fn recon_block_row_split(
     // planes 17.1 against 16.6 (kernel probe, benchmarks/smallxf_2026-10-11).
     incant!(
         recon_block_row_impl::<false, true>(
-            q, eobs, r, bw, bx0, bx1, dq, planes, pw, small, clear_q
+            q, eobs, r, bw, bx0, bx1, dq, planes, pw, small, clear_q, 0
         ),
         [v3, neon, wasm128, scalar]
     )
@@ -800,10 +1220,13 @@ pub(crate) fn recon_block_row_tier(
             pw,
             small,
             true,
+            0,
         );
     }
     incant!(
-        recon_block_row_impl::<false, true>(q, eobs, r, bw, bx0, bx1, dq, planes, pw, small, true),
+        recon_block_row_impl::<false, true>(
+            q, eobs, r, bw, bx0, bx1, dq, planes, pw, small, true, 0
+        ),
         [v3, neon, wasm128, scalar]
     )
 }

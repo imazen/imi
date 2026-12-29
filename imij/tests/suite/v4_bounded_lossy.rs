@@ -616,6 +616,7 @@ fn bounded_v4_xyb_power_matches_exact_frozen_pixels() {
             .with_effort(0.0)
             .with_column_groups(Some(32))
             .tune_lossy(|t| {
+                t.set_color(imij::LossyColor::Xyb);
                 t.set_entropy(coder);
                 t.set_stripe_block_rows(2);
                 t.set_exact_blocks(Some(0.0));
@@ -732,7 +733,9 @@ fn bounded_v4_parametric_primaries_only_uses_unconditional_srgb_power() {
 
         // Primaries-only ParametricCicp (tc = 13, cp = 2) unconditionally uses
         // table-free SrgbPower with quantizer bit 5 clear and matches whole-image.
-        let cfg = ImiEncoderConfig::lossy(80.0).with_effort(0.0);
+        let cfg = ImiEncoderConfig::lossy(80.0)
+            .with_effort(0.0)
+            .tune_lossy(|t| t.set_color(imij::LossyColor::Xyb));
         let file = check_source(&info, &cfg, &source, stride);
         assert!(
             !v4_quantizer_qybr_params_bit(&file),

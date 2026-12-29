@@ -246,97 +246,100 @@ fn iiv4_1(_t: X64V4Token, p0: __m512) -> [__m512; 4] {
     ]
 }
 
-#[rite(import_intrinsics)]
-fn pass16_nz(t: X64V4Token, v: &mut [__m512; 16], nz: usize) {
-    let z = _mm512_setzero_ps();
-    let sign = _mm512_set1_ps(-0.0);
-    match nz {
-        0 => {}
-        1 => {
-            let a = v[0];
-            *v = [a; 16];
-        }
-        2 => {
-            let (v0, g0) = (v[0], v[1]);
-            let c = iiv4_1(t, _mm512_mul_ps(g0, _mm512_set1_ps(C1[0])));
-            let d = iiv4_1(t, _mm512_mul_ps(g0, _mm512_set1_ps(S1[0])));
-            for i in 0..4 {
-                let o0 = _mm512_add_ps(c[i], d[3 - i]);
-                let o1 = _mm512_sub_ps(c[i], d[3 - i]);
-                v[2 * i] = _mm512_add_ps(v0, o0);
-                v[15 - 2 * i] = _mm512_sub_ps(v0, o0);
-                v[2 * i + 1] = _mm512_add_ps(v0, o1);
-                v[14 - 2 * i] = _mm512_sub_ps(v0, o1);
+macro_rules! pass16_nz_inline {
+    ($t:expr, $v:expr, $nz:expr) => {{
+        let v: &mut [__m512; 16] = $v;
+        let nz: usize = $nz;
+        let z = _mm512_setzero_ps();
+        let sign = _mm512_set1_ps(-0.0);
+        match nz {
+            0 => {}
+            1 => {
+                let a = v[0];
+                *v = [a; 16];
             }
-        }
-        3 | 4 => {
-            let mut e = [v[0], v[2], z, z, z, z, z, z];
-            pass8_2(t, &mut e);
-            let (g0, g1) = (v[1], v[3]);
-            let a0 = _mm512_mul_ps(g0, _mm512_set1_ps(C1[0]));
-            let b0 = _mm512_mul_ps(g0, _mm512_set1_ps(S1[0]));
-            let a1 = _mm512_mul_ps(g1, _mm512_set1_ps(C1[1]));
-            let b1 = _mm512_mul_ps(g1, _mm512_set1_ps(S1[1]));
-            let c = iiv4_2(t, a0, a1);
-            let d = iiv4_2(t, b0, _mm512_xor_ps(b1, sign));
-            for i in 0..4 {
-                let o0 = _mm512_add_ps(c[i], d[3 - i]);
-                let o1 = _mm512_sub_ps(c[i], d[3 - i]);
-                v[2 * i] = _mm512_add_ps(e[2 * i], o0);
-                v[15 - 2 * i] = _mm512_sub_ps(e[2 * i], o0);
-                v[2 * i + 1] = _mm512_add_ps(e[2 * i + 1], o1);
-                v[14 - 2 * i] = _mm512_sub_ps(e[2 * i + 1], o1);
-            }
-        }
-        _ => {
-            let mut e = [z; 8];
-            let mut g = [z; 8];
-            let half = if nz <= 8 { 4 } else { 8 };
-            for m in 0..half {
-                e[m] = v[2 * m];
-                g[m] = v[2 * m + 1];
-            }
-            if nz <= 8 {
-                pass8_4(t, &mut e);
-            } else {
-                pass8_full(t, &mut e);
-            }
-            let mut a = [z; 4];
-            let mut b = [z; 4];
-            if nz <= 8 {
-                for m in 0..4 {
-                    a[m] = _mm512_mul_ps(g[m], _mm512_set1_ps(C1[m]));
-                    b[m] = _mm512_mul_ps(g[m], _mm512_set1_ps(S1[m]));
-                }
-            } else {
-                for m in 0..4 {
-                    let kc = _mm512_set1_ps(C1[m]);
-                    let ks = _mm512_set1_ps(S1[m]);
-                    a[m] = _mm512_sub_ps(_mm512_mul_ps(g[m], kc), _mm512_mul_ps(g[7 - m], ks));
-                    b[m] = _mm512_add_ps(_mm512_mul_ps(g[m], ks), _mm512_mul_ps(g[7 - m], kc));
+            2 => {
+                let (v0, g0) = (v[0], v[1]);
+                let c = iiv4_1($t, _mm512_mul_ps(g0, _mm512_set1_ps(C1[0])));
+                let d = iiv4_1($t, _mm512_mul_ps(g0, _mm512_set1_ps(S1[0])));
+                for i in 0..4 {
+                    let o0 = _mm512_add_ps(c[i], d[3 - i]);
+                    let o1 = _mm512_sub_ps(c[i], d[3 - i]);
+                    v[2 * i] = _mm512_add_ps(v0, o0);
+                    v[15 - 2 * i] = _mm512_sub_ps(v0, o0);
+                    v[2 * i + 1] = _mm512_add_ps(v0, o1);
+                    v[14 - 2 * i] = _mm512_sub_ps(v0, o1);
                 }
             }
-            let c = iiv4(t, a);
-            let d = iiv4(
-                t,
-                [
-                    b[0],
-                    _mm512_xor_ps(b[1], sign),
-                    b[2],
-                    _mm512_xor_ps(b[3], sign),
-                ],
-            );
-            let mut o = [z; 8];
-            for i in 0..4 {
-                o[2 * i] = _mm512_add_ps(c[i], d[3 - i]);
-                o[2 * i + 1] = _mm512_sub_ps(c[i], d[3 - i]);
+            3 | 4 => {
+                let mut e = [v[0], v[2], z, z, z, z, z, z];
+                pass8_2($t, &mut e);
+                let (g0, g1) = (v[1], v[3]);
+                let a0 = _mm512_mul_ps(g0, _mm512_set1_ps(C1[0]));
+                let b0 = _mm512_mul_ps(g0, _mm512_set1_ps(S1[0]));
+                let a1 = _mm512_mul_ps(g1, _mm512_set1_ps(C1[1]));
+                let b1 = _mm512_mul_ps(g1, _mm512_set1_ps(S1[1]));
+                let c = iiv4_2($t, a0, a1);
+                let d = iiv4_2($t, b0, _mm512_xor_ps(b1, sign));
+                for i in 0..4 {
+                    let o0 = _mm512_add_ps(c[i], d[3 - i]);
+                    let o1 = _mm512_sub_ps(c[i], d[3 - i]);
+                    v[2 * i] = _mm512_add_ps(e[2 * i], o0);
+                    v[15 - 2 * i] = _mm512_sub_ps(e[2 * i], o0);
+                    v[2 * i + 1] = _mm512_add_ps(e[2 * i + 1], o1);
+                    v[14 - 2 * i] = _mm512_sub_ps(e[2 * i + 1], o1);
+                }
             }
-            for y in 0..8 {
-                v[y] = _mm512_add_ps(e[y], o[y]);
-                v[15 - y] = _mm512_sub_ps(e[y], o[y]);
+            _ => {
+                let mut e = [z; 8];
+                let mut g = [z; 8];
+                let half = if nz <= 8 { 4 } else { 8 };
+                for m in 0..half {
+                    e[m] = v[2 * m];
+                    g[m] = v[2 * m + 1];
+                }
+                if nz <= 8 {
+                    pass8_4($t, &mut e);
+                } else {
+                    pass8_full($t, &mut e);
+                }
+                let mut a = [z; 4];
+                let mut b = [z; 4];
+                if nz <= 8 {
+                    for m in 0..4 {
+                        a[m] = _mm512_mul_ps(g[m], _mm512_set1_ps(C1[m]));
+                        b[m] = _mm512_mul_ps(g[m], _mm512_set1_ps(S1[m]));
+                    }
+                } else {
+                    for m in 0..4 {
+                        let kc = _mm512_set1_ps(C1[m]);
+                        let ks = _mm512_set1_ps(S1[m]);
+                        a[m] = _mm512_sub_ps(_mm512_mul_ps(g[m], kc), _mm512_mul_ps(g[7 - m], ks));
+                        b[m] = _mm512_add_ps(_mm512_mul_ps(g[m], ks), _mm512_mul_ps(g[7 - m], kc));
+                    }
+                }
+                let c = iiv4($t, a);
+                let d = iiv4(
+                    $t,
+                    [
+                        b[0],
+                        _mm512_xor_ps(b[1], sign),
+                        b[2],
+                        _mm512_xor_ps(b[3], sign),
+                    ],
+                );
+                let mut o = [z; 8];
+                for i in 0..4 {
+                    o[2 * i] = _mm512_add_ps(c[i], d[3 - i]);
+                    o[2 * i + 1] = _mm512_sub_ps(c[i], d[3 - i]);
+                }
+                for y in 0..8 {
+                    v[y] = _mm512_add_ps(e[y], o[y]);
+                    v[15 - y] = _mm512_sub_ps(e[y], o[y]);
+                }
             }
         }
-    }
+    }};
 }
 
 #[rite(import_intrinsics)]
@@ -628,7 +631,7 @@ fn group_channel_16x16_v4(
     d[8] = _mm512_mask_mov_ps(d[8], if has_d1 { 0x0101 } else { 0x0001 }, r8_patch);
 
     let vr = (s.vr[0] as usize).max(s.vr[1] as usize);
-    pass16_nz(t, &mut d, vr);
+    pass16_nz_inline!(t, &mut d, vr);
 
     let mut top_t: [__m512; 8] = [d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]];
     let mut bot_t: [__m512; 8] = [d[8], d[9], d[10], d[11], d[12], d[13], d[14], d[15]];
@@ -649,7 +652,7 @@ fn group_channel_16x16_v4(
         );
     }
     let cn = s.cn as usize;
-    pass16_nz(t, &mut row16, cn);
+    pass16_nz_inline!(t, &mut row16, cn);
 
     let mut out_a: [__m512; 8] = [
         row16[0], row16[1], row16[2], row16[3], row16[4], row16[5], row16[6], row16[7],
@@ -775,7 +778,7 @@ fn group_channel_16x8_v4(
         row16[8 + u] = _mm512_castps256_ps512(_mm512_extractf32x8_ps::<1>(d[u]));
     }
     let cn = s.cn as usize;
-    pass16_nz(t, &mut row16, cn);
+    pass16_nz_inline!(t, &mut row16, cn);
 
     let mut out = [z; 8];
     for y in 0..8 {
@@ -851,7 +854,7 @@ fn group_channel_8x16_v4(
     d[8] = _mm512_mask_mov_ps(d[8], 0x0001, _mm512_set1_ps(s.ori[1]));
 
     let vr0 = s.vr[0] as usize;
-    pass16_nz(t, &mut d, vr0);
+    pass16_nz_inline!(t, &mut d, vr0);
 
     let mut tb = [z; 8];
     for y in 0..8 {

@@ -513,14 +513,24 @@ fn decode_row3_inner_const_avx512<
     let (mut awp, mut bwp, mut cwp) = (a.wp, b.wp, c.wp);
     let (mut axi, mut bxi, mut cxi) = (a.xi, b.xi, c.xi);
 
-    macro_rules! prep3 {
-        ($hc:expr, $prev:expr, $cr:expr, $cmap:expr, $xi:expr, $w8:expr, $x:expr, $r:ident, $running:expr, $act:ident, $idx:ident) => {
-            let $act: __mmask16 = !$running;
-            if $running != 0 {
-                $r = _mm512_mask_sub_epi32($r, $running, $r, one);
-            }
-            let raw8 = x86::grid3res_inner_row_gt0_const::<$hc>(t3, $xi, $w8, $prev, $cr);
-            let ctx = lut64_vpermb(t, $cmap, raw8);
+    macro_rules! raw8_load {
+        ($w8:expr, $prev:expr, $xi:expr, $cr4:expr) => {{
+            let un8 = _mm_loadu_si128(&$prev[$xi]);
+            let unw8 = _mm_loadu_si128(&$prev[$xi - 1]);
+            let une8 = _mm_loadu_si128(&$prev[$xi + 1]);
+            let bs_sat = _mm_adds_epu8($w8, un8);
+            let diag_sat = _mm_adds_epu8(unw8, une8);
+            let act_sat = _mm_adds_epu8(_mm_adds_epu8(bs_sat, bs_sat), diag_sat);
+            let act_sh3 = x86::bitlen_clamped7_sh3_u8(t3, act_sat);
+            let sw2 = _mm_and_si128(_mm_add_epi8($w8, $w8), _mm_set1_epi8(2));
+            let sn1 = _mm_and_si128(un8, _mm_set1_epi8(1));
+            _mm_or_si128(_mm_or_si128(act_sh3, $cr4), _mm_or_si128(sw2, sn1))
+        }};
+    }
+
+    macro_rules! prep_idx {
+        ($cmap:expr, $raw:expr, $x:expr, $idx:ident) => {
+            let ctx = lut64_vpermb(t, $cmap, $raw);
             let $idx = _mm512_or_si512(
                 _mm512_slli_epi32::<LOG_M>(ctx),
                 _mm512_and_si512($x, m_mask),
@@ -551,15 +561,41 @@ fn decode_row3_inner_const_avx512<
         let run_b = _mm512_test_epi32_mask(br, br);
         let run_c = _mm512_test_epi32_mask(cr_r, cr_r);
         if run_a != 0xFFFF && run_b != 0xFFFF && run_c != 0xFFFF {
-            prep3!(
-                CA, a_prev, a_cr, a_cmap, axi, aw8, ax, ar, run_a, act_a, idx_a
-            );
-            prep3!(
-                CB, b_prev, b_cr, b_cmap, bxi, bw8, bx, br, run_b, act_b, idx_b
-            );
-            prep3!(
-                CC, c_prev, c_cr, c_cmap, cxi, cw8, cx, cr_r, run_c, act_c, idx_c
-            );
+            let act_a: __mmask16 = !run_a;
+            if run_a != 0 {
+                ar = _mm512_mask_sub_epi32(ar, run_a, ar, one);
+            }
+            let act_b: __mmask16 = !run_b;
+            if run_b != 0 {
+                br = _mm512_mask_sub_epi32(br, run_b, br, one);
+            }
+            let act_c: __mmask16 = !run_c;
+            if run_c != 0 {
+                cr_r = _mm512_mask_sub_epi32(cr_r, run_c, cr_r, one);
+            }
+            let (raw_a, raw_b) = if CA && CB && axi == bxi {
+                let g8 = _mm_loadu_si128(&a_cr.unwrap()[axi]);
+                let cr4 = _mm_and_si128(
+                    _mm_cmpgt_epi8(
+                        _mm_xor_si128(g8, _mm_set1_epi8(0x80u8 as i8)),
+                        _mm_set1_epi8((2u8 ^ 0x80) as i8),
+                    ),
+                    _mm_set1_epi8(4),
+                );
+                (
+                    raw8_load!(aw8, a_prev, axi, cr4),
+                    raw8_load!(bw8, b_prev, bxi, cr4),
+                )
+            } else {
+                (
+                    x86::grid3res_inner_row_gt0_const::<CA>(t3, axi, aw8, a_prev, a_cr),
+                    x86::grid3res_inner_row_gt0_const::<CB>(t3, bxi, bw8, b_prev, b_cr),
+                )
+            };
+            let raw_c = x86::grid3res_inner_row_gt0_const::<CC>(t3, cxi, cw8, c_prev, c_cr);
+            prep_idx!(a_cmap, raw_a, ax, idx_a);
+            prep_idx!(b_cmap, raw_b, bx, idx_b);
+            prep_idx!(c_cmap, raw_c, cx, idx_c);
             let ea = gather_dec512(t4, a_dec, idx_a);
             let eb = gather_dec512(t4, b_dec, idx_b);
             let ec = gather_dec512(t4, c_dec, idx_c);

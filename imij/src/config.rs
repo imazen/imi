@@ -399,7 +399,9 @@ impl ImiEncoderConfig {
         };
         cfg.effort = self.effort;
         cfg.decode_speed = self.decode_speed;
-        cfg.threads = self.threads.unwrap_or(1);
+        cfg.threads = self
+            .threads
+            .unwrap_or_else(crate::v4::decode::default_threads);
         cfg.checksum = self.checksum;
         cfg.hash = self.hash;
         cfg.hash_provider = self.hash_provider.clone();
@@ -419,7 +421,9 @@ impl ImiEncoderConfig {
             cfg = cfg.with_quality(quality);
         }
         cfg.effort = self.effort;
-        cfg.threads = self.threads.unwrap_or(1);
+        cfg.threads = self
+            .threads
+            .unwrap_or_else(crate::v4::decode::default_threads);
         let color_explicit = self.lossy.as_ref().is_some_and(|t| t.color_explicit);
         cfg.color_explicit = color_explicit;
         if let Some(speed) = self.decode_speed {

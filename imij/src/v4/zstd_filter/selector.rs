@@ -195,6 +195,27 @@ pub(crate) fn select_group_candidate_rect_with_mode(
     level: i32,
     pulse: &dyn Pulse,
 ) -> Result<(Candidate, Vec<u8>), Error> {
+    select_group_candidate_rect_with_rival(
+        pixels, stride, reference, probe_mode, width, height, channels, sample, profile, level,
+        None, pulse,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn select_group_candidate_rect_with_rival(
+    pixels: &[u8],
+    stride: usize,
+    reference: Option<(&[u8], usize)>,
+    probe_mode: super::super::inter_delta::InterProbeMode,
+    width: usize,
+    height: usize,
+    channels: Channels,
+    sample: SampleType,
+    profile: ZstdFilterProfile,
+    level: i32,
+    rival_best_len: Option<usize>,
+    pulse: &dyn Pulse,
+) -> Result<(Candidate, Vec<u8>), Error> {
     check_cancel(pulse)?;
     let bpp = channels.count() * sample.bytes();
     if !group_fits(width, height, bpp) {
@@ -311,6 +332,18 @@ pub(crate) fn select_group_candidate_rect_with_mode(
         pulse,
     )?;
     let (mut winner, best_screen_len) = best.ok_or(Error::TooLarge)?;
+    // Skip slow optimal-parser re-compression (L12..L19) when even the L1
+    // screen is >45% larger than an already-encoded rival (`Cres`/`Nctx`/baseline):
+    // optimal parsing cannot close a >45% gap on noisy/photo stripes.
+    if level >= 12
+        && let Some(rival) = rival_best_len
+        && (best_screen_len as u128) * 100 > (rival as u128) * 145
+    {
+        check_cancel(pulse)?;
+        let packet = winner.emit_with_pulse(&mut screen, pulse)?;
+        check_cancel(pulse)?;
+        return Ok((winner, packet));
+    }
     // Zstd L1's fast hash table can under-rate `FILTER_RAW` on multi-byte
     // samples (e.g. 16-bit HDR with exact 6-byte pixel repeats) relative to
     // spatial predictors that gain less at higher levels. Re-rank `FILTER_RAW`

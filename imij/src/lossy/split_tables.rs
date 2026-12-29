@@ -5,11 +5,6 @@ use super::rawbits;
 
 /// `DEP4[nzm << 4 | s]`: sign bits `s` deposited on the set bits of the
 /// 4-bit nonzero mask `nzm` (bit i of `s` -> i-th set bit).
-#[cfg(any(
-    target_arch = "x86_64",
-    target_arch = "aarch64",
-    all(target_arch = "wasm32", target_feature = "simd128")
-))]
 pub(super) static DEP4: [u8; 256] = {
     let mut t = [0u8; 256];
     let mut i = 0;

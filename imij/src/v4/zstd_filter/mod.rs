@@ -41,7 +41,7 @@ pub(crate) use rowmix::{row_mode2, row_modes2_bytes, validate_row_modes2};
 #[cfg(feature = "encode")]
 use selector::Candidate;
 #[cfg(feature = "encode")]
-pub(crate) use selector::{select_group_candidate_rect, select_group_candidate_rect_with_mode};
+pub(crate) use selector::{select_group_candidate_rect, select_group_candidate_rect_with_rival};
 
 #[cfg(feature = "encode")]
 pub(crate) use super::fast_lz::max_group_rows;

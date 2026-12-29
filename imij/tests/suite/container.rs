@@ -290,8 +290,13 @@ fn tiers_keep_run_level_where_it_decodes_as_fast() {
     let enc = |px: &[u8], speed: Option<DecodeSpeed>| {
         // Fixed stripes: tiers also pick automatic stripe heights; this
         // test is about the entropy mode alone.
-        let mut cfg =
-            imij::ImiEncoderConfig::lossy(60.0).tune_lossy(|t| t.set_stripe_block_rows(1));
+        let mut cfg = imij::ImiEncoderConfig::lossy(60.0).tune_lossy(|t| {
+            t.set_stripe_block_rows(1);
+            if speed.is_none() {
+                t.set_color(imij::LossyColor::Xyb);
+                t.set_entropy(imij::LossyEntropy::RunLevel);
+            }
+        });
         if let Some(speed) = speed {
             cfg = cfg.with_decode_speed(speed);
         }

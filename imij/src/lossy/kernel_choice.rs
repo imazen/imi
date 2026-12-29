@@ -125,7 +125,9 @@ fn race(cands: &mut [&mut dyn FnMut()]) -> usize {
 fn measure() -> Choice {
     use archmage::SimdToken;
     let (Some(t4), Some(t3)) = (
-        archmage::X64V4Token::summon(),
+        (!crate::v1::force_avx2())
+            .then(archmage::X64V4Token::summon)
+            .flatten(),
         archmage::X64V3Token::summon(),
     ) else {
         return Choice { rl: Rl::Avx2 };

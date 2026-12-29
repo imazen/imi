@@ -350,6 +350,7 @@ fn generalized_srgb_power_supports_wide_gamut_srgb_transfer() {
             info.cicp = cicp;
             // sRGB transfer unconditionally uses table-free SrgbPower (0 B LUT) across all primaries.
             let enc = ImiEncoderConfig::lossy(90.0)
+                .tune_lossy(|t| t.set_color(LossyColor::Xyb))
                 .encode_samples_raw(ImageRef::packed(src, &info), &meta)
                 .unwrap();
             let session = DecodeSession::new(DecodePolicy::default());
@@ -516,7 +517,10 @@ fn explicit_invalid_config_and_malformed_wire_bits_are_rejected() {
     // qybr_params on Xyb must fail loudly.
     assert!(matches!(
         ImiEncoderConfig::lossy(90.0)
-            .tune_lossy(|t| t.set_qybr_params(Some(QYbrParams::DISPLAY_P3)))
+            .tune_lossy(|t| {
+                t.set_color(LossyColor::Xyb);
+                t.set_qybr_params(Some(QYbrParams::DISPLAY_P3));
+            })
             .encode_samples_raw(ImageRef::packed(&u8_src, &u8_info), &meta),
         Err(Error::InvalidInput(_))
     ));
@@ -735,6 +739,7 @@ fn extended_cicp_transfers_srgb_power_custom_bits_and_qybr_float_rejection() {
                 info = info.with_significant_bits(&bits).unwrap();
             }
             let enc = ImiEncoderConfig::lossy(90.0)
+                .tune_lossy(|t| t.set_color(LossyColor::Xyb))
                 .encode_samples_raw(ImageRef::packed(src, &info), &meta)
                 .unwrap_or_else(|e| panic!("{label}/{tag}: {e:?}"));
             let file = LossyFile::open(&enc, tile_limits(), &session).unwrap();
@@ -1163,6 +1168,7 @@ fn full_u8_xyb_honors_declared_cicp_transfers_with_and_without_psum() {
         ImageInfo::new(w as u32, h as u32, Channels::Rgb, SampleType::U8).with_cicp(linear_cicp);
     let lin_src = vec![55u8; w * h * 3];
     let enc_lin = ImiEncoderConfig::lossy(92.0)
+        .tune_lossy(|t| t.set_color(LossyColor::Xyb))
         .encode_samples_raw(ImageRef::packed(&lin_src, &lin_info), &meta)
         .unwrap();
     let f_lin = LossyFile::open(&enc_lin, tile_limits(), &session).unwrap();
@@ -1184,6 +1190,7 @@ fn full_u8_xyb_honors_declared_cicp_transfers_with_and_without_psum() {
         let info =
             ImageInfo::new(w as u32, h as u32, Channels::Rgb, SampleType::U8).with_cicp(cicp);
         let enc = ImiEncoderConfig::lossy(90.0)
+            .tune_lossy(|t| t.set_color(LossyColor::Xyb))
             .encode_samples_raw(ImageRef::packed(&src, &info), &meta)
             .unwrap();
         let file = LossyFile::open(&enc, tile_limits(), &session).unwrap();
@@ -1450,9 +1457,11 @@ fn unequal_depths_parametric_primaries_and_table_cancellation() {
     let pq_info = ImageInfo::new(16, 16, Channels::Rgb, SampleType::U16).with_cicp(Cicp::BT2100_PQ);
     let u16_src = pattern_u16(16, 16, 3, [65535; 4]);
     let enc_srgb16 = ImiEncoderConfig::lossy(85.0)
+        .tune_lossy(|t| t.set_color(LossyColor::Xyb))
         .encode_samples_raw(ImageRef::packed(&u16_src, &srgb_u16_info), &meta)
         .unwrap();
     let enc_pq = ImiEncoderConfig::lossy(85.0)
+        .tune_lossy(|t| t.set_color(LossyColor::Xyb))
         .encode_samples_raw(ImageRef::packed(&u16_src, &pq_info), &meta)
         .unwrap();
     let srgb_open_polls = core::sync::atomic::AtomicUsize::new(0);
@@ -1831,10 +1840,13 @@ fn auto_unknown_transfer_honors_qybr_params_across_whole_bounded_planes_and_lab(
         .unwrap();
     assert_eq!(ps_dec, dec_whole);
 
-    // Conversely, sRGB Auto (resolves to XYB) + qybr_params MUST still fail with InvalidInput.
+    // Conversely, an XYB-resolving tier (`Balanced` / `Compact`) + qybr_params MUST still fail with InvalidInput.
     let info_srgb = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
     assert!(matches!(
-        auto_p3.encode_samples_raw(ImageRef::packed(&src, &info_srgb), &meta),
+        auto_p3
+            .clone()
+            .with_decode_speed(crate::DecodeSpeed::Balanced)
+            .encode_samples_raw(ImageRef::packed(&src, &info_srgb), &meta),
         Err(Error::InvalidInput(_))
     ));
 
@@ -1889,12 +1901,17 @@ fn auto_unknown_transfer_honors_qybr_params_across_whole_bounded_planes_and_lab(
         assert_eq!(lf_qybr.inspection_setup().color, LossyColor::QYbr);
         crate::decode(&qybr_bytes).unwrap();
 
-        // 5. Known sRGB with Auto and explicit XYB -> XYB, decodes cleanly.
+        // 5. Known sRGB: default Auto selects QYbr, Compact Auto and explicit XYB select XYB.
         let info8_srgb = ImageInfo::new(8, 8, Channels::Rgb, SampleType::U8);
-        for cfg in [&base, &xyb_cfg] {
+        let compact_cfg = base.clone().with_decode_speed(crate::DecodeSpeed::Compact);
+        for (cfg, want_color) in [
+            (&base, LossyColor::QYbr),
+            (&compact_cfg, LossyColor::Xyb),
+            (&xyb_cfg, LossyColor::Xyb),
+        ] {
             let b = crate::lab::encode_lossy_quantized(&info8_srgb, &meta, cfg, &q).unwrap();
             let lf = LossyFile::open(&b, tile_limits(), &session).unwrap();
-            assert_eq!(lf.inspection_setup().color, LossyColor::Xyb);
+            assert_eq!(lf.inspection_setup().color, want_color);
             crate::decode(&b).unwrap();
         }
     }

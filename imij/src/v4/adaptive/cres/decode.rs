@@ -148,7 +148,9 @@ fn decode_row_dispatch(
     #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
     {
         use archmage::SimdToken;
-        if let Some(t) = archmage::X64V4xToken::summon() {
+        if !crate::v1::force_avx2()
+            && let Some(t) = archmage::X64V4xToken::summon()
+        {
             avx512::decode_row_avx512_dispatch(t, md, words, st, widths, lw, row, prev, cross, out);
             return;
         }
@@ -204,7 +206,9 @@ fn decode_row2_dispatch(
         #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
         {
             use archmage::SimdToken;
-            if let Some(t) = archmage::X64V4xToken::summon() {
+            if !crate::v1::force_avx2()
+                && let Some(t) = archmage::X64V4xToken::summon()
+            {
                 avx512::decode_row2_avx512_dispatch(
                     t, md, words, st, widths, lw, row, prev, cross, out,
                 );
@@ -274,7 +278,9 @@ fn write_row_u16(
     #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
     if matches!(channels, Channels::Gray | Channels::Rgb) {
         use archmage::SimdToken;
-        if let Some(t4) = archmage::X64V4Token::summon() {
+        if !crate::v1::force_avx2()
+            && let Some(t4) = archmage::X64V4Token::summon()
+        {
             if channels == Channels::Gray {
                 let c_g: &[u16] = bytemuck::cast_slice(&planes[0][..lw]);
                 if is_f16 {
@@ -607,7 +613,7 @@ pub(crate) fn decode_group_after_select(
     ];
 
     #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
-    let avx512_tok = if ns >= 3 {
+    let avx512_tok = if ns >= 3 && !crate::v1::force_avx2() {
         use archmage::SimdToken;
         archmage::X64V4xToken::summon()
     } else {

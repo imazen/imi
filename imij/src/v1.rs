@@ -330,7 +330,7 @@ impl Default for EncodeConfig {
             ctx_cross: true,
             decor_mask: 0b1_1111,
             predictor_mask: 0x7F,
-            threads: 1,
+            threads: crate::v4::decode::default_threads(),
             effort: 7.5,
             palette: true,
             column_groups: None,
@@ -6821,9 +6821,16 @@ pub(crate) fn decode_into_inter(
     limits.verify_checksum = verify;
     let admission = crate::parse::limits::Unrestricted;
     let file = crate::v4::admitted::parse(data, &admission, verify, Some(limits))?;
-    crate::v4::admitted::decode_frame(&file, out, stride, 1, inter, inherited, &admission, &|| {
-        Ok(())
-    })
+    crate::v4::admitted::decode_frame(
+        &file,
+        out,
+        stride,
+        crate::v4::decode::default_threads(),
+        inter,
+        inherited,
+        &admission,
+        &|| Ok(()),
+    )
 }
 
 /// Decodes the image of a parsed file (its checksum checked or skipped) as

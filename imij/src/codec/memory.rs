@@ -285,7 +285,10 @@ mod tests {
     #[test]
     fn working_plan_geometry_and_representability() {
         let info = ImageInfo::new(129, 65, Channels::Rgba, SampleType::F32);
-        let cfg = EncodeConfig::default();
+        let cfg = EncodeConfig {
+            threads: 1,
+            ..EncodeConfig::default()
+        };
         let ordinary = lossless_bytes(&info, &cfg, 0).unwrap();
         let mut more = cfg.clone();
         more.lanes = Some(1);

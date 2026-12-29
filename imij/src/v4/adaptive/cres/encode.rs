@@ -68,6 +68,41 @@ fn encode_extra(x: &mut u32, val: u32, nb: u32, out_words: &mut Vec<u16>) {
     enc_advance_bits(x, val, nb);
 }
 
+/// Precomputed `log2(n)` for `n in 0..=513` (exact to IEEE `f64` precision),
+/// replacing millions of `libm::log2` calls during `quantize_freq` and `rans_bits`.
+const LOG2_LUT: [f64; 514] = {
+    const INV_LN2: f64 = core::f64::consts::LOG2_E;
+    let mut t = [0.0f64; 514];
+    let mut n = 1usize;
+    while n < 514 {
+        let e = (usize::BITS - 1 - n.leading_zeros()) as i32;
+        let m = (n as f64) / ((1u64 << e) as f64);
+        // ln(m) = 2 * (y + y^3/3 + y^5/5 + ...) where y = (m-1)/(m+1) in [0, 1/3).
+        let y = (m - 1.0) / (m + 1.0);
+        let y2 = y * y;
+        let mut term = y;
+        let mut sum = 0.0;
+        let mut k = 1usize;
+        while k <= 25 {
+            sum += term / (k as f64);
+            term *= y2;
+            k += 2;
+        }
+        t[n] = (e as f64) + (2.0 * sum) * INV_LN2;
+        n += 1;
+    }
+    t
+};
+
+#[inline(always)]
+fn fast_log2_u32(n: u32) -> f64 {
+    if (n as usize) < LOG2_LUT.len() {
+        LOG2_LUT[n as usize]
+    } else {
+        libm::log2(f64::from(n))
+    }
+}
+
 fn quantize_freq(counts: &[u64], m_total: u32) -> (Vec<u32>, u64) {
     let asz = counts.len();
     let total: u64 = counts.iter().sum();
@@ -92,8 +127,9 @@ fn quantize_freq(counts: &[u64], m_total: u32) -> (Vec<u32>, u64) {
         let mut best_i = nz[0];
         let mut best_cost = f64::MAX;
         for &i in &nz {
-            if freq[i] > 1 {
-                let c = counts[i] as f64 * libm::log2(f64::from(freq[i]) / f64::from(freq[i] - 1));
+            let fi = freq[i];
+            if fi > 1 {
+                let c = counts[i] as f64 * (fast_log2_u32(fi) - fast_log2_u32(fi - 1));
                 if c < best_cost {
                     best_cost = c;
                     best_i = i;
@@ -107,7 +143,8 @@ fn quantize_freq(counts: &[u64], m_total: u32) -> (Vec<u32>, u64) {
         let mut best_i = nz[0];
         let mut best_gain = -1.0f64;
         for &i in &nz {
-            let g = counts[i] as f64 * libm::log2(f64::from(freq[i] + 1) / f64::from(freq[i]));
+            let fi = freq[i];
+            let g = counts[i] as f64 * (fast_log2_u32(fi + 1) - fast_log2_u32(fi));
             if g > best_gain {
                 best_gain = g;
                 best_i = i;
@@ -120,11 +157,11 @@ fn quantize_freq(counts: &[u64], m_total: u32) -> (Vec<u32>, u64) {
 }
 
 fn rans_bits(counts: &[u64], freq: &[u32], log_m: u8) -> f64 {
-    let m = f64::from(1u32 << log_m);
+    let lm = f64::from(log_m);
     let mut bits = 0.0;
     for (&c, &f) in counts.iter().zip(freq) {
         if c > 0 {
-            bits += (c as f64) * libm::log2(m / f64::from(f));
+            bits += (c as f64) * (lm - fast_log2_u32(f));
         }
     }
     bits
@@ -134,11 +171,13 @@ fn cluster_contexts(
     raw_hists: &[Vec<u64>],
     nctx: usize,
     log_m: u8,
-) -> ([u8; RAW_CLASSES], Vec<Vec<u32>>) {
+    pulse: &dyn Pulse,
+) -> Result<([u8; RAW_CLASSES], Vec<Vec<u32>>), Error> {
     let asz = raw_hists[0].len();
     let m_total = 1u32 << log_m;
     let mut groups: Vec<(Vec<usize>, Vec<u64>, f64)> = Vec::new();
     for (idx, h) in raw_hists.iter().enumerate() {
+        check_cancel(pulse)?;
         if h.iter().all(|&v| v == 0) {
             continue;
         }
@@ -151,49 +190,102 @@ fn cluster_contexts(
         for f in &mut freqs {
             f[0] = m_total;
         }
-        return ([0u8; RAW_CLASSES], freqs);
+        return Ok(([0u8; RAW_CLASSES], freqs));
     }
-    while groups.len() > 1 {
-        let mut best: Option<(f64, usize, usize, Vec<u64>, f64)> = None;
-        for i in 0..groups.len() {
-            for j in (i + 1)..groups.len() {
-                let merged: Vec<u64> = groups[i]
-                    .1
-                    .iter()
-                    .zip(&groups[j].1)
-                    .map(|(a, b)| a + b)
-                    .collect();
-                let (f, hdr) = quantize_freq(&merged, m_total);
-                let mc = rans_bits(&merged, &f, log_m) + hdr as f64;
-                let delta = mc - groups[i].2 - groups[j].2;
-                if best.as_ref().is_none_or(|b| delta < b.0) {
-                    best = Some((delta, i, j, merged, mc));
+    // Incremental O(G^2) upper-triangle cache of `(delta, merged_cost)` indexed
+    // by stable group slot IDs so each merge only recomputes the G-2 pairs
+    // touching the merged group instead of all G*(G-1)/2 pairs.
+    let g0 = groups.len();
+    let mut active: Vec<usize> = (0..g0).collect();
+    let mut merged_buf = vec![0u64; asz];
+    let mut pair_delta = vec![f64::INFINITY; g0 * g0];
+    let mut pair_mc = vec![0.0f64; g0 * g0];
+    let eval_pair = |hi: &[u64], ci: f64, hj: &[u64], cj: f64, buf: &mut [u64]| -> (f64, f64) {
+        for k in 0..asz {
+            buf[k] = hi[k] + hj[k];
+        }
+        let (f, hdr) = quantize_freq(buf, m_total);
+        let mc = rans_bits(buf, &f, log_m) + hdr as f64;
+        (mc - ci - cj, mc)
+    };
+    for ai in 0..g0 {
+        check_cancel(pulse)?;
+        for aj in (ai + 1)..g0 {
+            let (d, mc) = eval_pair(
+                &groups[ai].1,
+                groups[ai].2,
+                &groups[aj].1,
+                groups[aj].2,
+                &mut merged_buf,
+            );
+            pair_delta[ai * g0 + aj] = d;
+            pair_mc[ai * g0 + aj] = mc;
+        }
+    }
+    while active.len() > 1 {
+        check_cancel(pulse)?;
+        let mut best_delta = f64::INFINITY;
+        let mut best_pos = (0usize, 1usize);
+        let mut best_mc = 0.0f64;
+        let alen = active.len();
+        for pi in 0..alen {
+            let si = active[pi];
+            let row = si * g0;
+            for pj in (pi + 1)..alen {
+                let sj = active[pj];
+                let d = pair_delta[row + sj];
+                if d < best_delta {
+                    best_delta = d;
+                    best_pos = (pi, pj);
+                    best_mc = pair_mc[row + sj];
                 }
             }
         }
-        let (delta, i, j, merged, mc) = best.unwrap();
-        if delta > 0.0 && groups.len() <= nctx {
+        if best_delta > 0.0 && alen <= nctx {
             break;
         }
-        let mut idxs = groups[i].0.clone();
-        idxs.extend_from_slice(&groups[j].0);
-        groups[i] = (idxs, merged, mc);
-        groups.remove(j);
+        let (pi, pj) = best_pos;
+        let si = active[pi];
+        let sj = active[pj];
+        let idxs_j = core::mem::take(&mut groups[sj].0);
+        let hist_j = core::mem::take(&mut groups[sj].1);
+        groups[si].0.extend_from_slice(&idxs_j);
+        for k in 0..asz {
+            groups[si].1[k] += hist_j[k];
+        }
+        groups[si].2 = best_mc;
+        active.remove(pj);
+        // Recompute only pairs involving `si`.
+        for &sk in &active {
+            if sk == si {
+                continue;
+            }
+            let (lo, hi) = if si < sk { (si, sk) } else { (sk, si) };
+            let (d, mc) = eval_pair(
+                &groups[lo].1,
+                groups[lo].2,
+                &groups[hi].1,
+                groups[hi].2,
+                &mut merged_buf,
+            );
+            pair_delta[lo * g0 + hi] = d;
+            pair_mc[lo * g0 + hi] = mc;
+        }
     }
     let mut ctx_map = [0u8; RAW_CLASSES];
     let mut freqs = Vec::with_capacity(nctx);
-    for (gi, (idxs, h, _)) in groups.into_iter().enumerate() {
-        for r in idxs {
+    for (gi, &si) in active.iter().enumerate() {
+        for &r in &groups[si].0 {
             ctx_map[r] = gi as u8;
         }
-        freqs.push(quantize_freq(&h, m_total).0);
+        freqs.push(quantize_freq(&groups[si].1, m_total).0);
     }
     while freqs.len() < nctx {
         let mut dummy = vec![0u32; asz];
         dummy[0] = m_total;
         freqs.push(dummy);
     }
-    (ctx_map, freqs)
+    Ok((ctx_map, freqs))
 }
 
 /// Encoded `P_CRES_*` models and stripe bodies (after `model_select`), ready
@@ -495,7 +587,8 @@ pub(crate) fn encode_parts_rects(
                     }
                 }
             }
-            let (cmap, freqs) = cluster_contexts(&sub, eff_cfg.nctx as usize, eff_cfg.log_m);
+            let (cmap, freqs) =
+                cluster_contexts(&sub, eff_cfg.nctx as usize, eff_cfg.log_m, pulse)?;
             slot_enc.push(EncTable::new(cmap, &freqs, eff_cfg.log_m));
             slot_raw.push((cmap, freqs));
         }

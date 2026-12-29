@@ -219,7 +219,7 @@ fn quality_targets_resolve_per_page() {
         .iter()
         .map(|p| {
             target
-                .scale_for(LossyColor::Xyb, p.info.width(), p.info.height())
+                .scale_for(imij::LossyColor::QYbr, p.info.width(), p.info.height())
                 .unwrap()
         })
         .collect();
