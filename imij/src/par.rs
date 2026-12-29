@@ -77,11 +77,18 @@ pub(crate) fn scoped_reuse<F: Fn() + Send + Sync>(threads: usize, reuse: bool, f
     }
     #[cfg(feature = "rayon")]
     if reuse {
-        rayon::scope(|scope| {
-            for _ in 1..threads {
-                scope.spawn(|_| f());
+        fn spawn_tree<'a, F: Fn() + Sync>(scope: &rayon::Scope<'a>, n: usize, f: &'a F) {
+            if n <= 1 {
+                f();
+                return;
             }
-            f();
+            let right = n / 2;
+            let left = n - right;
+            scope.spawn(move |s| spawn_tree(s, right, f));
+            spawn_tree(scope, left, f);
+        }
+        rayon::scope(|scope| {
+            spawn_tree(scope, threads, &f);
         });
         return;
     }

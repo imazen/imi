@@ -432,6 +432,10 @@ impl<'a> LossyUnit<'a> {
     pub const fn id(&self) -> u64 {
         self.id
     }
+    #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+    pub(crate) fn entropy_len(&self) -> usize {
+        self.entropy.len()
+    }
     pub const fn role(&self) -> u8 {
         self.role
     }

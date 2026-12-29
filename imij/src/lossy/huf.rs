@@ -691,14 +691,19 @@ impl HufTables {
             .try_into()
             .unwrap();
         for (t, len) in self.lens.iter().enumerate() {
+            let table = &mut d[t << LOG..(t + 1) << LOG];
             let code = codes(len);
             for (s, &l) in len.iter().enumerate() {
                 let l = l as u32;
                 if l == 0 {
                     continue;
                 }
-                for k in 0..1usize << (LOG - l) {
-                    d[(t << LOG) | code[s] as usize | k << l] = l as u16 | (s as u16) << 8;
+                let entry = l as u16 | (s as u16) << 8;
+                let step = 1usize << l;
+                let mut idx = code[s] as usize;
+                while idx < TSIZE {
+                    table[idx] = entry;
+                    idx += step;
                 }
             }
         }
@@ -971,51 +976,70 @@ pub(crate) fn decode_side(
     };
     // 1. Luma counts.
     let s = section_streams(sections[0])?;
-    sc.luma.clear();
-    sc.luma.resize(nblocks, 0);
-    let st = decode_luma(dec, &t.luma_map, s, &mut sc.luma);
+    if sc.luma.len() < nblocks {
+        sc.luma.resize(nblocks, 0);
+    }
+    let luma = &mut sc.luma[..nblocks];
+    let st = decode_luma(dec, &t.luma_map, s, luma);
     check(&s, &st)?;
     // 2. Chroma counts.
-    sc.tids.clear();
-    for &n in &sc.luma {
+    let chroma_len = 2 * nblocks;
+    if sc.tids.len() < chroma_len {
+        sc.tids.resize(chroma_len, 0);
+    }
+    for (dst, &n) in sc.tids[..chroma_len]
+        .as_chunks_mut::<2>()
+        .0
+        .iter_mut()
+        .zip(luma.iter())
+    {
         let cl = class(n as u32);
-        sc.tids
-            .extend_from_slice(&[t.chroma_map[cl], t.chroma_map[CLASSES + cl]]);
+        dst[0] = t.chroma_map[cl];
+        dst[1] = t.chroma_map[CLASSES + cl];
     }
     let s = section_streams(sections[1])?;
-    sc.chroma.clear();
-    sc.chroma.resize(2 * nblocks, 0);
-    let st = decode_static(dec, &sc.tids, s, &mut sc.chroma);
+    if sc.chroma.len() < chroma_len {
+        sc.chroma.resize(chroma_len, 0);
+    }
+    let chroma = &mut sc.chroma[..chroma_len];
+    let st = decode_static(dec, &sc.tids[..chroma_len], s, chroma);
     check(&s, &st)?;
-    for b in 0..nblocks {
-        counts[b * NCH] = sc.luma[b];
-        counts[b * NCH + 1] = sc.chroma[2 * b];
-        counts[b * NCH + 2] = sc.chroma[2 * b + 1];
+    for ((dst, &l), ch) in counts[..nblocks * NCH]
+        .as_chunks_mut::<NCH>()
+        .0
+        .iter_mut()
+        .zip(luma.iter())
+        .zip(chroma.as_chunks::<2>().0.iter())
+    {
+        dst[0] = l;
+        dst[1] = ch[0];
+        dst[2] = ch[1];
     }
     // 3. Widths: the table of every group from the counts, 16 at a time.
     let nbc = nblocks * NCH;
     let total: usize = counts[..nbc].iter().map(|&n| n as usize).sum();
-    sc.tids.clear();
-    sc.tids.resize(total + PK_GROUPS, 0);
+    let wlen = total + PK_GROUPS;
+    if sc.tids.len() < wlen {
+        sc.tids.resize(wlen, 0);
+    }
+    let tids = &mut sc.tids[..wlen];
     let mut off = 0;
-    for b in 0..nblocks {
-        let ln = counts[b * NCH] as usize;
-        for c in 0..NCH {
-            let n = counts[b * NCH + c] as usize;
+    for blk in counts[..nbc].as_chunks::<NCH>().0 {
+        let ln = blk[0] as usize;
+        for (c, &cnt) in blk.iter().enumerate() {
+            let n = cnt as usize;
             let l = if c == 0 { n } else { ln };
-            let dst: &mut [u8; PK_GROUPS] =
-                (&mut sc.tids[off..off + PK_GROUPS]).try_into().unwrap();
+            let dst: &mut [u8; PK_GROUPS] = (&mut tids[off..off + PK_GROUPS]).try_into().unwrap();
             *dst = rows.0[c][l];
             off += n;
         }
     }
     let s = section_streams(sections[2])?;
-    let wlen = total + PK_GROUPS;
     if wid.len() < wlen {
         super::decode::recon::resize_fallible(wid, wlen, 0)?;
     }
     wid[total..wlen].fill(0);
-    let st = decode_static(dec, &sc.tids, s, &mut wid[..total]);
+    let st = decode_static(dec, tids, s, &mut wid[..total]);
     check(&s, &st)?;
     Ok(())
 }

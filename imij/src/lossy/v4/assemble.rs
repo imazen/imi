@@ -142,34 +142,47 @@ impl<'a> DeferredPlane<'a> {
         self.resolve(session, scratch).map(|_| ())
     }
 
+    fn resolve_ref<C: Fn() -> bool + Sync>(
+        &self,
+        session: &DecodeSession<C>,
+        scratch: &mut crate::v1::NumericScratch,
+    ) -> Result<&Plane, Error> {
+        match self.decoded.get_or_init(|| {
+            let mut pixels = Vec::new();
+            pixels
+                .try_reserve_exact(self.count)
+                .map_err(|_| Error::TooLarge)?;
+            pixels.resize(self.count, 0);
+            self.unit.decode_numeric_into_with_scratch(
+                self.rect,
+                &mut pixels,
+                self.stride,
+                session,
+                scratch,
+            )?;
+            Ok(Arc::new(Plane {
+                info: self.info.clone(),
+                rect: self.rect,
+                pixels,
+                stride: self.stride,
+                _charge: V4Retained::default(),
+            }))
+        }) {
+            Ok(plane) => Ok(plane.as_ref()),
+            Err(err) => Err(err.clone()),
+        }
+    }
+
     fn resolve<C: Fn() -> bool + Sync>(
         &self,
         session: &DecodeSession<C>,
         scratch: &mut crate::v1::NumericScratch,
     ) -> Result<Arc<Plane>, Error> {
+        self.resolve_ref(session, scratch)?;
         self.decoded
-            .get_or_init(|| {
-                let mut pixels = Vec::new();
-                pixels
-                    .try_reserve_exact(self.count)
-                    .map_err(|_| Error::TooLarge)?;
-                pixels.resize(self.count, 0);
-                self.unit.decode_numeric_into_with_scratch(
-                    self.rect,
-                    &mut pixels,
-                    self.stride,
-                    session,
-                    scratch,
-                )?;
-                Ok(Arc::new(Plane {
-                    info: self.info.clone(),
-                    rect: self.rect,
-                    pixels,
-                    stride: self.stride,
-                    _charge: V4Retained::default(),
-                }))
-            })
-            .clone()
+            .get()
+            .cloned()
+            .unwrap_or_else(|| Err(Error::Corrupt("V4 deferred dependency missing")))
     }
 }
 
@@ -184,6 +197,21 @@ enum Dependency<'a> {
 }
 
 impl<'a> Dependency<'a> {
+    fn resolve_ref<C: Fn() -> bool + Sync>(
+        &self,
+        #[cfg_attr(not(feature = "std"), allow(unused_variables))] session: &DecodeSession<C>,
+        #[cfg_attr(not(feature = "std"), allow(unused_variables))]
+        scratch: &mut crate::v1::NumericScratch,
+    ) -> Result<&Plane, Error> {
+        match self {
+            Self::Decoded(plane) => Ok(plane.as_ref()),
+            #[cfg(feature = "std")]
+            Self::Deferred(deferred) => deferred.resolve_ref(session, scratch),
+            #[cfg(not(feature = "std"))]
+            Self::_Marker(never, _) => match *never {},
+        }
+    }
+
     fn resolve<C: Fn() -> bool + Sync>(
         &self,
         #[cfg_attr(not(feature = "std"), allow(unused_variables))] session: &DecodeSession<C>,
@@ -233,6 +261,10 @@ impl<'a> LossyWork<'a> {
     }
     pub(crate) fn id(&self) -> u64 {
         self.unit.id()
+    }
+    #[cfg(all(feature = "std", any(not(target_family = "wasm"), feature = "rayon")))]
+    pub(crate) fn encoded_bytes(&self) -> usize {
+        self.unit.entropy_len()
     }
     pub fn rect(&self) -> Result<Rect, Error> {
         self.unit.setup().group_rect(self.unit.id())
@@ -359,11 +391,11 @@ impl<'a> LossyWork<'a> {
                 &mut local_numeric
             }
         };
-        let dc = self.dc.resolve(session, num)?;
+        let dc = self.dc.resolve_ref(session, num)?;
         let alpha = self
             .alpha
             .as_ref()
-            .map(|dep| dep.resolve(session, num))
+            .map(|dep| dep.resolve_ref(session, num))
             .transpose()?;
         let rect = self.rect()?;
         let (_, expected) = self.unit.setup().dc_for_group(self.unit.id())?;

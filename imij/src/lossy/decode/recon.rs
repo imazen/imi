@@ -348,13 +348,9 @@ pub(in crate::lossy) fn recon_stripe_split_fused(
     planes: &mut Vec<f32>,
     lin: &mut Vec<f32>,
 ) -> Result<(), Error> {
-    // 16 blocks (12 KiB q_chunk + 13.5 KiB planes) fits tighter in ARM64 L1d;
-    // 32 blocks (RECON_CHUNK) matches Zen 4's optimal 256-px color width and halves dispatch.
-    const FUSED_CHUNK: usize = if cfg!(target_arch = "aarch64") {
-        16
-    } else {
-        RECON_CHUNK
-    };
+    // 16 blocks (12 KiB q_chunk + 13.5 KiB planes = 25.5 KiB) fits inside 32 KiB L1d
+    // on both x86-64 (Zen 4/5, Golden Cove) and ARM64.
+    const FUSED_CHUNK: usize = 16;
     let (by0, by1) = g.rows(s);
     let cw = FUSED_CHUNK.min(g.bw);
     let pw = cw * 8;
@@ -458,6 +454,24 @@ pub(in crate::lossy) fn recon_stripe_split_fused(
             }
 
             let t = prof::start();
+            if try_recon_qybr_u8_v4x::<false>(
+                p,
+                kind,
+                simd,
+                q_buf,
+                &dc[bc_start..bc_start + nbc],
+                &eobs[bc_start..bc_start + nbc],
+                n_blk,
+                n,
+                out,
+                r0,
+                x0,
+                rows,
+                2,
+            ) {
+                t.add(2);
+                continue;
+            }
             for i in 0..nbc {
                 q_buf[i * 64] = dc[bc_start + i];
             }
@@ -562,11 +576,7 @@ pub(in crate::lossy) fn recon_stripe_ternary_fused(
     planes: &mut Vec<f32>,
     lin: &mut Vec<f32>,
 ) -> Result<(), Error> {
-    const FUSED_CHUNK: usize = if cfg!(target_arch = "aarch64") {
-        16
-    } else {
-        RECON_CHUNK
-    };
+    const FUSED_CHUNK: usize = 16;
     let (by0, by1) = g.rows(s);
     let cw = FUSED_CHUNK.min(g.bw);
     let pw = cw * 8;
@@ -670,6 +680,24 @@ pub(in crate::lossy) fn recon_stripe_ternary_fused(
             }
 
             let t = prof::start();
+            if try_recon_qybr_u8_v4x::<false>(
+                p,
+                kind,
+                simd,
+                q_buf,
+                &dc[bc_start..bc_start + nbc],
+                &eobs[bc_start..bc_start + nbc],
+                n_blk,
+                n,
+                out,
+                r0,
+                x0,
+                rows,
+                2,
+            ) {
+                t.add(2);
+                continue;
+            }
             for i in 0..nbc {
                 q_buf[i * 64] = dc[bc_start + i];
             }
@@ -1081,6 +1109,33 @@ pub(in crate::lossy) fn recon_stripe<const BOUNDED: bool>(
                 continue;
             };
             if simd && small.split.is_empty() {
+                let n_blk = bx1 - bx0;
+                let bc_start = (r * g.bw + bx0) * NCH;
+                let nbc = n_blk * NCH;
+                let eob_4x4_max = match p.mode {
+                    LossyEntropy::RunLevel => 9,
+                    _ => 2,
+                };
+                if p.clear_q
+                    && try_recon_qybr_u8_v4x::<true>(
+                        p,
+                        kind,
+                        simd,
+                        &mut q[bc_start * 64..(bc_start + nbc) * 64],
+                        &[],
+                        &eobs[bc_start..bc_start + nbc],
+                        n_blk,
+                        n,
+                        out,
+                        y0 - by0 * 8,
+                        x0,
+                        rows,
+                        eob_4x4_max,
+                    )
+                {
+                    t.add(2);
+                    continue;
+                }
                 simd::recon_block_row_with_mode(
                     q,
                     eobs,
@@ -1122,6 +1177,98 @@ pub(in crate::lossy) fn recon_stripe<const BOUNDED: bool>(
             t.add(3);
         }
     }
+}
+
+/// Attempts fused AVX-512 (v4x) dequantization + inverse 8x8 DCT + `QYbr` -> RGB8
+/// directly into `out`, skipping the `planes` buffer round-trip. Returns `true`
+/// when handled. (`XybPower` stays on the 32-pixel 2x-ILP `color_v4x` path whose
+/// dual-vector latency hiding beats 16-pixel fusion.)
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn try_recon_qybr_u8_v4x<const INLINE_DC: bool>(
+    p: &Reconstruction<'_>,
+    kind: InputKind,
+    simd: bool,
+    q: &mut [i32],
+    dc: &[i32],
+    eobs: &[u8],
+    n_blk: usize,
+    n: usize,
+    out: &mut [&mut [u8]],
+    r0: usize,
+    x0: usize,
+    rows: usize,
+    eob_4x4_max: u8,
+) -> bool {
+    #[cfg(all(target_arch = "x86_64", feature = "avx512"))]
+    if simd
+        && p.color == LossyColor::QYbr
+        && !p.rgba8
+        && !crate::v1::force_scalar()
+        && !crate::v1::force_avx2()
+        && kind == InputKind::U8
+        && !precision::custom_color(p.info)
+        && n == n_blk * 8
+        && n_blk.is_multiple_of(2)
+        && let Some(tok) = <archmage::X64V4xToken as archmage::SimdToken>::summon()
+    {
+        let sp = qybr::ScaledParams::new(p.qybr, 255.0);
+        #[cfg(feature = "lab")]
+        let use_fma = super::super::IDCT_FMA.load(core::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(feature = "lab"))]
+        let use_fma = false;
+        if use_fma {
+            recon_v4::recon_qybr_u8_v4x::<true, INLINE_DC>(
+                tok,
+                q,
+                dc,
+                eobs,
+                n_blk,
+                p.dq,
+                sp,
+                p.inv_scale,
+                out,
+                r0,
+                x0,
+                rows,
+                eob_4x4_max,
+            );
+        } else {
+            recon_v4::recon_qybr_u8_v4x::<false, INLINE_DC>(
+                tok,
+                q,
+                dc,
+                eobs,
+                n_blk,
+                p.dq,
+                sp,
+                p.inv_scale,
+                out,
+                r0,
+                x0,
+                rows,
+                eob_4x4_max,
+            );
+        }
+        return true;
+    }
+    #[cfg(not(all(target_arch = "x86_64", feature = "avx512")))]
+    let _ = (
+        p,
+        kind,
+        simd,
+        q,
+        dc,
+        eobs,
+        n_blk,
+        n,
+        out,
+        r0,
+        x0,
+        rows,
+        eob_4x4_max,
+    );
+    false
 }
 
 /// The flat fast path of the reconstruction of run `bx0..bx1` of block row

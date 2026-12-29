@@ -21,7 +21,7 @@ static ILV: [u8; 128] = {
 
 /// Byte n of 16 interleaved RGB pixels is R (0..16), G (16..32) or B (32..48)
 /// of pixel n / 3 packed into one `__m512i`.
-static ILV16_U8: [u8; 64] = {
+pub(super) static ILV16_U8: [u8; 64] = {
     let mut t = [0u8; 64];
     let mut n = 0;
     while n < 48 {
@@ -196,14 +196,14 @@ pub(crate) fn qybr_row_u16(
 
 #[rite(import_intrinsics)]
 #[inline(always)]
-fn pack16_u8(_t: X64V4xToken, v: __m512) -> __m128i {
+pub(super) fn pack16_u8(_t: X64V4xToken, v: __m512) -> __m128i {
     let q = _mm512_cvt_roundps_epi32::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(v);
     _mm512_cvtusepi32_epi8(q)
 }
 
 #[rite(import_intrinsics)]
 #[inline(always)]
-fn eval16_vec<const IS_QYBR: bool>(
+pub(super) fn eval16_vec<const IS_QYBR: bool>(
     t: X64V4xToken,
     sp: super::qybr::ScaledParams,
     planes: [__m512; 3],
