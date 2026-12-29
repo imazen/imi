@@ -201,7 +201,7 @@ pub(crate) fn recon_block_row<const FMA: bool>(
             let fv = _mm256_loadu_ps(f);
             _mm512_insertf32x8::<1>(_mm512_castps256_ps512(fv), fv)
         });
-        let ch_planes = &mut planes[ch * 8 * pw..][..8 * pw];
+        let ch_planes = &mut planes[ch * 8 * pw..];
 
         for bx in (bx0..bx1).step_by(2) {
             let pair = bx + 1 < bx1;
