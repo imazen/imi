@@ -459,6 +459,40 @@ fn pass4_v4x<const FMA: bool>(
     ]
 }
 
+/// Bit-identical 8-point AAN pass when `v[2..8]` are all `+0.0` (exact zigzag `eob <= 2`).
+#[rite(import_intrinsics)]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn pass2_v4x<const FMA: bool>(
+    _t: X64V4xToken,
+    v0: __m512,
+    v1: __m512,
+    r2: __m512,
+    c1: __m512,
+    c2: __m512,
+) -> [__m512; 8] {
+    let t11 = _mm512_mul_ps(v1, r2);
+    let z5 = _mm512_mul_ps(v1, c1);
+    let t10 = if FMA {
+        _mm512_fnmadd_ps(v1, c2, z5)
+    } else {
+        _mm512_sub_ps(z5, _mm512_mul_ps(v1, c2))
+    };
+    let t6 = _mm512_sub_ps(z5, v1);
+    let t5 = _mm512_sub_ps(t11, t6);
+    let t4 = _mm512_sub_ps(t10, t5);
+    [
+        _mm512_add_ps(v0, v1),
+        _mm512_add_ps(v0, t6),
+        _mm512_add_ps(v0, t5),
+        _mm512_add_ps(v0, t4),
+        _mm512_sub_ps(v0, t4),
+        _mm512_sub_ps(v0, t5),
+        _mm512_sub_ps(v0, t6),
+        _mm512_sub_ps(v0, v1),
+    ]
+}
+
 /// Fused AVX-512 (v4x) dequantization + inverse 8x8 DCT + `QYbr` -> RGB8
 /// for an even number of complete 8x8 blocks (`n_blk % 2 == 0`, output width `n_blk * 8`),
 /// keeping reconstructed plane samples off the heap (zero `planes` round-trip).
@@ -495,6 +529,9 @@ pub(crate) fn recon_qybr_u8_v4x<const FMA: bool, const INLINE_DC: bool>(
     let zero_f = _mm512_setzero_ps();
     let zero_i = _mm512_setzero_si512();
     let ilv16 = _mm512_loadu_si512(&super::color_v4x::ILV16_U8);
+    // Exact zigzag EOBs (Pair256 passes eob_4x4_max = 9) guarantee eob <= 2 only
+    // touches (0,0), (0,1), (1,0) — strictly inside rows 0..2 and cols 0..2!
+    let eob_2x2_max: u8 = if eob_4x4_max >= 9 { 2 } else { 0 };
 
     macro_rules! take_dc {
         ($bc:expr) => {{
@@ -548,7 +585,27 @@ pub(crate) fn recon_qybr_u8_v4x<const FMA: bool, const INLINE_DC: bool>(
                     let dqv = _mm512_insertf32x8::<1>(_mm512_castps256_ps512(dqv), dqv);
                     _mm512_mul_ps(_mm512_cvtepi32_ps(i), dqv)
                 };
-                if ea <= eob_4x4_max && eb <= eob_4x4_max {
+                if eob_2x2_max != 0 && ea <= eob_2x2_max && eb <= eob_2x2_max {
+                    let lr0 = load_row(0, q);
+                    let lr1 = load_row(1, q);
+                    if ea != 0 {
+                        let dst: &mut [i32; 16] = (&mut q[qa..qa + 16]).try_into().unwrap();
+                        _mm512_storeu_si512(dst, zero_i);
+                    } else if INLINE_DC {
+                        q[qa] = 0;
+                    }
+                    if eb != 0 {
+                        let dst: &mut [i32; 16] = (&mut q[qb..qb + 16]).try_into().unwrap();
+                        _mm512_storeu_si512(dst, zero_i);
+                    } else if INLINE_DC {
+                        q[qb] = 0;
+                    }
+                    let mut v = pass2_v4x::<FMA>(t, lr0, lr1, r2, c1, c2);
+                    transpose2_v4x(t, &mut v, plo, phi);
+                    let mut v = pass2_v4x::<FMA>(t, v[0], v[1], r2, c1, c2);
+                    transpose2_v4x(t, &mut v, plo, phi);
+                    v
+                } else if ea <= eob_4x4_max && eb <= eob_4x4_max {
                     let lr0 = load_row(0, q);
                     let lr1 = load_row(1, q);
                     let lr2 = load_row(2, q);
