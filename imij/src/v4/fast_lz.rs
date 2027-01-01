@@ -277,9 +277,7 @@ fn encode_minlz_block(
     level: super::minlz::encode::Level,
     pulse: &dyn Pulse,
 ) -> Result<(), Error> {
-    encoder.encode_block_tight(dst, src, level, || {
-        pulse.check().map_err(|_| Error::Cancelled)
-    })
+    encoder.encode_block_tight_pulse(dst, src, level, pulse)
 }
 
 /// Encode one strip-adaptive MinLZ block already prefixed by its fast-LZ group
