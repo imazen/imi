@@ -21,7 +21,8 @@ use how_far::Pulse;
 use num_traits::Float as _;
 use zenpixels::{PixelFormat, PixelRect, PixelView};
 use zenpsy_api::{
-    Direction, EvalOpts, EvaluationRef, FrameView, PreparePatchSession, PreparedReference,
+    Direction, EvalOpts, EvaluationRef, FrameView, PatchDecision, PreparePatchSession,
+    PreparedReference, StageDecision,
 };
 
 use super::superblock::select::coder::{Coder, Refs, nonzero, unit_bits_m};
@@ -363,6 +364,246 @@ fn default_lambda(direction: Direction, cur_score: f64) -> f64 {
     }
 }
 
+/// Perturb luma AC coefficients of `stripes` along the encoder's trellis family at
+/// multiplier `lmul` (`< 1.0` = coarser / fewer bits, `> 1.0` = finer / more bits).
+#[allow(clippy::too_many_arguments)]
+fn build_trellis_pilot_stripes(
+    ctx: &mut PatchRdoCtx<'_>,
+    stripes: &[StripeCoefs],
+    coder: &Coder,
+    trellis_set: &LossyTrellis,
+    cm: &[[f32; 8]; 8],
+    sb_enc: Option<&SbEnc>,
+    lmul: f64,
+) -> (Vec<StripeCoefs>, bool) {
+    let mut pilot_stripes = stripes.to_vec();
+    let pw = ctx.g.bw * 8;
+    let mut row_planes = [vec![0.0f32; NCH * 8 * pw], vec![0.0f32; NCH * 8 * pw]];
+    let mut row_ext: [Vec<(u64, bool)>; 2] = [Vec::new(), Vec::new()];
+    let mut sb_spectra = new_spectra();
+    let mut tcands = Box::<Cands>::default();
+    let mut any_changed = false;
+
+    for (ui, sc) in pilot_stripes.iter_mut().enumerate() {
+        let cg = ui % ctx.ng;
+        let unit_bx0 = cg * ctx.group_bw;
+        let has_modes = !sc.modes.is_empty();
+        let has_splits = !sc.splits.is_empty();
+        let has_bypass = !sc.bypass.is_empty();
+
+        for r in (0..sc.nby).step_by(2) {
+            let rr = (sc.nby - r).min(2);
+            for py in 0..rr {
+                (ctx.rows)(sc.by0 + r + py, &mut row_planes[py], &mut row_ext[py]);
+            }
+            for bx in (0..sc.bw).step_by(2) {
+                let cc = (sc.bw - bx).min(2);
+                let mut spectra_ready = false;
+                for py in 0..rr {
+                    for px in 0..cc {
+                        let b = (r + py) * sc.bw + (bx + px);
+                        if has_bypass && sc.bypass[b] != 0 {
+                            continue;
+                        }
+                        let role = if has_modes { sc.modes[b] } else { 0 };
+                        let split_mask = if has_splits { sc.splits[b] } else { 0 };
+                        let gbx = unit_bx0 + bx + px;
+
+                        if role != 0 && !spectra_ready {
+                            if let Some(enc) = sb_enc {
+                                enc.spectra_at(
+                                    &row_planes,
+                                    pw,
+                                    rr,
+                                    cc,
+                                    unit_bx0 + bx,
+                                    &mut sb_spectra,
+                                );
+                                spectra_ready = true;
+                            } else {
+                                continue;
+                            }
+                        }
+
+                        let ch = 0usize;
+                        let is_split4 = role == 0 && (split_mask >> ch) & 1 != 0;
+                        let bc = b * NCH + ch;
+                        let (dct_c, unit_steps): ([f32; 64], [f32; 64]) = if role == 0 {
+                            let mut src_blk = [0.0f32; 64];
+                            for y in 0..8 {
+                                let off = (ch * 8 + y) * pw + gbx * 8;
+                                src_blk[y * 8..y * 8 + 8]
+                                    .copy_from_slice(&row_planes[py][off..off + 8]);
+                            }
+                            if is_split4 {
+                                (small::forward(&src_blk), small::steps4(&ctx.steps[ch]))
+                            } else {
+                                (fdct8x8(cm, &src_blk), ctx.steps[ch])
+                            }
+                        } else {
+                            let enc = sb_enc.unwrap();
+                            let (shape, py0, px0, p_idx) = match role {
+                                ROLE_16X16 => (Shape::S16x16, 0, 0, py * 2 + px),
+                                ROLE_16X8 => (Shape::S16x8, py, 0, px),
+                                ROLE_8X16 => (Shape::S8x16, 0, px, py),
+                                _ => continue,
+                            };
+                            let sp = sb_spectra[ch].get(shape, py0, px0);
+                            let gather = &enc.gather[shape as usize];
+                            let st_tbl = &enc.steps[ch][shape as usize];
+                            let mut u_src = [0.0f32; 64];
+                            let mut u_st = [1.0f32; 64];
+                            u_st[0] = ctx.steps[ch][0];
+                            for z in 1..64 {
+                                let k = gather[p_idx * 64 + z] as usize;
+                                if k != 0 {
+                                    u_src[z] = sp[k];
+                                    u_st[z] = st_tbl[k];
+                                }
+                            }
+                            (u_src, u_st)
+                        };
+
+                        let dc = sc.q[bc * 64];
+                        let refs = block_refs(sc, b, ch);
+                        let mut cq = [0i32; 64];
+                        cq[0] = dc;
+                        let mut cnz = u64::from(dc != 0);
+                        match coder {
+                            Coder::RunLevel(pr) => {
+                                trellis_unit_rl(
+                                    &dct_c,
+                                    &unit_steps,
+                                    ch,
+                                    refs.eob,
+                                    pr,
+                                    trellis_set,
+                                    None,
+                                    lmul,
+                                    &mut tcands,
+                                    &mut cq,
+                                    &mut cnz,
+                                );
+                            }
+                            Coder::SplitHuf(hp) => {
+                                trellis_unit_sh(
+                                    &dct_c,
+                                    &unit_steps,
+                                    ch,
+                                    refs.count,
+                                    hp,
+                                    trellis_set,
+                                    None,
+                                    lmul,
+                                    &mut cq,
+                                    &mut cnz,
+                                );
+                            }
+                            Coder::TernaryHuf(tp) => {
+                                trellis_unit_th(
+                                    &dct_c,
+                                    &unit_steps,
+                                    ch,
+                                    refs.count,
+                                    tp,
+                                    trellis_set,
+                                    None,
+                                    lmul,
+                                    &mut cq,
+                                    &mut cnz,
+                                );
+                            }
+                        }
+                        if cq[..] != sc.q[bc * 64..][..64] {
+                            sc.q[bc * 64..][..64].copy_from_slice(&cq);
+                            sc.nz[bc] = cnz;
+                            any_changed = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    (pilot_stripes, any_changed)
+}
+
+/// Empirically measure the local rate-distortion slope `lambda = d(score_gain) / d(ln(bytes))`
+/// using a centered two-sided trellis bracket (`coarse = 0.35×` vs `fine = 2.80×`).
+///
+/// Comparing two points on the same trellis curve is immune to pass-1 quantization quirks
+/// and strictly invariant to positive affine rescalings of the metric (`k×` scaled metric
+/// produces `k×` scaled `lambda`). Returns `None` on flat/degenerate frames so the caller
+/// can fall back cleanly.
+#[allow(clippy::too_many_arguments)]
+fn calibrate_lambda_from_pilot<S: zenpsy_api::PatchSession>(
+    session: &mut zenpsy_api::PreparedPatchSession<S>,
+    recon: &mut PlaneReconstructor<'_>,
+    ctx: &mut PatchRdoCtx<'_>,
+    stripes: &[StripeCoefs],
+    coder: &Coder,
+    trellis_set: &LossyTrellis,
+    cm: &[[f32; 8]; 8],
+    sb_enc: Option<&SbEnc>,
+    format: &PixelFormat,
+    baseline_view: &FrameView<'_>,
+    eval_opts: EvalOpts<'_>,
+    score_key: Option<&str>,
+    direction: Direction,
+    _cur_score: f64,
+    _cur_bytes: f64,
+) -> Result<Option<f64>, Error> {
+    let (coarse_stripes, c_changed) =
+        build_trellis_pilot_stripes(ctx, stripes, coder, trellis_set, cm, sb_enc, 0.35);
+    let (fine_stripes, f_changed) =
+        build_trellis_pilot_stripes(ctx, stripes, coder, trellis_set, cm, sb_enc, 2.80);
+    if !c_changed && !f_changed {
+        return Ok(None);
+    }
+
+    let coarse_bytes =
+        (ctx.base_overhead_bytes + total_ac_bits(&coarse_stripes, coder) / 8.0).max(1.0);
+    let fine_bytes = (ctx.base_overhead_bytes + total_ac_bits(&fine_stripes, coder) / 8.0).max(1.0);
+    let d_ln_bytes = (fine_bytes / coarse_bytes).ln();
+    if !(d_ln_bytes > 1e-4 && d_ln_bytes.is_finite()) {
+        return Ok(None);
+    }
+
+    let w = ctx.info.width;
+    let h = ctx.info.height;
+    let frame_stride = (w as usize)
+        .checked_mul(recon.bpp())
+        .ok_or(Error::TooLarge)?;
+
+    let coarse_frame = recon.reconstruct_full_frame(&coarse_stripes, ctx.ng, ctx.group_bw)?;
+    let coarse_view = make_frame_view(&coarse_frame, w, h, frame_stride, format.clone())?;
+    let coarse_eval = session
+        .reset_candidate(&coarse_view, eval_opts)
+        .map_err(|_| Error::InvalidInput("zenpsy coarse pilot reset_candidate failed"))?;
+    let (coarse_score, _) = read_score(&EvaluationRef::new(&coarse_eval), score_key)?;
+
+    let fine_frame = recon.reconstruct_full_frame(&fine_stripes, ctx.ng, ctx.group_bw)?;
+    let fine_view = make_frame_view(&fine_frame, w, h, frame_stride, format.clone())?;
+    let fine_eval = session
+        .reset_candidate(&fine_view, eval_opts)
+        .map_err(|_| Error::InvalidInput("zenpsy fine pilot reset_candidate failed"))?;
+    let (fine_score, _) = read_score(&EvaluationRef::new(&fine_eval), score_key)?;
+
+    // Immediately restore the exact baseline candidate state.
+    session
+        .reset_candidate(baseline_view, eval_opts)
+        .map_err(|_| Error::InvalidInput("zenpsy baseline restore failed"))?;
+
+    let d_score = score_gain(direction, coarse_score, fine_score);
+    if d_score > 1e-9 && d_score.is_finite() {
+        let lam = d_score / d_ln_bytes;
+        if lam.is_finite() && lam > 0.0 {
+            return Ok(Some(lam));
+        }
+    }
+    Ok(None)
+}
+
 fn block_q_sse(src: &[f32; 64], q: &[i32; 64], steps: &[f32; 64]) -> f64 {
     let mut sse = 0.0f64;
     for i in 1..64 {
@@ -529,9 +770,6 @@ fn optimize_stripes<P: PreparePatchSession>(
         ));
     }
 
-    let lambda = config
-        .lambda
-        .unwrap_or_else(|| default_lambda(direction, cur_score));
     let passes = config.passes.clamp(1, 4);
     let max_probes = config.max_probes_per_block.clamp(1, 12) as usize;
     let coder = Coder::of_stripes(stripes, 0, ctx.cfg, ctx.effort, ctx.entropy);
@@ -540,6 +778,27 @@ fn optimize_stripes<P: PreparePatchSession>(
     let trellis_set = LossyTrellis::default();
     let cm = dct::dct_matrix();
     let sb_enc = ctx.sb_on.then(|| Box::new(SbEnc::new(ctx.steps)));
+    let lambda = match config.lambda {
+        Some(l) => l,
+        None => calibrate_lambda_from_pilot(
+            &mut session,
+            &mut recon,
+            ctx,
+            stripes,
+            &coder,
+            &trellis_set,
+            &cm,
+            sb_enc.as_deref(),
+            &format,
+            &baseline_view,
+            eval_opts,
+            config.score_key,
+            direction,
+            cur_score,
+            cur_bytes,
+        )?
+        .unwrap_or_else(|| default_lambda(direction, cur_score)),
+    };
     let mut sb_spectra = new_spectra();
     let pw = ctx.g.bw * 8;
     let mut row_planes = [vec![0.0f32; NCH * 8 * pw], vec![0.0f32; NCH * 8 * pw]];
@@ -716,21 +975,22 @@ fn optimize_stripes<P: PreparePatchSession>(
                             )?;
                             outcome.probes += 1;
                             let mut probe_score = cur_score;
-                            session
-                                .with_probe_patch(rect, &pview, eval_opts, &mut |eval| {
+                            let next_bytes = (cur_bytes + d_bytes).max(1.0);
+                            let rate_pen = lambda * (next_bytes / cur_bytes).ln();
+                            let decision = session
+                                .try_patch(rect, &pview, eval_opts, &mut |eval| {
                                     if let Ok((v, _)) = read_score(eval, config.score_key) {
                                         probe_score = v;
                                     }
-                                    Ok(())
+                                    let d_score = score_gain(direction, cur_score, probe_score);
+                                    if d_score - rate_pen > config.min_gain {
+                                        Ok(PatchDecision::Commit)
+                                    } else {
+                                        Ok(PatchDecision::Rollback)
+                                    }
                                 })
-                                .map_err(|_| Error::InvalidInput("zenpsy probe_patch failed"))?;
-                            let d_score = score_gain(direction, cur_score, probe_score);
-                            let next_bytes = (cur_bytes + d_bytes).max(1.0);
-                            let util = d_score - lambda * (next_bytes / cur_bytes).ln();
-                            if util > config.min_gain {
-                                session.apply_patch(rect, &pview, eval_opts).map_err(|_| {
-                                    Error::InvalidInput("zenpsy apply_patch failed")
-                                })?;
+                                .map_err(|_| Error::InvalidInput("zenpsy try_patch failed"))?;
+                            if decision == PatchDecision::Commit {
                                 cur_score = probe_score;
                                 cur_bytes = next_bytes;
                                 outcome.dc_changed = true;
@@ -916,6 +1176,10 @@ fn optimize_stripes<P: PreparePatchSession>(
                                 let mut best_next_bytes = cur_bytes;
                                 let mut best_rect = PixelRect::new(0, 0, 1, 1);
                                 let mut best_patch_len = 0usize;
+                                let use_staged = session.as_staged_mut().is_some();
+                                if let Some(staged) = session.as_staged_mut() {
+                                    staged.discard_staged();
+                                }
 
                                 for (ci, (cq, cnz, _dc_mod)) in cands.iter().enumerate() {
                                     sc.q[bc * 64..][..64].copy_from_slice(cq);
@@ -974,30 +1238,67 @@ fn optimize_stripes<P: PreparePatchSession>(
                                     )?;
 
                                     outcome.probes += 1;
-                                    let mut probe_score = cur_score;
-                                    session
-                                        .with_probe_patch(rect, &pview, eval_opts, &mut |eval| {
-                                            if let Ok((v, _)) = read_score(eval, config.score_key) {
-                                                probe_score = v;
-                                            }
-                                            Ok(())
-                                        })
-                                        .map_err(|_| {
-                                            Error::InvalidInput("zenpsy probe_patch failed")
-                                        })?;
-
-                                    let d_score = score_gain(direction, cur_score, probe_score);
                                     let next_bytes = (cur_bytes + d_bits / 8.0).max(1.0);
-                                    let util = d_score - lambda * (next_bytes / cur_bytes).ln();
-                                    if util > best_util {
-                                        best_util = util;
-                                        best_idx = Some(ci);
-                                        best_score = probe_score;
-                                        best_next_bytes = next_bytes;
-                                        best_rect = rect;
-                                        best_patch_len = p_len;
-                                        best_patch_buf[..p_len]
-                                            .copy_from_slice(&patch_buf[..p_len]);
+                                    let rate_pen = lambda * (next_bytes / cur_bytes).ln();
+                                    let mut probe_score = cur_score;
+
+                                    if let Some(staged) = session.as_staged_mut() {
+                                        let decision = staged
+                                            .stage_patch(rect, &pview, eval_opts, &mut |eval| {
+                                                if let Ok((v, _)) =
+                                                    read_score(eval, config.score_key)
+                                                {
+                                                    probe_score = v;
+                                                }
+                                                let d_score =
+                                                    score_gain(direction, cur_score, probe_score);
+                                                let util = d_score - rate_pen;
+                                                if util > best_util {
+                                                    best_util = util;
+                                                    Ok(StageDecision::KeepAsBest)
+                                                } else {
+                                                    Ok(StageDecision::Discard)
+                                                }
+                                            })
+                                            .map_err(|_| {
+                                                Error::InvalidInput("zenpsy stage_patch failed")
+                                            })?;
+                                        if decision == StageDecision::KeepAsBest {
+                                            best_idx = Some(ci);
+                                            best_score = probe_score;
+                                            best_next_bytes = next_bytes;
+                                        }
+                                    } else {
+                                        session
+                                            .with_probe_patch(
+                                                rect,
+                                                &pview,
+                                                eval_opts,
+                                                &mut |eval| {
+                                                    if let Ok((v, _)) =
+                                                        read_score(eval, config.score_key)
+                                                    {
+                                                        probe_score = v;
+                                                    }
+                                                    Ok(())
+                                                },
+                                            )
+                                            .map_err(|_| {
+                                                Error::InvalidInput("zenpsy probe_patch failed")
+                                            })?;
+
+                                        let d_score = score_gain(direction, cur_score, probe_score);
+                                        let util = d_score - rate_pen;
+                                        if util > best_util {
+                                            best_util = util;
+                                            best_idx = Some(ci);
+                                            best_score = probe_score;
+                                            best_next_bytes = next_bytes;
+                                            best_rect = rect;
+                                            best_patch_len = p_len;
+                                            best_patch_buf[..p_len]
+                                                .copy_from_slice(&patch_buf[..p_len]);
+                                        }
                                     }
                                 }
 
@@ -1005,17 +1306,25 @@ fn optimize_stripes<P: PreparePatchSession>(
                                     let (cq, cnz, dc_mod) = &cands[ci];
                                     sc.q[bc * 64..][..64].copy_from_slice(cq);
                                     sc.nz[bc] = *cnz;
-                                    let p_rb = best_rect.width as usize * bpp;
-                                    let pview = make_frame_view(
-                                        &best_patch_buf[..best_patch_len],
-                                        best_rect.width,
-                                        best_rect.height,
-                                        p_rb,
-                                        format.clone(),
-                                    )?;
-                                    session.apply_patch(best_rect, &pview, eval_opts).map_err(
-                                        |_| Error::InvalidInput("zenpsy apply_patch failed"),
-                                    )?;
+                                    if use_staged {
+                                        if let Some(staged) = session.as_staged_mut() {
+                                            staged.commit_staged().map_err(|_| {
+                                                Error::InvalidInput("zenpsy commit_staged failed")
+                                            })?;
+                                        }
+                                    } else {
+                                        let p_rb = best_rect.width as usize * bpp;
+                                        let pview = make_frame_view(
+                                            &best_patch_buf[..best_patch_len],
+                                            best_rect.width,
+                                            best_rect.height,
+                                            p_rb,
+                                            format.clone(),
+                                        )?;
+                                        session.apply_patch(best_rect, &pview, eval_opts).map_err(
+                                            |_| Error::InvalidInput("zenpsy apply_patch failed"),
+                                        )?;
+                                    }
                                     cur_score = best_score;
                                     cur_bytes = best_next_bytes;
                                     if *dc_mod {
@@ -1023,6 +1332,9 @@ fn optimize_stripes<P: PreparePatchSession>(
                                     }
                                     outcome.commits += 1;
                                 } else {
+                                    if let Some(staged) = session.as_staged_mut() {
+                                        staged.discard_staged();
+                                    }
                                     sc.q[bc * 64..][..64].copy_from_slice(&base_q);
                                     sc.nz[bc] = base_nz;
                                 }
@@ -1540,5 +1852,352 @@ mod tests {
                 "{name}: PlaneReconstructor drifted from full imij::decode (max_diff={max_diff})"
             );
         }
+    }
+
+    #[test]
+    fn calibrated_lambda_is_scale_invariant_and_staged_matches_bit_exact() {
+        use alloc::sync::Arc;
+        use core::sync::atomic::{AtomicUsize, Ordering};
+        use zenpsy_api::{Metric, PrepareReference, StagedPatchSession};
+
+        struct ScaledMseMetric {
+            scale: f64,
+            staged: bool,
+            apply_calls: Arc<AtomicUsize>,
+            commit_staged_calls: Arc<AtomicUsize>,
+        }
+        struct ScaledMsePrepared {
+            w: u32,
+            ref_rgb: Vec<u8>,
+            scale: f64,
+            staged: bool,
+            apply_calls: Arc<AtomicUsize>,
+            commit_staged_calls: Arc<AtomicUsize>,
+        }
+        struct ScaledMseSession<'a> {
+            prep: &'a ScaledMsePrepared,
+            cur: Vec<u8>,
+            sse: f64,
+            staged_patch: Option<(PixelRect, Vec<u8>, f64)>,
+        }
+        impl ScaledMseSession<'_> {
+            fn score(&self) -> f64 {
+                self.prep.scale * (self.sse / (self.cur.len().max(1) as f64))
+            }
+            fn delta_sse(&self, rect: PixelRect, patch: &[u8]) -> f64 {
+                let w = self.prep.w as usize;
+                let rw = rect.width as usize;
+                let rh = rect.height as usize;
+                let mut d = 0.0f64;
+                for y in 0..rh {
+                    let iy = rect.y as usize + y;
+                    let row_off = (iy * w + rect.x as usize) * 3;
+                    let p_off = y * rw * 3;
+                    for k in 0..rw * 3 {
+                        let r = self.prep.ref_rgb[row_off + k] as f64;
+                        let old_e = self.cur[row_off + k] as f64 - r;
+                        let new_e = patch[p_off + k] as f64 - r;
+                        d += new_e * new_e - old_e * old_e;
+                    }
+                }
+                d
+            }
+            fn write_patch(&mut self, rect: PixelRect, patch: &[u8], new_sse: f64) {
+                let w = self.prep.w as usize;
+                let rw = rect.width as usize;
+                let rh = rect.height as usize;
+                for y in 0..rh {
+                    let iy = rect.y as usize + y;
+                    let row_off = (iy * w + rect.x as usize) * 3;
+                    let p_off = y * rw * 3;
+                    self.cur[row_off..row_off + rw * 3]
+                        .copy_from_slice(&patch[p_off..p_off + rw * 3]);
+                }
+                self.sse = new_sse;
+            }
+        }
+        impl Metric for ScaledMseMetric {
+            type Output = MseEval;
+            fn id(&self) -> zenpsy_api::MetricId {
+                zenpsy_api::MetricId::new("scaled-mse", zenpsy_api::implementation!(1))
+            }
+            fn score_specs(&self) -> &[zenpsy_api::ScoreSpec] {
+                core::slice::from_ref(&MSE_SPEC)
+            }
+            fn evaluate(
+                &mut self,
+                r: &FrameView<'_>,
+                c: &FrameView<'_>,
+                opts: EvalOpts<'_>,
+            ) -> zenpsy_api::MetricResult<Self::Output> {
+                let mut p = self.warm_reference(r, opts)?;
+                zenpsy_api::WarmReference::evaluate(&mut p, c, opts)
+            }
+        }
+        impl PrepareReference for ScaledMseMetric {
+            type Prepared = ScaledMsePrepared;
+            fn warm_reference(
+                &self,
+                reference: &FrameView<'_>,
+                _opts: EvalOpts<'_>,
+            ) -> zenpsy_api::MetricResult<Self::Prepared> {
+                let FrameView::Packed(pv) = reference else {
+                    unreachable!()
+                };
+                Ok(ScaledMsePrepared {
+                    w: pv.width(),
+                    ref_rgb: copy_pv_bytes(pv),
+                    scale: self.scale,
+                    staged: self.staged,
+                    apply_calls: Arc::clone(&self.apply_calls),
+                    commit_staged_calls: Arc::clone(&self.commit_staged_calls),
+                })
+            }
+        }
+        impl zenpsy_api::WarmReference for ScaledMsePrepared {
+            type Output = MseEval;
+            fn evaluate(
+                &mut self,
+                candidate: &FrameView<'_>,
+                _opts: EvalOpts<'_>,
+            ) -> zenpsy_api::MetricResult<Self::Output> {
+                let FrameView::Packed(pv) = candidate else {
+                    unreachable!()
+                };
+                let bytes = copy_pv_bytes(pv);
+                let sse: f64 = self
+                    .ref_rgb
+                    .iter()
+                    .zip(bytes.iter())
+                    .map(|(&a, &b)| {
+                        let e = b as f64 - a as f64;
+                        e * e
+                    })
+                    .sum();
+                Ok(MseEval(
+                    self.scale * sse / (self.ref_rgb.len().max(1) as f64),
+                ))
+            }
+        }
+        impl PreparePatchSession for ScaledMsePrepared {
+            type Session<'a>
+                = ScaledMseSession<'a>
+            where
+                Self: 'a;
+            fn warm_patch_session<'a>(
+                &'a self,
+                baseline: &FrameView<'_>,
+                _opts: EvalOpts<'_>,
+            ) -> zenpsy_api::MetricResult<Self::Session<'a>> {
+                let FrameView::Packed(pv) = baseline else {
+                    unreachable!()
+                };
+                let cur = copy_pv_bytes(pv);
+                let sse: f64 = self
+                    .ref_rgb
+                    .iter()
+                    .zip(cur.iter())
+                    .map(|(&a, &b)| {
+                        let e = b as f64 - a as f64;
+                        e * e
+                    })
+                    .sum();
+                Ok(ScaledMseSession {
+                    prep: self,
+                    cur,
+                    sse,
+                    staged_patch: None,
+                })
+            }
+        }
+        impl zenpsy_api::PatchSession for ScaledMseSession<'_> {
+            type Output = MseEval;
+            fn with_current(
+                &self,
+                consumer: &mut dyn FnMut(&EvaluationRef<'_>) -> zenpsy_api::MetricResult<()>,
+            ) -> zenpsy_api::MetricResult<()> {
+                let e = MseEval(self.score());
+                consumer(&EvaluationRef::new(&e))
+            }
+            fn reset_candidate(
+                &mut self,
+                baseline: &FrameView<'_>,
+                _opts: EvalOpts<'_>,
+            ) -> zenpsy_api::MetricResult<Self::Output> {
+                self.staged_patch = None;
+                let FrameView::Packed(pv) = baseline else {
+                    unreachable!()
+                };
+                self.cur = copy_pv_bytes(pv);
+                self.sse = self
+                    .prep
+                    .ref_rgb
+                    .iter()
+                    .zip(self.cur.iter())
+                    .map(|(&a, &b)| {
+                        let e = b as f64 - a as f64;
+                        e * e
+                    })
+                    .sum();
+                Ok(MseEval(self.score()))
+            }
+            fn probe_patch(
+                &mut self,
+                rect: PixelRect,
+                patch: &FrameView<'_>,
+                _opts: EvalOpts<'_>,
+            ) -> zenpsy_api::MetricResult<Self::Output> {
+                let FrameView::Packed(pv) = patch else {
+                    unreachable!()
+                };
+                let bytes = copy_pv_bytes(pv);
+                let new_sse = self.sse + self.delta_sse(rect, &bytes);
+                Ok(MseEval(
+                    self.prep.scale * new_sse / (self.cur.len().max(1) as f64),
+                ))
+            }
+            fn apply_patch(
+                &mut self,
+                rect: PixelRect,
+                patch: &FrameView<'_>,
+                _opts: EvalOpts<'_>,
+            ) -> zenpsy_api::MetricResult<Self::Output> {
+                self.staged_patch = None;
+                self.prep.apply_calls.fetch_add(1, Ordering::Relaxed);
+                let FrameView::Packed(pv) = patch else {
+                    unreachable!()
+                };
+                let bytes = copy_pv_bytes(pv);
+                let new_sse = self.sse + self.delta_sse(rect, &bytes);
+                self.write_patch(rect, &bytes, new_sse);
+                Ok(MseEval(self.score()))
+            }
+            fn as_staged(&self) -> Option<&dyn StagedPatchSession<Output = Self::Output>> {
+                self.prep.staged.then_some(self)
+            }
+            fn as_staged_mut(
+                &mut self,
+            ) -> Option<&mut dyn StagedPatchSession<Output = Self::Output>> {
+                self.prep.staged.then_some(self)
+            }
+        }
+        impl StagedPatchSession for ScaledMseSession<'_> {
+            fn has_staged(&self) -> bool {
+                self.staged_patch.is_some()
+            }
+            fn stage_patch(
+                &mut self,
+                rect: PixelRect,
+                patch: &FrameView<'_>,
+                _opts: EvalOpts<'_>,
+                decide: &mut dyn FnMut(
+                    &EvaluationRef<'_>,
+                ) -> zenpsy_api::MetricResult<StageDecision>,
+            ) -> zenpsy_api::MetricResult<StageDecision> {
+                let FrameView::Packed(pv) = patch else {
+                    unreachable!()
+                };
+                let bytes = copy_pv_bytes(pv);
+                let new_sse = self.sse + self.delta_sse(rect, &bytes);
+                let eval = MseEval(self.prep.scale * new_sse / (self.cur.len().max(1) as f64));
+                let decision = decide(&EvaluationRef::new(&eval))?;
+                if decision == StageDecision::KeepAsBest {
+                    self.staged_patch = Some((rect, bytes, new_sse));
+                }
+                Ok(decision)
+            }
+            fn commit_staged(&mut self) -> zenpsy_api::MetricResult<()> {
+                let (rect, bytes, new_sse) = self.staged_patch.take().expect("staged");
+                self.prep
+                    .commit_staged_calls
+                    .fetch_add(1, Ordering::Relaxed);
+                self.write_patch(rect, &bytes, new_sse);
+                Ok(())
+            }
+            fn discard_staged(&mut self) {
+                self.staged_patch = None;
+            }
+        }
+
+        let (w, h) = (64u32, 48u32);
+        let mut rgb = vec![0u8; (w * h * 3) as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let o = (y * w as usize + x) * 3;
+                rgb[o] = ((x * 5 + y * 3 + ((x ^ y) & 15) * 7) % 256) as u8;
+                rgb[o + 1] = ((x * 3 + y * 7 + ((x & y) * 11)) % 256) as u8;
+                rgb[o + 2] = ((x * 9 + y * 2 + ((x | y) * 5)) % 256) as u8;
+            }
+        }
+        let info = ImageInfo::new(w, h, Channels::Rgb, SampleType::U8);
+        let img_ref = ImageRef::packed(&rgb, &info);
+        let meta = Metadata::default();
+        let fv = make_frame_view(&rgb, w, h, (w * 3) as usize, PixelFormat::RGB8_SRGB).unwrap();
+        let cfg = ImiEncoderConfig::lossy(60.0).with_effort(7.5);
+        let pcfg = PatchRdoConfig::new();
+
+        let staged_apply_calls = Arc::new(AtomicUsize::new(0));
+        let staged_commit_calls = Arc::new(AtomicUsize::new(0));
+        let p_1x = zenpsy_api::prepare_reference(
+            &ScaledMseMetric {
+                scale: 1.0,
+                staged: false,
+                apply_calls: Arc::new(AtomicUsize::new(0)),
+                commit_staged_calls: Arc::new(AtomicUsize::new(0)),
+            },
+            &fv,
+            EvalOpts::default(),
+        )
+        .unwrap();
+        let p_16x = zenpsy_api::prepare_reference(
+            &ScaledMseMetric {
+                scale: 16.0,
+                staged: false,
+                apply_calls: Arc::new(AtomicUsize::new(0)),
+                commit_staged_calls: Arc::new(AtomicUsize::new(0)),
+            },
+            &fv,
+            EvalOpts::default(),
+        )
+        .unwrap();
+        let p_staged = zenpsy_api::prepare_reference(
+            &ScaledMseMetric {
+                scale: 1.0,
+                staged: true,
+                apply_calls: Arc::clone(&staged_apply_calls),
+                commit_staged_calls: Arc::clone(&staged_commit_calls),
+            },
+            &fv,
+            EvalOpts::default(),
+        )
+        .unwrap();
+
+        let out_1x = cfg
+            .encode_samples_with_patch_rdo(img_ref, &meta, &p_1x, &pcfg)
+            .unwrap();
+        let out_16x = cfg
+            .encode_samples_with_patch_rdo(img_ref, &meta, &p_16x, &pcfg)
+            .unwrap();
+        let out_staged = cfg
+            .encode_samples_with_patch_rdo(img_ref, &meta, &p_staged, &pcfg)
+            .unwrap();
+
+        assert_eq!(
+            out_1x, out_16x,
+            "empirically calibrated PatchRdo must be bit-identical under exact 16x metric rescaling"
+        );
+        assert_eq!(
+            out_1x, out_staged,
+            "StagedPatchSession path must match non-staged PatchSession bit-for-bit"
+        );
+        assert_eq!(
+            staged_apply_calls.load(Ordering::Relaxed),
+            0,
+            "StagedPatchSession must avoid redundant apply_patch calls"
+        );
+        assert!(
+            staged_commit_calls.load(Ordering::Relaxed) > 0,
+            "StagedPatchSession must commit winning staged candidates"
+        );
     }
 }
