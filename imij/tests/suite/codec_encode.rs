@@ -483,3 +483,152 @@ fn diffuse_white_context_and_job_agree_or_fail() {
         Error::InvalidInput("metadata and pixel diffuse white disagree").into()
     );
 }
+
+#[test]
+fn scalar_generic1_untagged_roundtrips_through_zencodec() {
+    use zenpixels::{ChannelOrder, ColorSpace, SampleType};
+
+    let untagged_1 = ColorSpace::untagged(1, AlphaMode::None);
+
+    // U8 scalar roundtrip
+    let u8_fmt = PixelFormat::new(
+        SampleLayout::new(SampleType::U8, ChannelOrder::Generic(1)),
+        untagged_1.clone(),
+    )
+    .unwrap();
+    let u8_data = [0u8, 1, 127, 255, 42, 99, 200, 13];
+    let u8_view = PixelView::new(&u8_data, 4, 2, 4, u8_fmt.clone()).unwrap();
+    let u8_out = ImiEncoderConfig::default()
+        .with_generic_effort(0)
+        .job()
+        .encoder()
+        .unwrap()
+        .encode(u8_view)
+        .unwrap();
+    let u8_dec = imij::codec::DecodeConfig::default()
+        .job()
+        .decoder(Cow::Borrowed(u8_out.data()), &[])
+        .unwrap()
+        .decode()
+        .unwrap();
+    assert_eq!(u8_dec.pixel_format(), &u8_fmt);
+    assert_eq!(u8_dec.pixels().as_strided().unwrap().0, &u8_data[..]);
+
+    // U16 scalar roundtrip
+    let u16_fmt = PixelFormat::new(
+        SampleLayout::new(SampleType::U16, ChannelOrder::Generic(1)),
+        untagged_1.clone(),
+    )
+    .unwrap();
+    let u16_vals: [u16; 4] = [0, 1, 32_768, u16::MAX];
+    let u16_bytes: Vec<u8> = u16_vals.iter().flat_map(|v| v.to_ne_bytes()).collect();
+    let u16_view = PixelView::new(&u16_bytes, 2, 2, 4, u16_fmt.clone()).unwrap();
+    let u16_out = ImiEncoderConfig::default()
+        .with_generic_effort(0)
+        .job()
+        .encoder()
+        .unwrap()
+        .encode(u16_view)
+        .unwrap();
+    let u16_dec = imij::codec::DecodeConfig::default()
+        .job()
+        .decoder(Cow::Borrowed(u16_out.data()), &[])
+        .unwrap()
+        .decode()
+        .unwrap();
+    assert_eq!(u16_dec.pixel_format(), &u16_fmt);
+    assert_eq!(u16_dec.pixels().as_strided().unwrap().0, &u16_bytes[..]);
+
+    // U32 scalar roundtrip (both whole-image and row-group streaming)
+    let u32_fmt = PixelFormat::new(
+        SampleLayout::new(SampleType::U32, ChannelOrder::Generic(1)),
+        untagged_1.clone(),
+    )
+    .unwrap();
+    let u32_vals: [u32; 4] = [65_536, 65_537, 0, u32::MAX];
+    let u32_bytes: Vec<u8> = u32_vals.iter().flat_map(|v| v.to_ne_bytes()).collect();
+    for config in [
+        ImiEncoderConfig::default().with_generic_effort(0),
+        ImiEncoderConfig::default().with_row_groups(Some(imij::RowGroups::new(2, 1, 16 << 20))),
+    ] {
+        let u32_view = PixelView::new(&u32_bytes, 2, 2, 8, u32_fmt.clone()).unwrap();
+        let u32_out = config.job().encoder().unwrap().encode(u32_view).unwrap();
+        let (info, raw) = imij::decode(u32_out.data()).unwrap();
+        assert_eq!(info.channels(), imij::Channels::Scalar);
+        assert_eq!(info.sample(), imij::SampleType::U32);
+        assert_eq!(raw, u32_bytes);
+
+        let u32_dec = imij::codec::DecodeConfig::default()
+            .job()
+            .decoder(Cow::Borrowed(u32_out.data()), &[])
+            .unwrap()
+            .decode()
+            .unwrap();
+        assert_eq!(u32_dec.pixel_format(), &u32_fmt);
+        assert_eq!(u32_dec.pixels().as_strided().unwrap().0, &u32_bytes[..]);
+    }
+
+    // I16 and F32 scalar roundtrip
+    let i16_fmt = PixelFormat::new(
+        SampleLayout::new(SampleType::I16, ChannelOrder::Generic(1)),
+        untagged_1.clone(),
+    )
+    .unwrap();
+    let i16_bytes: Vec<u8> = [i16::MIN, -1i16, 0, i16::MAX]
+        .iter()
+        .flat_map(|v| v.to_ne_bytes())
+        .collect();
+    let i16_out = ImiEncoderConfig::default()
+        .with_generic_effort(0)
+        .job()
+        .encoder()
+        .unwrap()
+        .encode(PixelView::new(&i16_bytes, 2, 2, 4, i16_fmt.clone()).unwrap())
+        .unwrap();
+    let i16_dec = imij::codec::DecodeConfig::default()
+        .job()
+        .decoder(Cow::Borrowed(i16_out.data()), &[])
+        .unwrap()
+        .decode()
+        .unwrap();
+    assert_eq!(i16_dec.pixel_format(), &i16_fmt);
+    assert_eq!(i16_dec.pixels().as_strided().unwrap().0, &i16_bytes[..]);
+
+    let f32_fmt = PixelFormat::new(
+        SampleLayout::new(SampleType::F32, ChannelOrder::Generic(1)),
+        untagged_1,
+    )
+    .unwrap();
+    let f32_bytes: Vec<u8> = [-1.5f32, 0.0, 0.25, 1000.5]
+        .iter()
+        .flat_map(|v| v.to_ne_bytes())
+        .collect();
+    let f32_out = ImiEncoderConfig::default()
+        .with_generic_effort(0)
+        .job()
+        .encoder()
+        .unwrap()
+        .encode(PixelView::new(&f32_bytes, 2, 2, 8, f32_fmt.clone()).unwrap())
+        .unwrap();
+    let f32_dec = imij::codec::DecodeConfig::default()
+        .job()
+        .decoder(Cow::Borrowed(f32_out.data()), &[])
+        .unwrap()
+        .decode()
+        .unwrap();
+    assert_eq!(f32_dec.pixel_format(), &f32_fmt);
+    assert_eq!(f32_dec.pixels().as_strided().unwrap().0, &f32_bytes[..]);
+
+    // Non-UNSPECIFIED CICP on Scalar must be rejected.
+    let bad_cicp = ImiEncoderConfig::default()
+        .with_generic_effort(0)
+        .job()
+        .with_unfiltered_metadata(Metadata::none().with_cicp(zencodec::Cicp::SRGB))
+        .encoder()
+        .unwrap()
+        .encode(PixelView::new(&u8_data, 4, 2, 4, u8_fmt).unwrap());
+    assert!(matches!(
+        bad_cicp.map_err(|e| e.decompose().0),
+        Err(Error::InvalidInput(_))
+    ));
+}

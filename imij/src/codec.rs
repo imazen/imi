@@ -931,6 +931,7 @@ fn encode_storage(format: &PixelFormat) -> Result<(Channels, SampleType), Error>
         ChannelOrder::Oklab => Channels::Oklab,
         ChannelOrder::OklabA => Channels::OklabAlpha,
         ChannelOrder::Cmyk => Channels::Cmyk,
+        ChannelOrder::Generic(1) => Channels::Scalar,
         _ => return Err(Error::Unsupported("pixel channel layout in IMI adapter")),
     };
     let sample = match layout.sample() {
@@ -1068,6 +1069,11 @@ pub(crate) fn image_info_for(
         }
         ColorSpace::Icc { .. } | ColorSpace::Untagged { .. } => {
             let cicp = meta_cicp.unwrap_or(zencodec::Cicp::new(2, 2, 0, true));
+            if channels == Channels::Scalar && cicp != zencodec::Cicp::new(2, 2, 0, true) {
+                return Err(Error::InvalidInput(
+                    "CICP does not describe native pixel model",
+                ));
+            }
             if cicp.matrix_coefficients != 0 {
                 return Err(Error::InvalidInput(
                     "CICP does not describe supplied pixels",
